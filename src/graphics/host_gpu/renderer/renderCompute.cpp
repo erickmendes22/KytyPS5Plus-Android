@@ -1526,6 +1526,11 @@ static void RememberDsRaySourceRows(RenderContext& context,const PreparedBinding
     const auto frame=context.GetGpu().GetFrameNum();
     const auto tick=context.GetCommandScheduler().CurrentTick();
     uint32_t captured=0,different=0,backing_known=0,backing_diff=0,ambiguous=0;
+    // The same spatial witness changes probe ID. Retain exact bytes for the
+    // historical ray fingerprint on EITHER side of the copy. The later
+    // consumer must independently establish owner, probe ID and exact row.
+    // At most 128 x 3 x 2048 bytes of additional retained payload per session.
+    static uint32_t exact_rows_remaining=128;
     constexpr uint32_t batch=4096;
     for(uint32_t row=base;row<base+count;){
         const auto n=std::min(batch,base+count-row);
@@ -1569,6 +1574,15 @@ static void RememberDsRaySourceRows(RenderContext& context,const PreparedBinding
                 record.backing=H::Summarize(b);record.input_backing_diff=H::DifferentPairs(src,b);
                 ++backing_known;backing_diff+=record.input_backing_diff!=0;
             }
+            if(DemonsV4LightTrace::Enabled()){
+                namespace V=DemonsV4LightTrace;
+                const bool candidate=V::RelightRayHash(src)==V::RelightReferenceRayHash||
+                    V::RelightRayHash(dst)==V::RelightReferenceRayHash;
+                const auto exact_backing=have_backing?
+                    std::span<const uint32_t>{backing}.subspan(size_t{i}*H::RowWords,H::RowWords):
+                    std::span<const uint32_t>{};
+                record.exact=H::RetainExact(src,dst,exact_backing,candidate,exact_rows_remaining);
+            }
             record.valid=true;history.Put(probe,record);++captured;different+=record.input_output_diff!=0;
         }
         row+=n;
@@ -1597,6 +1611,13 @@ static nlohmann::json DsRaySourceAtConsumer(uint64_t owner,uint32_t probe,const 
         const auto s=H::Summarize(current);
         result["consumer_digest"]=fmt::format("{:016x}",s.digest);
         result["consumer_matches_producer_digest"]=s.digest==row->output.digest;
+        if(row->exact)result["consumer_matches_exact_output"]=std::equal(current.begin(),current.end(),row->exact->output.begin());
+    }
+    result["exact_row_status"]=row->exact?"retained":"not_retained";
+    if(row->exact){
+        result["exact_input_words"]=row->exact->input;
+        result["exact_output_words"]=row->exact->output;
+        if(row->exact->backing_known)result["exact_backing_words"]=row->exact->backing;
     }
     auto reads=nlohmann::json::array();
     if(row->dispatch&&row->dispatch<=ds_ray_source_dispatches.size()){
@@ -4522,7 +4543,10 @@ static void CaptureDsRayHitProducer(RenderContext& context,
 	// Scan bounded active maps even after the initial generic capture budget.
 	static uint32_t targeted_reports = 0;
 	const bool ordinary = DemonsPcDppPolicy::CaptureActive(ds_ray_producer_activity.valid, due);
-	if (!valid_dispatch) return;
+	if (!valid_dispatch) {
+        if(!groups_valid)ds_ray_source_history.Invalidate();
+        return;
+    }
 	if(ds_ray_producer_activity.valid>128){ds_ray_source_history.Invalidate();return;}
 	const auto note = [&](const char* status, uint32_t slot, uint64_t address) {
 		if (reports++ >= 32) return;
@@ -4607,7 +4631,8 @@ static void CaptureDsRayHitProducer(RenderContext& context,
 			}
 		}
 	}
-	if(DsExtendedRayHistoryEnabled()&&LibKernel::DemonsFileReadHistory::Enabled()) RememberDsRaySourceRows(context,bindings,submit,map,map_base,active_rows);
+	if((DsExtendedRayHistoryEnabled()&&LibKernel::DemonsFileReadHistory::Enabled())||
+        DemonsV4LightTrace::Enabled()) RememberDsRaySourceRows(context,bindings,submit,map,map_base,active_rows);
 	if (!ordinary && (!targeted || targeted_reports>=20)) return;
 	constexpr uint64_t words_per_probe = 256ull * 2ull;
 	constexpr uint64_t bytes_per_probe = words_per_probe * sizeof(uint32_t);
@@ -5195,6 +5220,12 @@ static nlohmann::json BeginDsV4Relight(RenderContext& context,const PreparedBind
         {"position_matches",candidates.size()},{"ray_hash",hashes[z]},{"reference_ray_match",hashes[z]==T::RelightReferenceRayHash},
         {"dark_phase",dark},{"ray_words",ray},{"mode",input.float_mode},{"bytes",T::RelightBytes},{"images",nlohmann::json::array()},
         {"buffers",nlohmann::json::array()},{"samplers",nlohmann::json::array()},{"bindings",nlohmann::json::array()}};
+    const auto ray_slot=p.info.buffers[1].descriptor_index;
+    if(ray_slot<bindings.buffer_sources.size()){
+        const auto owner=bindings.buffer_sources[ray_slot].address;
+        e["ray_source_owner"]=owner;
+        e["ray_source_history"]=DsRaySourceAtConsumer(owner,probe,ray);
+    }else e["ray_source_history"]={{"status","consumer_ray_slot_unavailable"}};
     for(const auto& d:snap.images)e["images"].push_back(d.dwords);
     for(const auto& d:snap.buffers)e["buffers"].push_back(d.dwords);
     for(const auto& d:snap.samplers)e["samplers"].push_back(d.dwords);

@@ -14,4 +14,16 @@ int main(){
     assert(!h.Find(0x2000,14267));h.Put(14267,r);assert(!h.Find(0x1000,14267));
     r.frame=300;r.dispatch=2;h.Put(14267,r);assert(h.Find(0x1000,14267)->frame==300);
     h.Invalidate();assert(!h.Find(0x1000,14267));
+    uint32_t remaining=2;
+    assert(!RetainExact(a,b,{},false,remaining)&&remaining==2);
+    assert(!RetainExact(std::span(a).first(511),b,{},true,remaining)&&remaining==2);
+    auto eq=RetainExact(a,a,{},true,remaining);
+    assert(eq&&eq->input==eq->output&&!eq->backing_known&&remaining==1);
+    auto diff=RetainExact(a,b,a,true,remaining);
+    assert(diff&&diff->input!=diff->output&&diff->backing_known&&diff->backing==a&&remaining==0);
+    assert(!RetainExact(a,a,a,true,remaining));
+    h.Begin(0x1000);r.frame=301;r.dispatch=3;r.exact=diff;h.Put(4893,r);
+    assert(h.Find(0x1000,4893)->exact->output==b);
+    r.frame=302;r.dispatch=4;r.exact.reset();h.Put(4893,r);
+    assert(!h.Find(0x1000,4893)->exact);
 }

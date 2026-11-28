@@ -2,9 +2,9 @@
 
 > **Diretriz vigente — confirmação explícita do usuário, 27/11/2026:** P8/P(8) foi descartado como modelo de investigação. O único método operacional é V4, por contratos causais locais. Não há obrigação de decidir uma divisão global nem reportar seu intervalo ou status. A documentação histórica abaixo conserva evidências e decisões anteriores, mas seus roteiros, prioridades e estados globais antigos não são instruções vigentes. Os identificadores P8_USE são apenas marcadores técnicos de captura.
 
-## Estado operacional atual — captura #766
+## Estado operacional atual — captura #767
 
-Novos contratos locais fechados: admissão/conversão das camadas ativas e aritmética relight condicionada aos operandos; escrita FP16 exata. Único contrato ativo restante neste produtor: amostragem atlas/sombra, aquisição incompleta por erro de associação resource ordinal/descriptor_index. [Relatório da captura](DEMONS_APK_767_V4_RELIGHT_SAMPLES.md).
+Atlas produtor: MATCH_CONDITIONAL, 21.132/21.132 campos RGB distintos exatos com os coeficientes capturados. Leituras empacotadas: 4.284/4.284; amostragem atlas/sombra 4.281/4.284 compatíveis cada, exceções repetidas sem contribuição demonstrada para o raio escuro. Histórico de 1.695/1.695 tiles obtido. Probe 4893: 1.024/1.024 campos RGBA iguais no ciclo anterior e atual; apenas 8/256 raios com RGB FP16 não nulo. Contrato ativo: origem da linha de 512 dwords consumida pelo relight, da cópia scatter 684e797dce67bb8e até a entrada e seu produtor, por identidade espacial, owner e comparação exata. As capturas antigas do scatter não selecionaram os probes atuais. Nova aquisição específica, sem alterar iluminação. [Relatório e escopo](DEMONS_APK_768_V4_RAY_SOURCE.md).
 
 ## #766 real / next APK — V4 relight sample binding and provenance (28/11/2026)
 
