@@ -122,6 +122,24 @@ constexpr uint32_t RelightChoose(std::span<const std::array<uint32_t,4>> positio
     if(count==1)return match;
     return exact_count==1?exact:RelightAmbiguous;
 }
+// ResourceSnapshot is ordered by program.info resource ordinal. An image's
+// descriptor_index is an element of its particular Vulkan descriptor array,
+// NOT an index into snapshot.images. Buffers also have separate native slots.
+template<class Descriptors,class Metadata>
+constexpr uint32_t RelightResolveResource(const Descriptors& descriptors,const Metadata& metadata,
+    std::span<const uint32_t> guest){
+    if(descriptors.size()!=metadata.size()||(guest.size()!=4&&guest.size()!=8))return RelightNoMatch;
+    uint32_t result=RelightNoMatch;
+    for(uint32_t i=0;i<descriptors.size();++i){
+        if(metadata[i].written||descriptors[i].dword_count!=guest.size())continue;
+        bool equal=true;
+        for(size_t j=0;j<guest.size();++j)if(descriptors[i].dwords[j]!=guest[j]){equal=false;break;}
+        if(!equal)continue;
+        if(result!=RelightNoMatch)return RelightAmbiguous;
+        result=i;
+    }
+    return result;
+}
 struct RelightSite {uint32_t pc;bool corner;uint32_t count;std::array<uint32_t,24> regs;};
 constexpr std::array<RelightSite,17> RelightSites{{
     {0x120,false,4,{2,3,8,9}},

@@ -5200,7 +5200,12 @@ static nlohmann::json BeginDsV4Relight(RenderContext& context,const PreparedBind
     for(const auto& d:snap.samplers)e["samplers"].push_back(d.dwords);
     for(size_t i=0;i<bindings.images.size();++i){
         const auto& b=bindings.images[i];nlohmann::json row={{"slot",i},{"bound",bool(b.image_id)&&!b.placeholder}};
-        if(i<p.info.images.size()){row["descriptor_index"]=p.info.images[i].descriptor_index;row["written"]=p.info.images[i].written;}
+        if(i<p.info.images.size()){
+            row["descriptor_index"]=p.info.images[i].descriptor_index;row["written"]=p.info.images[i].written;
+            if(i<snap.images.size())row["descriptor_words"]=snap.images[i].dwords;
+            const auto kind=ShaderRecompiler::IR::DescriptorBindingForImage(p.info.images[i]);
+            if(kind)row["native_binding"]=ShaderRecompiler::IR::NativeBinding(p.stage,*kind);
+        }
         if(b.image_id&&!b.placeholder){auto& im=context.GetTextureCache().GetImage(b.image_id);row["identity"]=DemonsPrelightTrace::Identity(im);}
         e["bindings"].push_back(std::move(row));
     }
@@ -5241,18 +5246,21 @@ static nlohmann::json DsV4RelightFootprints(RenderContext& context,const Prepare
     if(!have){out["status"]="no_visits";return out;}
     const auto& snap=*bindings.runtime->resources;
     const auto& info=bindings.runtime->program->info.images;
-    size_t slot=info.size();
-    for(size_t i=0;i<info.size()&&i<bindings.images.size();++i){
-        const auto ix=info[i].descriptor_index;
-        if(ix>=snap.images.size()||info[i].written||!std::equal(descriptor.begin(),descriptor.end(),snap.images[ix].dwords.begin()))continue;
-        if(slot!=info.size())return fail("ambiguous_descriptor");
-        slot=i;
-    }
+    const auto slot=T::RelightResolveResource(snap.images,info,std::span<const uint32_t>{descriptor});
+    if(slot==T::RelightAmbiguous)return fail("ambiguous_descriptor");
     if(slot>=bindings.images.size()||slot>=info.size())return fail("descriptor");
+    out["resource"]=slot;out["descriptor_index"]=info[slot].descriptor_index;
+    const auto kind=ShaderRecompiler::IR::DescriptorBindingForImage(info[slot]);
+    if(!kind)return fail("native_binding");
+    out["native_binding"]=ShaderRecompiler::IR::NativeBinding(bindings.runtime->program->stage,*kind);
+    // Existing independently identified site12 compiled binding must agree.
+    if(!shadow&&(out["native_binding"]!=4||info[slot].descriptor_index!=2))return fail("site12_binding");
     const auto& binding=bindings.images[slot];if(!binding.image_id||binding.placeholder)return fail("placeholder");
     auto& image=context.GetTextureCache().GetImage(binding.image_id);
     const auto id=DemonsPrelightTrace::Identity(image);
     if(e["bindings"][slot].value("identity",nlohmann::json{})!=id)return fail("image_version");
+    if(e["bindings"][slot]["descriptor_words"]!=nlohmann::json(descriptor))return fail("descriptor_identity");
+    out["guest"]=binding.desc.info.data.address;
     const auto found=std::ranges::find(image.views,binding.image_view,&CachedImageView::view);
     if(found==image.views.end())return fail("view");
     const auto view=found->info;const auto& h=image.backing;
@@ -5267,6 +5275,7 @@ static nlohmann::json DsV4RelightFootprints(RenderContext& context,const Prepare
     }
     const uint32_t w=std::max(1u,h.extent.width>>view.base_level),height=std::max(1u,h.extent.height>>view.base_level);
     out["identity"]=id;out["descriptor"]=descriptor;out["sampler"]=sampler;out["extent"]={w,height};out["base_layer"]=view.base_layer;
+    out["view"]={{"mip",view.base_level},{"levels",view.level_count},{"layers",view.layer_count},{"format",static_cast<uint32_t>(h.format)}};
     out["subtexel_bits"]=context.GetGraphics().GetPhysicalDeviceProperties().limits.subTexelPrecisionBits;
     bool bound_sampler=false;
     for(const auto& d:snap.samplers){
@@ -5297,9 +5306,27 @@ static nlohmann::json DsV4RelightFootprints(RenderContext& context,const Prepare
     }
     image.Download(std::span{copies},dl.Handle(),offset,bytes);context.GetCommandScheduler().Wait(context.GetCommandScheduler().CurrentTick());
     dl.Invalidate(offset,bytes);if(DemonsPrelightTrace::Identity(image)!=id)return fail("version_changed");
+    // Deduplicate exact writer records by physical atlas tile. The already
+    // captured texels remain authoritative even when historical writer is absent.
+    std::unordered_map<uint32_t,nlohmann::json> writers;
     for(size_t i=0;i<reqs.size();++i){
         const auto& r=reqs[i];std::vector<uint16_t> texels(stride/2);std::memcpy(texels.data(),mapped+i*stride,stride);
-        out["samples"].push_back({{"ray",r.ray},{"corner",r.corner},{"xy",{r.x,r.y}},{"layer",r.layer},{"texels",texels}});
+        nlohmann::json row={{"ray",r.ray},{"corner",r.corner},{"xy",{r.x,r.y}},{"layer",r.layer},{"texels",texels}};
+        if(!shadow){
+            namespace H=DemonsAtlasTileHistory;
+            const auto candidates=DsAtlasFootprintProducers(image.info.data.address,image.ContentVersion(),r.x,r.y,r.layer);
+            std::array<uint32_t,4> keys{};
+            for(uint32_t k=0;k<4;++k){
+                keys[k]=H::Key(r.x+k%2,r.y+k/2,r.layer);
+                writers.try_emplace(keys[k],candidates[k]);
+            }
+            row["atlas_tiles"]=keys;
+        }
+        out["samples"].push_back(std::move(row));
+    }
+    if(!shadow){
+        out["atlas_writers"]=nlohmann::json::array();
+        for(auto& [tile,writer]:writers)out["atlas_writers"].push_back({{"tile",tile},{"writer",std::move(writer)}});
     }
     out["status"]=skipped?"partial":"captured";return out;
 }
@@ -5324,13 +5351,11 @@ static nlohmann::json DsV4RelightPackedWords(RenderContext& context,const Prepar
         indices.push_back(r[2]);
     }
     if(!have)return nlohmann::json{{"status","no_visits"}};
-    uint32_t slot=UINT32_MAX;
-    for(const auto& b:program.info.buffers){
-        const auto s=b.descriptor_index;
-        if(s>=snap.buffers.size()||b.written||!std::equal(desc.begin(),desc.end(),snap.buffers[s].dwords.begin()))continue;
-        if(slot!=UINT32_MAX)return fail("ambiguous_binding");
-        slot=s;
-    }
+    const auto ordinal=T::RelightResolveResource(snap.buffers,program.info.buffers,std::span<const uint32_t>{desc});
+    if(ordinal==T::RelightAmbiguous)return fail("ambiguous_binding");
+    if(ordinal>=program.info.buffers.size())return fail("resource");
+    const auto slot=program.info.buffers[ordinal].descriptor_index;
+    result["resource"]=ordinal;result["slot"]=slot;result["descriptor"]=desc;
     if(slot>=bindings.buffers.size()||slot>=bindings.buffer_sources.size())return fail("binding");
     const auto& src=bindings.buffer_sources[slot];
     if(!src.size||!bindings.buffers[slot].buffer)return fail("range");
@@ -5346,8 +5371,12 @@ static nlohmann::json DsV4RelightPackedWords(RenderContext& context,const Prepar
         if(src.address<dst.address+dst.size&&dst.address<src.address+src.size)return fail("image_alias");
     }
     std::sort(indices.begin(),indices.end());indices.erase(std::unique(indices.begin(),indices.end()),indices.end());
-    const auto resource=DecodeNativeDescriptor<ShaderBufferResource>(snap.buffers[slot]);
-    if(resource.Stride()!=4||resource.Base48()!=src.address||uint64_t{indices.back()}>=resource.NumRecords())return fail("descriptor_range");
+    const auto resource=DecodeNativeDescriptor<ShaderBufferResource>(snap.buffers[ordinal]);
+    result["descriptor_base"]=resource.Base48();result["folded_base"]=Kernel::AddressFold::Fold(resource.Base48());
+    result["guest"]=src.address;result["bytes"]=src.size;result["stride"]=resource.Stride();result["num_records"]=resource.NumRecords();
+    if(resource.Stride()!=4)return fail("descriptor_stride");
+    if(Kernel::AddressFold::Fold(resource.Base48())!=src.address)return fail("descriptor_base");
+    if(uint64_t{indices.back()}>=resource.NumRecords()||uint64_t{indices.back()}*4+4>src.size)return fail("descriptor_range");
     const auto data=ReadDsMaskProbeRecords(context,bindings,slot,indices,4);
     if(!data.is_array()||data.size()!=indices.size())return fail("copy");
     auto records=nlohmann::json::array();
@@ -5355,7 +5384,7 @@ static nlohmann::json DsV4RelightPackedWords(RenderContext& context,const Prepar
         if(!data[i].is_array()||data[i].size()!=1)return fail("record");
         records.push_back({{"index",indices[i]},{"word",data[i][0]}});
     }
-    return {{"status","captured"},{"slot",slot},{"guest",src.address},{"bytes",src.size},{"descriptor",desc},{"records",records}};
+    result["status"]="captured";result["records"]=std::move(records);return result;
 }
 
 static void EndDsV4Relight(RenderContext& context,const PreparedBindings& bindings,vk::CommandBuffer cmd,nlohmann::json e){

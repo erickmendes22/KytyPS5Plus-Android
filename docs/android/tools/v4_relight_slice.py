@@ -99,6 +99,41 @@ def compare_slice(code,runner,mode,pc,end,inputs,outputs):
         got=list(out[0,lane][2][:len(outregs)]);want=want[:len(outregs)]
         result.append((lane,[dist(a,b) for a,b in zip(got,want)],got,want))
     return result
+def bind_footprint_report(meta,report):
+    # The capture's descriptor list is indexed by resource ordinal, not
+    # descriptor_index (which may repeat across Vulkan binding classes).
+    if report.get('status') not in ('captured','partial'):return
+    ordinal=report['resource']
+    need(0<=ordinal<len(meta['images'])==len(meta['bindings']),'image resource ordinal')
+    entry=meta['bindings'][ordinal]
+    need(entry['bound'] and not entry['written'] and entry['slot']==ordinal and
+         entry['descriptor_index']==report['descriptor_index'] and
+         entry['native_binding']==report['native_binding'] and
+         entry['descriptor_words']==meta['images'][ordinal]==report['descriptor'],'exact descriptor binding')
+    need(entry['identity']==report['identity'],'footprint version')
+    expected_fmt=97 if report['pc']==0x172c else 124
+    need(entry['identity']['format']==report['view']['format']==expected_fmt and
+         report['view']['levels']==1 and report['view']['mip']==0,'sample view')
+    need(report['pc']!=0x172c or (report['native_binding'],report['descriptor_index'])==(4,2),'compiled atlas binding')
+
+def atlas_provenance(report):
+    if report.get('status') not in ('captured','partial'):return dict(tiles=0,known=0,missing=0)
+    writers={}
+    for row in report['atlas_writers']:
+        tile=row['tile'];need(tile not in writers,'duplicate atlas provenance')
+        w=row['writer']
+        if w is not None:need(w['tile']==tile and w['version']<=report['identity']['version'],'atlas writer version/tile')
+        writers[tile]=w
+    used=set()
+    for sample in report['samples']:
+        x,y=sample['xy'];layer=sample['layer']
+        keys=[layer*256+((y+k//2)//16)*16+(x+k%2)//16 for k in range(4)]
+        need(sample['atlas_tiles']==keys,'atlas footprint tile')
+        used.update(keys)
+    need(used==set(writers),'atlas provenance census')
+    known=sum(w is not None and not w['ambiguous'] and len(w['coefficient_words'])==14 for w in writers.values())
+    return dict(tiles=len(used),known=known,missing=len(used)-known)
+
 def sample_reference(pc,record,fp,report):
     shadow=pc==0x1734
     coords=list(map(fl,record[:4 if shadow else 3]))
@@ -163,8 +198,14 @@ def audit(code,runner,meta,data):
         nonlocal matched
         if ok:matched+=1
         else:bad.append(dict(kind=kind,pc=hex(pc),ray=ray,corner=k,detail=detail))
+    provenance=None
     for report in meta['footprints']:
         pc=report['pc'];need(pc in (0x172c,0x1734),'unknown footprint')
+        # Old #766 acquisitions have no valid footprints, but their complete
+        # active instruction traces can still be replayed independently.
+        if report.get('status') in ('captured','partial'):
+            bind_footprint_report(meta,report)
+            if pc==0x172c:provenance=atlas_provenance(report)
         seen=set()
         for fp in report['samples']:
             ray,k=fp['ray'],fp['corner'];key=(ray,k);need(key not in seen and 0<=ray<256 and 0<=k<8,'duplicate footprint');seen.add(key)
@@ -234,7 +275,7 @@ def audit(code,runner,meta,data):
                 except (ValueError,KeyError,RuntimeError,OSError,AssertionError) as ex:incomplete.append(dict(pc=hex(pc),corner=k,group=group,reason=str(ex)))
     return dict(status='DIVERGENCE_CANDIDATE' if bad else 'INCOMPLETE' if incomplete else 'MATCH_LOCAL_CONDITIONAL',
                 frame=meta['frame'],submit=meta['submit'],probe=meta['probe'],reference_ray_match=meta['reference_ray_match'],matched=matched,differences=len(bad),first_differences=bad[:24],
-                incomplete=len(incomplete),first_incomplete=incomplete[:24],
+                incomplete=len(incomplete),first_incomplete=incomplete[:24],atlas_provenance=provenance,
                 scope='actual ray material factors, native footprint samples, original corner/normalization/material/environment/store arithmetic; prior input producers not certified')
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('archive',type=Path);p.add_argument('--runner',type=Path);args=p.parse_args()

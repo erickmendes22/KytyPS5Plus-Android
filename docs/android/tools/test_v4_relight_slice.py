@@ -6,6 +6,23 @@ def reject(fn):
     except (ValueError,KeyError,AssertionError):return
     raise AssertionError('invalid data accepted')
 def main():
+    # Captured #766 atlas and shadow are resource ordinals 5 and 6,
+    # despite their Vulkan array elements 2 and 1.
+    atlas=[60379136,3295674368,4177983,3499102124,359,7340032,0,0]
+    identity=dict(format=97,version=679)
+    entry=dict(bound=True,written=False,slot=5,descriptor_index=2,native_binding=4,descriptor_words=atlas,identity=identity)
+    meta=dict(images=[[]]*5+[atlas],bindings=[{}]*5+[entry])
+    report=dict(status='captured',pc=0x172c,resource=5,descriptor_index=2,native_binding=4,descriptor=atlas,
+                identity=identity,view=dict(format=97,mip=0,levels=1))
+    r.bind_footprint_report(meta,report)
+    reject(lambda:r.bind_footprint_report(meta,dict(report,resource=2)))
+    reject(lambda:r.bind_footprint_report(meta,dict(report,identity=dict(identity,version=680))))
+    reject(lambda:r.bind_footprint_report(meta,dict(report,descriptor_index=1)))
+    tiles=[(40*256+16*2+3)]*4
+    sample=dict(xy=[50,34],layer=40,atlas_tiles=tiles)
+    report.update(samples=[sample],atlas_writers=[dict(tile=tiles[0],writer=None)])
+    assert r.atlas_provenance(report)==dict(tiles=1,known=0,missing=1)
+    reject(lambda:r.atlas_provenance(dict(report,atlas_writers=[])))
     assert r.WORDS==598024
     # Actual #765 f742 ray4/event1 reference and native half sample.
     ref=[5.867284727123501e-6]*3;obs=[5.841255187988281e-6]*3;tol=1.0778887033462525e-8
