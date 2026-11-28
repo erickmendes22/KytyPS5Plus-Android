@@ -410,6 +410,8 @@ jobs:
           /tmp/ds-pc-render-parity
           g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/manual/demons_ray_asset_witness_test.cpp -o /tmp/ds-ray-asset-witness
           /tmp/ds-ray-asset-witness
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -Isrc tests/manual/demons_ray_origin_watch_test.cpp -o /tmp/ds-ray-origin-watch
+          (ulimit -c 0; /tmp/ds-ray-origin-watch)
           g++ -std=c++20 -Wall -Wextra -Werror -pthread -Isrc tests/manual/demons_ray_copy_witness_test.cpp -o /tmp/ds-ray-copy-witness
           /tmp/ds-ray-copy-witness
           g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/manual/demons_ray_source_history_test.cpp -o /tmp/ds-ray-source-history

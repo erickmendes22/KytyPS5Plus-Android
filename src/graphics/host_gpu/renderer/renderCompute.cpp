@@ -12,6 +12,7 @@
 #include "graphics/host_gpu/renderer/demonsTransitionTrace.h"
 #include "kernel/demonsFileReadHistory.h"
 #include "kernel/demonsRayCopyWitness.h"
+#include "kernel/demonsRayOriginWatch.h"
 #include "cpu/demonsGuestWriteHistory.h"
 #include "graphics/host_gpu/renderer/demonsAtlasTileHistory.h"
 #include "graphics/shader/demonsPcDppPolicy.h"
@@ -1488,6 +1489,9 @@ struct DsRaySourceDispatch {
     uint64_t target_source=0;
     Cpu::DemonsGuestWriteHistory::Result target_faults;
     LibKernel::DemonsRayCopyWitness::Snapshot copy_witness;
+    LibKernel::DemonsRayOriginWatch::Snapshot origin_watch;
+    LibKernel::DemonsRayOriginWatch::Mapping origin_current;
+    bool origin_current_ok=false;
     bool fault_history_enabled=false,ray_window_only=false;
 };
 static std::array<DsRaySourceDispatch,128> ds_ray_source_dispatches;
@@ -1530,6 +1534,7 @@ static void RememberDsRaySourceRows(RenderContext& context,const PreparedBinding
     provenance.target_source=0;
     provenance.target_faults={};
     provenance.copy_witness={};
+    provenance.origin_watch={};provenance.origin_current={};provenance.origin_current_ok=false;
     if(DemonsV4LightTrace::Enabled()&&base<=2279u&&2279u<base+count){
         // Known source-row ordinal, actual address from this dispatch, before
         // the costly readbacks. Avoid the 2048-event whole-span truncation.
@@ -1538,6 +1543,9 @@ static void RememberDsRaySourceRows(RenderContext& context,const PreparedBinding
             provenance.target_source,H::BytesPerProbe);
         provenance.copy_witness=LibKernel::DemonsRayCopyWitness::history.At(
             Kernel::AddressFold::Fold(provenance.target_source));
+        const auto row=Kernel::AddressFold::Fold(provenance.target_source);
+        provenance.origin_watch=LibKernel::DemonsRayOriginWatch::history.At(row);
+        provenance.origin_current_ok=LibKernel::Memory::DescribeRayOriginBacking(row,provenance.origin_current);
     }
     provenance.write_faults=Cpu::DemonsGuestWriteHistory::Overlap(input.address+begin,end-begin);
     history.Begin(output.address);
@@ -1719,6 +1727,37 @@ static nlohmann::json DsRaySourceAtConsumer(uint64_t owner,uint32_t probe,const 
                     witness["record"]["copy_equal"]=e.before_ok&&e.after_ok&&e.before==e.after;
                 }
                 result["hle_copy_witness"]=std::move(witness);
+                namespace O=LibKernel::DemonsRayOriginWatch;
+                const auto& o=p.origin_watch;const auto& stats=o.stats;
+                const auto cmp=O::Compare(o,p.origin_current_ok?&p.origin_current:nullptr,row->exact->input);
+                auto mapping=[](const O::Mapping& m){
+                    return nlohmann::json{{"physical",m.physical},{"base",m.base},{"size",m.size},
+                        {"protection",m.protection},{"writable",m.writable},{"alias_count",m.alias_count},
+                        {"aliases",m.aliases},{"words",m.words}};
+                };
+                nlohmann::json origin={{"supported_address",O::CandidateRow(addr)},
+                    {"map_candidates",stats.map_candidates},{"backing_missing",stats.backing_missing},
+                    {"armed",stats.armed},{"initial_reference",stats.initial_reference},
+                    {"no_write_permission",stats.no_write_permission},{"budget_exhausted",stats.budget_exhausted},
+                    {"faults",stats.faults},{"kernel",stats.kernel},{"protection",stats.protection},
+                    {"unmapped",stats.unmapped},{"shutdown",stats.shutdown},
+                    {"current_mapping_ok",p.origin_current_ok},{"same_mapping",cmp.same_mapping},
+                    {"initial_equals_scatter",cmp.initial_equal},{"pre_release_equals_scatter",cmp.pre_equal},
+                    {"current_equals_scatter",cmp.current_equal},{"source_candidate_equals_scatter",cmp.source_equal},
+                    {"source_candidate_differences",cmp.source_differences}};
+                if(p.origin_current_ok)origin["current"]=mapping(p.origin_current);
+                if(o.record){
+                    const auto& r=*o.record;const auto& f=r.fault;
+                    origin["record"]={{"generation",r.generation},{"row",r.row},{"map_event",r.map_event},
+                        {"release_event",r.release_event},{"reason",O::Name(r.reason)},{"mapped",r.mapped},
+                        {"armed",r.armed},{"fault_address",r.fault_address},{"pre_ok",r.pre_ok},
+                        {"initial",mapping(r.initial)},{"guest_instruction",f.guest_instruction},
+                        {"rip",f.rip},{"gpr",f.gpr},{"code_bytes",f.code_bytes},{"code",f.code},
+                        {"stack_bytes",f.stack_bytes},{"stack",f.stack},{"source",f.source},{"source_bytes",f.source_bytes}};
+                    if(r.pre_ok)origin["record"]["pre_words"]=r.pre;
+                    if(f.source_bytes==O::W::RowBytes)origin["record"]["source_words"]=f.source_words;
+                }
+                result["active_origin_watch"]=std::move(origin);
             }
             for(const auto& e:query.events){
                 const auto window=e.address&~(Cpu::DemonsGuestWriteHistory::Window-1);

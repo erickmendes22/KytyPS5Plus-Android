@@ -526,6 +526,26 @@ public:
 #endif
 	}
 
+	bool DescribeRayOriginBacking(uint64_t row, DemonsRayOriginWatch::Mapping& out) {
+        namespace W=DemonsRayOriginWatch;
+        std::shared_lock lock(m_mutex);
+        MapEntry entry{};
+        if(!FindContainingUnlocked(row,W::W::RowBytes,&entry))return false;
+        const auto offset=entry.backing_offset+row-entry.vaddr;
+        if(!RangeOk(offset,W::W::RowBytes))return false;
+        out.physical=offset;out.base=entry.vaddr;out.size=entry.size;
+        out.writable=entry.mode==VirtualMemory::Mode::ReadWrite;
+        std::memcpy(out.words.data(),m_backing_base+offset,W::W::RowBytes);
+        for(const auto& item:m_maps){
+            const auto& a=item.second;
+            if(offset<a.backing_offset||offset-a.backing_offset>a.size||
+               W::W::RowBytes>a.size-(offset-a.backing_offset))continue;
+            if(out.alias_count<out.aliases.size())out.aliases[out.alias_count]=a.vaddr+offset-a.backing_offset;
+            ++out.alias_count;
+        }
+        return true;
+    }
+
 	bool Contains(uint64_t vaddr, uint64_t size) {
 		if (size == 0 || UINT64_MAX - vaddr < size) {
 			return false;
@@ -882,6 +902,10 @@ public:
 			    }
 		    });
 	}
+
+	bool DescribeRayOriginBacking(uint64_t row, DemonsRayOriginWatch::Mapping& out) {
+        return m_backing->DescribeRayOriginBacking(HostAddress(row,DemonsRayOriginWatch::W::RowBytes),out);
+    }
 
 	bool BackingContains(uint64_t vaddr, uint64_t size) {
 		return m_backing->Contains(HostAddress(vaddr, size), size);

@@ -3,6 +3,8 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/host_gpu/renderer/liveKnobs.h"
 #include "graphics/host_gpu/renderer/demonsIndirectWitness.h"
+#include "kernel/demonsRayOriginWatch.h"
+#include "kernel/memory.h"
 
 #include "common/assert.h"
 #include "common/emulatorConfig.h"
@@ -17,6 +19,21 @@
 #include <algorithm>
 
 namespace Libs::Graphics {
+
+namespace RayOrigin=LibKernel::DemonsRayOriginWatch;
+static bool ReadRayOrigin(uint64_t row,void* out,size_t bytes){return LibKernel::Memory::TryReadBacking(row,out,bytes);}
+static void CancelRayOrigin(PageManager& pages,uint64_t start,uint64_t size,RayOrigin::Reason reason){
+    if(!RayOrigin::Enabled())return;
+    RayOrigin::history.Cancel(start,size,reason,ReadRayOrigin,[&](uint64_t page,uint64_t bytes){
+        pages.UpdatePageWatchers<false>(page,bytes);
+    });
+}
+void RenderContext::CancelRayOriginProtection(uint64_t start,uint64_t size){
+    CancelRayOrigin(m_page_manager,start,size,RayOrigin::Reason::ProtectionChange);
+}
+void RenderContext::ReleaseRayOriginWatches(){
+    CancelRayOrigin(m_page_manager,RayOrigin::Low,RayOrigin::High-RayOrigin::Low,RayOrigin::Reason::Shutdown);
+}
 
 RenderContext::RenderContext(GraphicContext& graphics)
     : m_graphics(graphics), m_render_executor(*this), m_command_scheduler(*this, graphics, Config::SubmitThreadEnabled()),
@@ -33,6 +50,7 @@ RenderContext::RenderContext(GraphicContext& graphics)
 
 RenderContext::~RenderContext() {
     ShutdownGpu();
+    ReleaseRayOriginWatches();
     m_command_scheduler.Shutdown();
     // BindlessTable dies before TextureCache, which unregisters images: clear
     // callback before that destruction to prevent use-after-free.
@@ -82,6 +100,10 @@ bool RenderContext::HandleFault(PageFaultAccess access, uint64_t fault_vaddr) no
 	// with the record thread drained, like every other renderer access of the front.
 	GpuPipeline::DrainForFront();
 	if (access == PageFaultAccess::Write) {
+        if(RayOrigin::Enabled()&&RayOrigin::CandidatePage(fault_vaddr)){
+            RayOrigin::history.Fault(fault_vaddr,RayOrigin::fault_context,ReadRayOrigin,
+                [&](uint64_t page,uint64_t bytes){m_page_manager.UpdatePageWatchers<false>(page,bytes);});
+        }
 		DemonsIndirectWitness::Signal(DemonsIndirectWitness::SignalKind::FaultWrite,fault_vaddr,fault_size,true);
 		const Common::PerfStats::ScopedWaitSite site(Common::PerfStats::Wait::SemWriteFault);
 		m_buffer_cache.InvalidateMemory(fault_vaddr, fault_size);
@@ -126,6 +148,7 @@ bool RenderContext::InvalidateMemory(uint64_t vaddr, uint64_t size) {
 	if (!IsMapped(vaddr, size)) {
 		return false;
 	}
+    CancelRayOrigin(m_page_manager,vaddr,size,RayOrigin::Reason::KernelWrite);
 	m_buffer_cache.InvalidateMemory(vaddr, size);
 	m_texture_cache.InvalidateMemory(vaddr, size, RefreshCause::Source::Kernel);
 	return true;
@@ -185,6 +208,10 @@ void RenderContext::MapMemory(uint64_t vaddr, uint64_t size) {
 	// retained their GPU-owned sibling slices still have write-watcher counts:
 	// restore those protections without changing the counts or GPU contents.
 	m_texture_cache.RestoreMappedProtection(vaddr, size);
+    if(newly_mapped&&RayOrigin::Enabled()){
+        RayOrigin::history.Map(vaddr,size,LibKernel::Memory::DescribeRayOriginBacking,
+            [&](uint64_t page,uint64_t bytes){m_page_manager.UpdatePageWatchers<true>(page,bytes);});
+    }
 }
 
 // How much of the dense BDA page table (one entry per 16 KiB page of the lower window plus the
@@ -241,6 +268,7 @@ void RenderContext::UnmapMemory(uint64_t vaddr, uint64_t size) {
 			m_command_scheduler.Finish();
 			m_command_scheduler.WaitPriorityOperations(tick);
 		}
+        CancelRayOrigin(m_page_manager,vaddr,size,RayOrigin::Reason::Unmap);
 		m_buffer_cache.InvalidateMemory(vaddr, size);
 		m_texture_cache.UnmapMemory(vaddr, size);
 		std::lock_guard lock(m_mapped_ranges_mutex);

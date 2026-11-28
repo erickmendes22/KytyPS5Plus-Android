@@ -3,6 +3,7 @@
 
 #include "cpu/guestCpuFex.h"
 #include "cpu/demonsGuestWriteHistory.h"
+#include "kernel/demonsRayOriginWatch.h"
 #include "cpu/guestTscPolicy.h"
 #include "cpu/fexDecodeDiagnostics.h"
 #include "cpu/hleThreadDiagnostics.h"
@@ -209,7 +210,32 @@ bool HostSigsegv(FEXCore::Core::InternalThreadState* /*thread*/, int /*sig*/, vo
             errno=saved_errno;
         }
     }
-	const bool handled=handler(address,is_write);
+	bool handled=false;
+    namespace O=Libs::LibKernel::DemonsRayOriginWatch;
+    if(is_write&&O::Enabled()&&O::CandidatePage(address)){
+        const int saved_errno=errno;
+        O::FaultContext capture;
+        capture.guest_instruction=exact;
+        if(exact){
+            capture.rip=regs.rip;
+            std::copy(std::begin(regs.gpr),std::end(regs.gpr),capture.gpr.begin());
+            capture.code_bytes=Cpu::DecodeDiagnostics::ReadSelf(Kernel::AddressFold::Fold(regs.rip),capture.code.data(),capture.code.size());
+            if(regs.gpr[GuestRegisters::kRsp])
+                capture.stack_bytes=Cpu::DecodeDiagnostics::ReadSelf(Kernel::AddressFold::Fold(regs.gpr[GuestRegisters::kRsp]),capture.stack.data(),capture.stack.size());
+            const auto dst=Kernel::AddressFold::Fold(regs.gpr[GuestRegisters::kRdi]);
+            const auto src=Kernel::AddressFold::Fold(regs.gpr[GuestRegisters::kRsi]);
+            const auto row=O::RowOf(address);
+            // Candidate for a forward copy only. The original opcode and registers
+            // must independently establish source and destination semantics.
+            if(dst&&src&&dst<=row&&row-dst<65536&&src<=UINT64_MAX-(row-dst)-O::W::RowBytes){
+                capture.source=src+row-dst;
+                capture.source_bytes=Cpu::DecodeDiagnostics::ReadSelf(capture.source,capture.source_words.data(),O::W::RowBytes);
+            }
+        }
+        errno=saved_errno;
+        O::ContextScope context(&capture);
+        handled=handler(address,is_write);
+    }else handled=handler(address,is_write);
 	if(handled&&trace)Cpu::DemonsGuestWriteHistory::Record(address,exact?regs.rip:0,regs.gpr[GuestRegisters::kRsi],regs.gpr[GuestRegisters::kRdi],regs.gpr[GuestRegisters::kRcx],exact?regs.gpr:nullptr,&evidence);
 	return handled;
 }

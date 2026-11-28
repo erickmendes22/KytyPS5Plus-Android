@@ -11,6 +11,8 @@ class RenderContext;
 enum class PageFaultAccess;
 } // namespace Libs::Graphics
 
+namespace Libs::LibKernel::DemonsRayOriginWatch { struct Mapping; }
+
 namespace Libs::LibKernel::Memory {
 
 void Initialize();
@@ -116,6 +118,7 @@ int MapAutomaticMemory(uint64_t vaddr, size_t size, int type, int prot);
 int UnmapAmmMemory(uint64_t vaddr, size_t size);
 bool                   TryWriteBacking(uint64_t vaddr, const void* data, uint64_t size);
 bool                   TryReadBacking(uint64_t vaddr, void* data, uint64_t size);
+bool DescribeRayOriginBacking(uint64_t row, DemonsRayOriginWatch::Mapping& mapping);
 // True when [vaddr, vaddr + size) lies in committed guest mappings.
 [[nodiscard]] bool     IsMappedRange(uint64_t vaddr, uint64_t size);
 bool                   TryReadBufferBacking(uint64_t vaddr, void* data, uint64_t size);

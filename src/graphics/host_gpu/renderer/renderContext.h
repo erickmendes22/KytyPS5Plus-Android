@@ -55,6 +55,8 @@ public:
 	[[nodiscard]] bool IsMapped(uint64_t vaddr, uint64_t size) const noexcept;
 	void               MapMemory(uint64_t vaddr, uint64_t size);
 	void               UnmapMemory(uint64_t vaddr, uint64_t size);
+    void CancelRayOriginProtection(uint64_t vaddr,uint64_t size);
+    void ReleaseRayOriginWatches();
 	void               PrepareBda();
 	void               RunGarbageCollector();
 

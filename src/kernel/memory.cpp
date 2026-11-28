@@ -14,6 +14,7 @@
 #include "cpu/guestCpu.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
 #include "kernel/addressFold.h"
+#include "kernel/demonsRayOriginWatch.h"
 #include "kernel/sarosHostBankPolicy.h"
 #include "kernel/sarosLazyFoldPolicy.h"
 #include "kernel/lazyReservation.h"
@@ -116,6 +117,11 @@ static void MapGpuRange(uint64_t vaddr, uint64_t size) {
 		return;
 	}
 	GetGpuResources().MapMemory(vaddr, size);
+}
+
+static void CancelRayOriginProtection(uint64_t vaddr,uint64_t size){
+    if(DemonsRayOriginWatch::Enabled()&&g_gpu_resources&&GpuHostSpan(&vaddr,size))
+        g_gpu_resources->CancelRayOriginProtection(vaddr,size);
 }
 
 static void UnmapGpuRange(uint64_t vaddr, uint64_t size) {
@@ -1062,6 +1068,17 @@ bool TryReadBacking(uint64_t vaddr, void* data, uint64_t size) {
 	       g_guest_address_space->TryReadBacking(vaddr, data, size);
 }
 
+bool DescribeRayOriginBacking(uint64_t row,DemonsRayOriginWatch::Mapping& mapping){
+    if(!DemonsRayOriginWatch::Enabled()||!g_guest_address_space||!g_virtual_ranges)return false;
+    VirtualRanges::Range range{};
+    if(!g_virtual_ranges->Query(row,0,&range)||row<range.start||
+        row-range.start>range.size||DemonsRayOriginWatch::W::RowBytes>range.size-(row-range.start))return false;
+    if(!g_guest_address_space->DescribeRayOriginBacking(row,mapping))return false;
+    mapping.protection=static_cast<uint32_t>(range.protection);
+    mapping.writable=mapping.writable&&(range.protection&PROT_CPU_WRITE)!=0;
+    return true;
+}
+
 bool TryReadBufferBacking(uint64_t vaddr, void* data, uint64_t size) {
 	vaddr      = Kernel::AddressFold::Fold(vaddr);
 	bool dirty = false;
@@ -1335,6 +1352,7 @@ void InvalidateMemory(uint64_t vaddr, uint64_t size) {
 
 void InstallGpuResources(Graphics::RenderContext* resources) noexcept {
 	EXIT_IF(resources != nullptr && g_gpu_resources != nullptr);
+    if(!resources&&g_gpu_resources)g_gpu_resources->ReleaseRayOriginWatches();
 	g_gpu_resources = resources;
 	Graphics::ShaderRecompiler::IR::SetSrtHostRead(resources != nullptr ? ReadGuestForSrt : nullptr);
 }
@@ -1480,6 +1498,7 @@ static bool SelfTestSub64SharedPlaceholderAlias() {
 static bool ReplaceFixedRangeWithReserved(uint64_t start, uint64_t size);
 
 void Initialize() {
+    if(DemonsRayOriginWatch::Enabled())DemonsRayOriginWatch::history.Reset();
 	g_flexible_memory_size_frozen = true;
 #if defined(__ANDROID__) && KYTY_HOST_ARM64
 	std::string title;
@@ -1508,6 +1527,7 @@ void Initialize() {
 }
 
 void Shutdown() {
+    if(g_gpu_resources)g_gpu_resources->ReleaseRayOriginWatches();
 	g_pooled_memory.reset();
 	g_flexible_memory.reset();
 	g_physical_memory.reset();
@@ -4572,6 +4592,7 @@ void SetProgramMemoryProtection(uint64_t vaddr, uint64_t size, VirtualMemory::Mo
 
 	const auto host_mode = VirtualMemory::IsExecute(mode) ? VirtualMemory::Mode::ExecuteReadWrite
 	                                                      : VirtualMemory::Mode::ReadWrite;
+    CancelRayOriginProtection(vaddr,size);
 	EXIT_IF(!g_guest_address_space->Protect(vaddr, size, host_mode));
 	g_virtual_ranges->Protect(vaddr, size, ProgramProtection(mode));
 }
@@ -4607,6 +4628,7 @@ bool ProtectGuestMemory(uint64_t vaddr, uint64_t size, VirtualMemory::Mode mode,
 		*old_mode = static_cast<VirtualMemory::Mode>(
 		    ranges.front().protection & (PROT_CPU_READ | PROT_CPU_WRITE | PROT_CPU_EXEC));
 	}
+    CancelRayOriginProtection(aligned_addr,aligned_size);
 	if (!g_guest_address_space->Protect(aligned_addr, aligned_size, mode)) {
 		return false;
 	}
@@ -4669,6 +4691,7 @@ static int ProtectMemory(const void* addr, size_t len, int prot) {
 	}
 	const auto old_mode = static_cast<VirtualMemory::Mode>(
 	    old_ranges.front().protection & (PROT_CPU_READ | PROT_CPU_WRITE | PROT_CPU_EXEC));
+    CancelRayOriginProtection(aligned_addr,aligned_len);
 	bool ok = g_guest_address_space->Protect(aligned_addr, aligned_len, mode);
 
 	if (!ok) {
