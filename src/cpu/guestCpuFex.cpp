@@ -178,6 +178,17 @@ bool HostSigsegv(FEXCore::Core::InternalThreadState* /*thread*/, int /*sig*/, vo
     Cpu::DemonsGuestWriteHistory::Evidence evidence{};
     if(exact&&Cpu::DemonsGuestWriteHistory::vertex_only.load(std::memory_order_relaxed))
         evidence=CaptureVertexFaultEvidence(address,regs,ucontext);
+    else if(exact&&regs.gpr[GuestRegisters::kRsi]&&regs.gpr[GuestRegisters::kRdi]){
+        // Bounded candidate code bytes, not a full store trace. Read only
+        // when the reported destination is in the faulting 64 KiB window.
+        const auto dst=Kernel::AddressFold::Fold(regs.gpr[GuestRegisters::kRdi]);
+        if((dst>>16)==(address>>16)){
+            const int saved_errno=errno;
+            evidence.words[0]=Cpu::DecodeDiagnostics::ReadSelf(
+                Kernel::AddressFold::Fold(regs.rip),evidence.words.data()+1,32);
+            errno=saved_errno;
+        }
+    }
 	const bool handled=handler(address,is_write);
 	if(handled&&trace)Cpu::DemonsGuestWriteHistory::Record(address,exact?regs.rip:0,regs.gpr[GuestRegisters::kRsi],regs.gpr[GuestRegisters::kRdi],regs.gpr[GuestRegisters::kRcx],exact?regs.gpr:nullptr,&evidence);
 	return handled;

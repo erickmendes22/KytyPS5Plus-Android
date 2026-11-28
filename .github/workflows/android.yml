@@ -408,6 +408,8 @@ jobs:
           /tmp/ds-atlas-tile-history
           g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/manual/demons_pc_render_parity_test.cpp -o /tmp/ds-pc-render-parity
           /tmp/ds-pc-render-parity
+          g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/manual/demons_ray_asset_witness_test.cpp -o /tmp/ds-ray-asset-witness
+          /tmp/ds-ray-asset-witness
           g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/manual/demons_ray_source_history_test.cpp -o /tmp/ds-ray-source-history
           /tmp/ds-ray-source-history
           g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/manual/demons_guest_write_history_test.cpp -o /tmp/ds-guest-write-history

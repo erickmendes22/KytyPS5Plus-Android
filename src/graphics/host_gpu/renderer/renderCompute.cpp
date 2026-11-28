@@ -1481,7 +1481,10 @@ static DemonsRaySourceHistory::History ds_ray_source_history;
 struct DsRaySourceDispatch {
     uint32_t id=0;
     std::vector<LibKernel::DemonsFileReadHistory::Event> file_reads;
+    LibKernel::DemonsFileReadHistory::WitnessSnapshot file_witness;
+    std::vector<std::pair<uint32_t,std::vector<LibKernel::DemonsFileReadHistory::Event>>> exact_file_reads;
     Cpu::DemonsGuestWriteHistory::Result write_faults;
+    bool fault_history_enabled=false;
 };
 static std::array<DsRaySourceDispatch,128> ds_ray_source_dispatches;
 
@@ -1515,7 +1518,10 @@ static void RememberDsRaySourceRows(RenderContext& context,const PreparedBinding
     if(end>input.size||end>in.range-adjust_in){history.Invalidate();return;}
     auto& provenance=ds_ray_source_dispatches[dispatch-1];
     provenance.id=dispatch;
-    provenance.file_reads=LibKernel::DemonsFileReadHistory::Overlap(input.address+begin,end-begin);
+    provenance.file_witness=LibKernel::DemonsFileReadHistory::Snapshot();
+    provenance.exact_file_reads.clear();
+    provenance.file_reads=LibKernel::DemonsFileReadHistory::OverlapBefore(input.address+begin,end-begin,provenance.file_witness.newest);
+    provenance.fault_history_enabled=Cpu::DemonsGuestWriteHistory::Enabled();
     provenance.write_faults=Cpu::DemonsGuestWriteHistory::Overlap(input.address+begin,end-begin);
     history.Begin(output.address);
     std::vector<uint32_t> occurrence(H::ProbeCount);
@@ -1582,6 +1588,9 @@ static void RememberDsRaySourceRows(RenderContext& context,const PreparedBinding
                     std::span<const uint32_t>{backing}.subspan(size_t{i}*H::RowWords,H::RowWords):
                     std::span<const uint32_t>{};
                 record.exact=H::RetainExact(src,dst,exact_backing,candidate,exact_rows_remaining);
+                if(record.exact)provenance.exact_file_reads.emplace_back(probe,
+                    LibKernel::DemonsFileReadHistory::OverlapBefore(record.source_guest,H::BytesPerProbe,
+                        provenance.file_witness.newest));
             }
             record.valid=true;history.Put(probe,record);++captured;different+=record.input_output_diff!=0;
         }
@@ -1622,10 +1631,37 @@ static nlohmann::json DsRaySourceAtConsumer(uint64_t owner,uint32_t probe,const 
     auto reads=nlohmann::json::array();
     if(row->dispatch&&row->dispatch<=ds_ray_source_dispatches.size()){
         const auto& p=ds_ray_source_dispatches[row->dispatch-1];
-        if(p.id==row->dispatch)for(const auto& e:p.file_reads){
-            if(e.begin<row->source_guest+H::BytesPerProbe&&e.end>row->source_guest)
-                reads.push_back({{"event",e.id},{"path",e.path},{"begin",e.begin},{"end",e.end},
-                    {"file_offset",e.file_offset},{"covers_row",e.begin<=row->source_guest&&e.end>=row->source_guest+H::BytesPerProbe}});
+        if(p.id==row->dispatch){
+            const auto addr=Kernel::AddressFold::Fold(row->source_guest);
+            const auto exact=std::ranges::find_if(p.exact_file_reads,[&](const auto& e){return e.first==probe;});
+            const auto& candidates=exact!=p.exact_file_reads.end()?exact->second:p.file_reads;
+            for(const auto& e:candidates){
+                if(e.begin<addr+H::BytesPerProbe&&e.end>addr)
+                    reads.push_back({{"event",e.id},{"path",e.path},{"begin",e.begin},{"end",e.end},
+                        {"file_offset",e.file_offset},{"covers_row",e.begin<=addr&&e.end>=addr+H::BytesPerProbe}});
+            }
+            if(row->exact){
+                const auto& s=p.file_witness;
+                nlohmann::json hits=nlohmann::json::array();
+                for(const auto& h:s.hits){
+                    const bool input_equal=h.words==row->exact->input;
+                    nlohmann::json hit={{"event",h.event},{"path",h.path},{"file_offset",h.file_offset},
+                        {"address",h.address},{"anchors",h.anchors},{"words",h.words},
+                        {"same_source_address",h.address==addr},{"equals_scatter_input",input_equal},
+                        {"disk_ok",h.disk_ok}};
+                    if(h.disk_ok){
+                        hit["disk_words"]=h.disk_words;
+                        hit["disk_equals_read"]=h.disk_words==h.words;
+                        hit["disk_equals_scatter_input"]=h.disk_words==row->exact->input;
+                    }
+                    hits.push_back(std::move(hit));
+                }
+                result["asset_witness"]={{"enabled",s.enabled},{"newest_read_event",s.newest},
+                    {"oldest_read_event",s.oldest},{"read_bytes",s.read_bytes},{"scanned_bytes",s.scanned_bytes},
+                    {"unscanned_bytes",s.unscanned_bytes},{"dropped_single",s.dropped_single},
+                    {"dropped_dual",s.dropped_dual},{"exact_address_query",exact!=p.exact_file_reads.end()},
+                    {"hits",std::move(hits)}};
+            }
         }
     }
     // An overlapping file read is only a candidate; it may have been followed
@@ -1637,11 +1673,15 @@ static nlohmann::json DsRaySourceAtConsumer(uint64_t owner,uint32_t probe,const 
         const auto addr=Kernel::AddressFold::Fold(row->source_guest);
         if(p.id==row->dispatch){
             result["write_fault_candidates_truncated"]=p.write_faults.truncated;
+            result["write_fault_history_enabled"]=p.fault_history_enabled;
+            result["write_fault_oldest"]=p.write_faults.oldest;
+            result["write_fault_newest"]=p.write_faults.newest;
             for(const auto& e:p.write_faults.events){
                 const auto window=e.address&~(Cpu::DemonsGuestWriteHistory::Window-1);
                 if(window>=addr+H::BytesPerProbe||window+Cpu::DemonsGuestWriteHistory::Window<=addr)continue;
                 faults.push_back({{"event",e.id},{"fault_address",e.address},{"guest_rip",e.rip},
-                    {"rsi",e.rsi},{"rdi",e.rdi},{"rcx",e.rcx},{"inside_row",e.address>=addr&&e.address<addr+H::BytesPerProbe}});
+                    {"rsi",e.rsi},{"rdi",e.rdi},{"rcx",e.rcx},{"gpr",e.gpr},{"evidence",e.evidence.words},
+                    {"inside_row",e.address>=addr&&e.address<addr+H::BytesPerProbe}});
                 if(faults.size()==16)break;
             }
         }
