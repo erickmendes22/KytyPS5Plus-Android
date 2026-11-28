@@ -2,9 +2,9 @@
 
 > **Diretriz vigente — confirmação explícita do usuário, 27/11/2026:** P8/P(8) foi descartado como modelo de investigação. O único método operacional é V4, por contratos causais locais. Não há obrigação de decidir uma divisão global nem reportar seu intervalo ou status. A documentação histórica abaixo conserva evidências e decisões anteriores, mas seus roteiros, prioridades e estados globais antigos não são instruções vigentes. Os identificadores P8_USE são apenas marcadores técnicos de captura.
 
-## Estado operacional atual — captura #768
+## Estado operacional atual — captura #769
 
-Novo MATCH local: scatter 684e797dce67bb8e e publicação do probe 5981. 512/512 dwords da entrada, saída, backing e três consumidores exatamente iguais; 62.378/62.378 linhas sem diferenças segundo o registro de dez dispatches. Mapa único f311/s9342, linha 2279, endereço fonte 0x3d8d73800. A causa não está demonstrada no conteúdo original: nenhuma referência independente de asset ou produtor CPU. Contrato ativo: proveniência do mesmo registro antes do scatter, confronto com bytes de leitura e arquivo no offset exato ou identificação concreta do produtor guest. Captura anterior sem candidatos de leitura e com histórico de escrita desativado. Nova aquisição limitada e com comparador testado sobre bytes reais; sem alterar a iluminação. [Relatório e escopo](DEMONS_APK_769_V4_RAY_ASSET.md).
+Nenhum novo corte. Transferência scatter revalidada (62.375/62.375 linhas; três testemunhas 512/512 palavras iguais à entrada, saída e backing). Dois produtores distintos f484 e f617, ambos linha 2279 (offset 0x473800), bases 0x37ea00000 e 0x3cc300000. Arquivos: 276 leituras, 92.881.357 bytes examinados, zero candidatos; não é oráculo de conteúdo comprimido/transformado. Escritas CPU: primeira consulta ao intervalo inteiro truncada em 2.048, ambos históricos globais sobrescreveram eventos antigos. Contrato ativo continua origem da linha antes do scatter. Corrigir a aquisição por janela de endereço observada e consulta da linha exata, e adquirir operands BEFORE/AFTER do memcpy/memmove HLE sem alterar a operação; registrar lacunas de cobertura explicitamente. [Relatório #769 e próxima aquisição](DEMONS_APK_770_V4_RAY_COPY.md).
 
 ## #766 real / next APK — V4 relight sample binding and provenance (28/11/2026)
 

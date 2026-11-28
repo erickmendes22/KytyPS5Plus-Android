@@ -26,12 +26,14 @@ struct Cell {std::atomic<uint64_t> seq{},address{},rip{},rsi{},rdi{},rcx{};std::
 static_assert(std::atomic<uint64_t>::is_always_lock_free);
 inline std::array<Cell,Capacity> ring{};
 inline std::atomic<uint64_t> next{};
-inline std::atomic<bool> enabled{},vertex_only{};
+inline std::atomic<bool> enabled{},vertex_only{},ray_window_only{};
 inline void Init(){
     const char* v=std::getenv("KYTY_DS_RAY_SOURCE_HISTORY");
     const char* matrix=std::getenv("KYTY_DS_MATRIX");
-    const bool ray=(v&&v[0]=='1'&&v[1]=='\0')||
-                   (matrix&&matrix[0]=='8'&&matrix[1]=='\0');
+    const bool legacy=v&&v[0]=='1'&&v[1]=='\0';
+    const bool v4=matrix&&matrix[0]=='8'&&matrix[1]=='\0';
+    const bool ray=legacy||v4;
+    ray_window_only.store(v4&&!legacy,std::memory_order_release);
     const bool vertex=false; // V3 root acquisition does not run W0 fault probes.
     vertex_only.store(vertex&&!ray,std::memory_order_release);
     enabled.store(ray||vertex,std::memory_order_release);
@@ -39,12 +41,21 @@ inline void Init(){
 inline bool Enabled(){return enabled.load(std::memory_order_acquire);}
 // #734 source bindings were MiB-aligned; alignment is a candidate filter, not identity.
 inline bool VertexCandidate(uint64_t address){return (address&((1ull<<20)-1))<Window;}
+// #769: 2279*2048 == 0x473800; observed source bases MiB aligned
+// in the 12..16 GiB guest VA band. Preserve the actual candidate window
+// instead of losing its early faults to unrelated graphics pages.
+constexpr bool RayCandidateWindow(uint64_t address){
+    return address>=0x300000000ull&&address<0x400000000ull&&
+        (address&0xf0000ull)==0x70000ull;
+}
 inline bool ShouldRecord(uint64_t address){
-    return Enabled()&&(!vertex_only.load(std::memory_order_relaxed)||VertexCandidate(address));
+    return Enabled()&&(!vertex_only.load(std::memory_order_relaxed)||VertexCandidate(address))&&
+        (!ray_window_only.load(std::memory_order_relaxed)||RayCandidateWindow(address));
 }
 inline void Record(uint64_t address,uint64_t rip,uint64_t rsi,uint64_t rdi,uint64_t rcx,const uint64_t* gpr=nullptr,const Evidence* evidence=nullptr) noexcept{
     if(!rip&&!vertex_only.load(std::memory_order_relaxed))return;
     if(vertex_only.load(std::memory_order_relaxed)&&!VertexCandidate(address))return;
+    if(ray_window_only.load(std::memory_order_relaxed)&&!RayCandidateWindow(address))return;
     const auto id=next.fetch_add(1,std::memory_order_relaxed)+1;
     auto& c=ring[(id-1)%Capacity];
     c.seq.store(0,std::memory_order_release);

@@ -182,10 +182,30 @@ bool HostSigsegv(FEXCore::Core::InternalThreadState* /*thread*/, int /*sig*/, vo
         // Bounded candidate code bytes, not a full store trace. Read only
         // when the reported destination is in the faulting 64 KiB window.
         const auto dst=Kernel::AddressFold::Fold(regs.gpr[GuestRegisters::kRdi]);
-        if((dst>>16)==(address>>16)){
+        if((dst>>16)==(address>>16)||Cpu::DemonsGuestWriteHistory::RayCandidateWindow(address)){
             const int saved_errno=errno;
             evidence.words[0]=Cpu::DecodeDiagnostics::ReadSelf(
                 Kernel::AddressFold::Fold(regs.rip),evidence.words.data()+1,32);
+            if(regs.gpr[GuestRegisters::kRsp])
+                evidence.words[5]=Cpu::DecodeDiagnostics::ReadSelf(
+                    Kernel::AddressFold::Fold(regs.gpr[GuestRegisters::kRsp]),evidence.words.data()+6,64);
+            // A possible RDI/RSI copy source. No assertion about instruction
+            // semantics or execution after the fault; export its candidate hash.
+            if(Cpu::DemonsGuestWriteHistory::RayCandidateWindow(address)){
+                const uint64_t target=(address&~0xfffffull)+0x73800ull;
+                const auto src=Kernel::AddressFold::Fold(regs.gpr[GuestRegisters::kRsi]);
+                if(dst<=target&&target-dst<65536&&src<=UINT64_MAX-(target-dst)-2048){
+                    std::array<uint32_t,512> row{};
+                    const auto from=src+target-dst;
+                    evidence.words[17]=from;
+                    evidence.words[14]=Cpu::DecodeDiagnostics::ReadSelf(from,row.data(),2048);
+                    if(evidence.words[14]==2048){
+                        uint64_t hash=14695981039346656037ull;
+                        for(auto w:row)hash=(hash^w)*1099511628211ull;
+                        evidence.words[15]=hash;
+                    }
+                }
+            }
             errno=saved_errno;
         }
     }

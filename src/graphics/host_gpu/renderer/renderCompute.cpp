@@ -11,6 +11,7 @@
 #include "graphics/host_gpu/renderer/demonsRaySourceHistory.h"
 #include "graphics/host_gpu/renderer/demonsTransitionTrace.h"
 #include "kernel/demonsFileReadHistory.h"
+#include "kernel/demonsRayCopyWitness.h"
 #include "cpu/demonsGuestWriteHistory.h"
 #include "graphics/host_gpu/renderer/demonsAtlasTileHistory.h"
 #include "graphics/shader/demonsPcDppPolicy.h"
@@ -1484,7 +1485,10 @@ struct DsRaySourceDispatch {
     LibKernel::DemonsFileReadHistory::WitnessSnapshot file_witness;
     std::vector<std::pair<uint32_t,std::vector<LibKernel::DemonsFileReadHistory::Event>>> exact_file_reads;
     Cpu::DemonsGuestWriteHistory::Result write_faults;
-    bool fault_history_enabled=false;
+    uint64_t target_source=0;
+    Cpu::DemonsGuestWriteHistory::Result target_faults;
+    LibKernel::DemonsRayCopyWitness::Snapshot copy_witness;
+    bool fault_history_enabled=false,ray_window_only=false;
 };
 static std::array<DsRaySourceDispatch,128> ds_ray_source_dispatches;
 
@@ -1522,6 +1526,19 @@ static void RememberDsRaySourceRows(RenderContext& context,const PreparedBinding
     provenance.exact_file_reads.clear();
     provenance.file_reads=LibKernel::DemonsFileReadHistory::OverlapBefore(input.address+begin,end-begin,provenance.file_witness.newest);
     provenance.fault_history_enabled=Cpu::DemonsGuestWriteHistory::Enabled();
+    provenance.ray_window_only=Cpu::DemonsGuestWriteHistory::ray_window_only.load(std::memory_order_acquire);
+    provenance.target_source=0;
+    provenance.target_faults={};
+    provenance.copy_witness={};
+    if(DemonsV4LightTrace::Enabled()&&base<=2279u&&2279u<base+count){
+        // Known source-row ordinal, actual address from this dispatch, before
+        // the costly readbacks. Avoid the 2048-event whole-span truncation.
+        provenance.target_source=input.address+2279ull*H::BytesPerProbe;
+        provenance.target_faults=Cpu::DemonsGuestWriteHistory::Overlap(
+            provenance.target_source,H::BytesPerProbe);
+        provenance.copy_witness=LibKernel::DemonsRayCopyWitness::history.At(
+            Kernel::AddressFold::Fold(provenance.target_source));
+    }
     provenance.write_faults=Cpu::DemonsGuestWriteHistory::Overlap(input.address+begin,end-begin);
     history.Begin(output.address);
     std::vector<uint32_t> occurrence(H::ProbeCount);
@@ -1672,11 +1689,38 @@ static nlohmann::json DsRaySourceAtConsumer(uint64_t owner,uint32_t probe,const 
         const auto& p=ds_ray_source_dispatches[row->dispatch-1];
         const auto addr=Kernel::AddressFold::Fold(row->source_guest);
         if(p.id==row->dispatch){
-            result["write_fault_candidates_truncated"]=p.write_faults.truncated;
+            const bool exact_query=p.target_source==row->source_guest;
+            const auto& query=exact_query?p.target_faults:p.write_faults;
+            result["write_fault_candidates_truncated"]=query.truncated;
             result["write_fault_history_enabled"]=p.fault_history_enabled;
-            result["write_fault_oldest"]=p.write_faults.oldest;
-            result["write_fault_newest"]=p.write_faults.newest;
-            for(const auto& e:p.write_faults.events){
+            result["write_fault_oldest"]=query.oldest;
+            result["write_fault_newest"]=query.newest;
+            result["write_fault_exact_address_query"]=exact_query;
+            result["write_fault_window_filter"]=p.ray_window_only;
+            result["write_fault_candidate_window"]=Cpu::DemonsGuestWriteHistory::RayCandidateWindow(addr);
+            if(row->exact&&exact_query){
+                namespace W=LibKernel::DemonsRayCopyWitness;
+                const auto& s=p.copy_witness;const auto& c=s.stats;
+                nlohmann::json witness={{"supported_address",W::CandidateAddress(addr)},
+                    {"last_event",s.last},{"in_flight",s.in_flight},{"eligible_calls",c.eligible},
+                    {"full_rows",c.full},{"partial_or_fill",c.partial},{"read_failed",c.read_failed},
+                    {"skipped",c.skipped},{"retained",c.retained},{"exhausted",c.exhausted}};
+                if(s.entry){
+                    const auto& e=*s.entry;
+                    witness["record"]={{"dest",e.dest},{"src",e.src},{"caller",e.caller},
+                        {"begin",e.begin},{"end",e.end},{"copy_dest",e.copy_dest},
+                        {"copy_src",e.copy_src},{"copy_size",e.copy_size},{"memmove",e.move},
+                        {"overlap",e.overlap},{"before_ok",e.before_ok},{"after_ok",e.after_ok},
+                        {"source_after_ok",e.source_after_ok},{"stable_source",e.stable}};
+                    if(e.before_ok)witness["record"]["before_words"]=e.before;
+                    if(e.after_ok)witness["record"]["after_words"]=e.after;
+                    if(e.source_after_ok)witness["record"]["source_after_words"]=e.source_after;
+                    witness["record"]["after_equals_scatter_input"]=e.after_ok&&e.after==row->exact->input;
+                    witness["record"]["copy_equal"]=e.before_ok&&e.after_ok&&e.before==e.after;
+                }
+                result["hle_copy_witness"]=std::move(witness);
+            }
+            for(const auto& e:query.events){
                 const auto window=e.address&~(Cpu::DemonsGuestWriteHistory::Window-1);
                 if(window>=addr+H::BytesPerProbe||window+Cpu::DemonsGuestWriteHistory::Window<=addr)continue;
                 faults.push_back({{"event",e.id},{"fault_address",e.address},{"guest_rip",e.rip},

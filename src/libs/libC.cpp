@@ -3,6 +3,9 @@
 #include "cpu/guestCpu.h"
 #if defined(__ANDROID__)
 #include "cpu/fexDecodeDiagnostics.h"
+#include "kernel/addressFold.h"
+#include "kernel/demonsRayCopyWitness.h"
+#include <cerrno>
 #endif
 #endif
 #include "common/assert.h"
@@ -802,18 +805,60 @@ int KYTY_SYSV_ABI fflush(FILE* stream) {
 	return ::fflush(stream);
 }
 
+#if KYTY_HOST_ARM64 && defined(__ANDROID__)
+static void* TraceRayCopy(void* dest,const void* src,size_t n,bool move){
+    namespace W=Libs::LibKernel::DemonsRayCopyWitness;
+    uint64_t d=0,s=0;
+    if(!W::Enabled()||
+       !Kernel::AddressFold::FoldSpan(reinterpret_cast<uint64_t>(dest),n,&d)||
+       !Kernel::AddressFold::FoldSpan(reinterpret_cast<uint64_t>(src),n,&s)||
+       d>=W::High||d+n<=W::Low)
+        return move ? ::memmove(dest,src,n) : ::memcpy(dest,src,n);
+    const int entry_errno=errno;
+    Cpu::GuestCpu::GuestRegisters regs{};
+    const auto caller=Cpu::GuestCpu::CaptureTrappedGuestRegisters(&regs)?regs.rip:0;
+    const auto read=[](uint64_t addr,void* out,size_t bytes){
+        return Cpu::DecodeDiagnostics::ReadSelf(addr,out,bytes)==bytes;
+    };
+    auto pending=W::history.Before(d,s,n,caller,move,read);
+    errno=entry_errno;
+    auto* result=move ? ::memmove(dest,src,n) : ::memcpy(dest,src,n);
+    const int result_errno=errno;
+    W::history.After(std::move(pending),read);
+    errno=result_errno;
+    return result;
+}
+#endif
 void* KYTY_SYSV_ABI memset(void* s, int c, size_t n) {
 	PRINT_NAME();
-
+#if KYTY_HOST_ARM64 && defined(__ANDROID__)
+    namespace W=Libs::LibKernel::DemonsRayCopyWitness;
+    uint64_t d=0;
+    if(W::Enabled()&&Kernel::AddressFold::FoldSpan(reinterpret_cast<uint64_t>(s),n,&d)&&
+        d<W::High&&d+n>W::Low){
+        const int saved=errno;W::history.Invalidate(d,n);errno=saved;
+        auto* result=::memset(s,c,n);
+        const int after=errno;W::history.Invalidate(d,n);errno=after;
+        return result;
+    }
+#endif
 	return ::memset(s, c, n);
 }
 
 void* KYTY_SYSV_ABI memcpy(void* dest, const void* src, size_t n) {
+#if KYTY_HOST_ARM64 && defined(__ANDROID__)
+    return TraceRayCopy(dest,src,n,false);
+#else
 	return ::memcpy(dest, src, n);
+#endif
 }
 
 void* KYTY_SYSV_ABI memmove(void* dest, const void* src, size_t n) {
+#if KYTY_HOST_ARM64 && defined(__ANDROID__)
+    return TraceRayCopy(dest,src,n,true);
+#else
 	return ::memmove(dest, src, n);
+#endif
 }
 
 int KYTY_SYSV_ABI memcmp(const void* s1, const void* s2, size_t n) {
