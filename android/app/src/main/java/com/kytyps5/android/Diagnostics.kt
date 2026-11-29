@@ -429,8 +429,8 @@ object Diagnostics {
                             it.name.startsWith("ds_vertex_producer_22e0328668b00aa3_") -> 3
                             else -> 4
                         } }
-                    val producer = (rootTrace + vertexProducers + coverage + positions + albedoChain + depthOwners + activeDiscard + bridge + upstreamCounts + relightTraces + atlas.take(12) + source.take(16) +
-                        prioritizedRays.take(8) + coverage + edges + visibility.take(4) + depthOwners + positions +
+                    val producer = (visibility.take(56) + rootTrace + vertexProducers + coverage + positions + albedoChain + depthOwners + activeDiscard + bridge + upstreamCounts + relightTraces + atlas.take(12) + source.take(16) +
+                        prioritizedRays.take(8) + coverage + edges + depthOwners + positions +
                         countTraces.filterNot { it.name.contains("cb3b9c1ea64fe876") }
                         .sortedByDescending { it.name.endsWith("_p3.json") }.take(40) + upstreamCounts +
                         geometry.filter { it.name.contains("f0c140ea8df8f532") }.take(4) +

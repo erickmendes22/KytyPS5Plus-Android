@@ -2,6 +2,16 @@
 
 > **Diretriz vigente — confirmação explícita do usuário, 27/11/2026:** P8/P(8) foi descartado como modelo de investigação. O único método operacional é V4, por contratos causais locais. Não há obrigação de decidir uma divisão global nem reportar seu intervalo ou status. A documentação histórica abaixo conserva evidências e decisões anteriores, mas seus roteiros, prioridades e estados globais antigos não são instruções vigentes. Os identificadores P8_USE são apenas marcadores técnicos de captura.
 
+## Aquisição seguinte — operandos espaciais
+
+A instrumentação cobre 20 novos IDs SPIR-V que faltam no ZIP da #772. A exportação prioriza até 56 arquivos fb18 e preserva a cota de até 16 despachos fora da janela de controle. Teste local de zero, positivo, divergência, ausente e janela, mais validação dos módulos capturados. A decisão causal depende da nova captura em gameplay.
+
+A auditoria ampliada reproduziu a escolha que zera os vetores da #772: projeção desativada em 216 lanes e clipping nas outras 40. As duas projeções foram admitidas nas oito lanes do controle da #771. A mesma aquisição segue o marcador de projeção, entradas de câmera e registros de objeto até o comprimento e a rejeição. [Replay e limites](DEMONS_APK_772_FB18_AUDIT.md).
+
+## #772 / 38df5c5 — ZIP 20261129-072819
+
+A captura fechou localmente a seleção e a leitura do fallback nas 256 lanes e a cópia de contagem em f496. Nenhum ramo global foi eliminado. O controle histórico emite com os mesmos 14 escalares. A #772 não reteve controle de emissão com os operandos que produzem os comprimentos espaciais do seletor. [Evidência e limites](DEMONS_APK_772_FB18_AUDIT.md).
+
 ## Aquisição V4 após #771 — seleção do limiar em fb18
 
 O slot 111 é zero em todos os 316 registros arquivados, inclusive nos oito

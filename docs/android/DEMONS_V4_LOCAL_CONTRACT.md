@@ -2,6 +2,16 @@
 
 > **Diretriz vigente — confirmação explícita do usuário, 27/11/2026:** P8/P(8) foi descartado como modelo de investigação. O único método operacional é V4, por contratos causais locais. Não há obrigação de decidir uma divisão global nem reportar seu intervalo ou status. A documentação histórica abaixo conserva evidências e decisões anteriores, mas seus roteiros, prioridades e estados globais antigos não são instruções vigentes. Os identificadores P8_USE são apenas marcadores técnicos de captura.
 
+## Aquisição do produtor dos comprimentos
+
+Os ZIPs da #771 e #772 não gravam os registradores de origem dos comprimentos. A aquisição compara, na mesma lane de fb18, os vetores subtraídos, as duas seleções de classe, os deltas, a soma e a raiz em 0x0888 e 0x08ac. O replay cobre FP32 normal e zero e marca outros operandos indisponíveis. MATCH segue o produtor dos vetores. DIVERGENCE identifica a primeira operação diferente para redução.
+
+A auditoria ampliada reproduziu a escolha que zera os vetores da #772: projeção desativada em 216 lanes e clipping nas outras 40. As duas projeções foram admitidas nas oito lanes do controle da #771. A mesma aquisição segue o marcador de projeção, entradas de câmera e registros de objeto até o comprimento e a rejeição. [Replay e limites](DEMONS_APK_772_FB18_AUDIT.md).
+
+## Estado após a captura da #772
+
+O replay de fb18 e o SRT[111] deram MATCH local nas 256 lanes completas. A seleção de s3=0 já ocorre antes da transição. O próximo contrato é reproduzir os dois comprimentos espaciais zerados em 0x0888 e 0x08ac, ligados à mesma lane e versão. O controle f330 emite com os mesmos escalares SRT[98:112]. [Evidência e limites](DEMONS_APK_772_FB18_AUDIT.md).
+
 ## Aquisição V4 após #771 — seleção do limiar em fb18
 
 O slot 111 é zero em todos os 316 registros arquivados, inclusive nos oito

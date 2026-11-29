@@ -2,6 +2,16 @@
 
 > **Diretriz vigente — confirmação explícita do usuário, 27/11/2026:** P8/P(8) foi descartado como modelo de investigação. O único método operacional é V4, por contratos causais locais. Não há obrigação de decidir uma divisão global nem reportar seu intervalo ou status. A documentação histórica abaixo conserva evidências e decisões anteriores, mas seus roteiros, prioridades e estados globais antigos não são instruções vigentes. Os identificadores P8_USE são apenas marcadores técnicos de captura.
 
+## Contrato ativo após #772
+
+Vetores nativos → deltas e comprimentos → limiar → argumentos indiretos. Capturar os operandos de 0x0800–0x08ac na lane testemunha e no controle de emissão, com o mesmo comparador. O elo causal com a perda de material continua condicionado à identidade do draw.
+
+A auditoria ampliada reproduziu a escolha que zera os vetores da #772: projeção desativada em 216 lanes e clipping nas outras 40. As duas projeções foram admitidas nas oito lanes do controle da #771. A mesma aquisição segue o marcador de projeção, entradas de câmera e registros de objeto até o comprimento e a rejeição. [Replay e limites](DEMONS_APK_772_FB18_AUDIT.md).
+
+## #772 — arestas observadas
+
+Tabela guest → SRT → seleção/rejeição em fb18 → contagem em f0c140: MATCH local nas amostras comparáveis. Próxima aresta: operandos dos dois comprimentos espaciais que acionam a seleção de s3, com controle de emissão da mesma aquisição. [Evidência e limites](DEMONS_APK_772_FB18_AUDIT.md).
+
 ## Aquisição V4 após #771 — seleção do limiar em fb18
 
 O slot 111 é zero em todos os 316 registros arquivados, inclusive nos oito

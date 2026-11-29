@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
+#include <optional>
 #include <cstdint>
 #include <initializer_list>
 #include <utility>
@@ -17,8 +19,28 @@ constexpr bool SupportedFingerprint(uint64_t f) { return f==Fingerprint || f==Al
 // Exact module exported in 202757. 187 is the guest invocation index.
 // All subgroup-any predicates/results, important float comparisons, BDA
 // addresses/loads, and atomic operands/results. Values are RAW bits.
-constexpr std::array<uint32_t,180> Sites{
-187,208,210,211,230,246,247,249,250,251,266,582,824,931,932,938,939,945,946,951,962,971,972,977,978,984,985,990,1001,1142,1232,1233,1234,1235,1255,1256,1257,1258,1581,1730,1818,1819,1820,1821,1838,1839,1840,1841,2373,2374,2385,2421,2509,2510,2511,2512,2529,2530,2531,2532,2634,2635,2779,2780,3547,3656,3660,3661,3667,3671,3672,3678,3682,3683,3694,3698,3699,3703,3707,3708,3726,3731,3733,3829,3833,3834,3841,3845,3846,3847,3848,3904,3905,3908,3953,3954,3955,3956,3979,3980,3981,3982,4097,4098,4099,4100,4101,4106,4121,4124,4125,4126,4127,4150,4154,4155,4156,4157,4199,4200,4317,4328,4348,4421,4422,4423,4511,4513,4514,4515,4591,4593,4594,4595,4772,4773,4774,4775,4843,4844,4845,4846,5748,5752,5753,5754,5755,5756,5776,5779,5780,5781,5782,5784,5798,5804,5805,6320,6324,6325,6326,6327,6329,6343,6346,6347,6348,6349,6351,6365,6371,6372,6490,6491,6496,6497,6503,6504,6509,6518};
+constexpr std::array<uint32_t,274> Sites{
+    187, 208, 210, 211, 230, 246, 247, 249, 250, 251, 266, 307, 309, 311,
+    313, 355, 357, 359, 361, 404, 406, 408, 410, 454, 456, 458, 460, 504,
+    506, 508, 510, 554, 556, 558, 560, 579, 582, 585, 588, 591, 824, 838,
+    840, 845, 931, 932, 938, 939, 945, 946, 951, 962, 971, 972, 977, 978,
+    984, 985, 990, 1001, 1027, 1033, 1039, 1096, 1102, 1108, 1125, 1131, 1136, 1141,
+    1142, 1187, 1193, 1199, 1232, 1233, 1234, 1235, 1249, 1255, 1256, 1257, 1258, 1329,
+    1342, 1343, 1351, 1354, 1357, 1581, 1583, 1585, 1587, 1632, 1638, 1644, 1701, 1707,
+    1713, 1719, 1724, 1729, 1730, 1775, 1781, 1787, 1818, 1819, 1820, 1821, 1832, 1838,
+    1839, 1840, 1841, 1912, 1928, 1929, 2029, 2031, 2105, 2179, 2181, 2183, 2185, 2187,
+    2261, 2335, 2339, 2341, 2368, 2373, 2374, 2385, 2421, 2509, 2510, 2511, 2512, 2529,
+    2530, 2531, 2532, 2634, 2635, 2779, 2780, 3445, 3524, 3531, 3536, 3547, 3559, 3561,
+    3588, 3599, 3623, 3633, 3650, 3656, 3660, 3661, 3667, 3671, 3672, 3678, 3682, 3683,
+    3694, 3698, 3699, 3703, 3707, 3708, 3726, 3731, 3733, 3829, 3833, 3834, 3841, 3845,
+    3846, 3847, 3848, 3904, 3905, 3908, 3953, 3954, 3955, 3956, 3979, 3980, 3981, 3982,
+    4097, 4098, 4099, 4100, 4101, 4106, 4121, 4124, 4125, 4126, 4127, 4150, 4154, 4155,
+    4156, 4157, 4199, 4200, 4317, 4328, 4348, 4421, 4422, 4423, 4511, 4513, 4514, 4515,
+    4591, 4593, 4594, 4595, 4772, 4773, 4774, 4775, 4843, 4844, 4845, 4846, 5748, 5752,
+    5753, 5754, 5755, 5756, 5776, 5779, 5780, 5781, 5782, 5784, 5798, 5804, 5805, 6320,
+    6324, 6325, 6326, 6327, 6329, 6343, 6346, 6347, 6348, 6349, 6351, 6365, 6371, 6372,
+    6490, 6491, 6496, 6497, 6503, 6504, 6509, 6518,
+};
 // Guest 0x8b0..0x904 uses ordered FP32 predicates with normalized operands.
 constexpr uint32_t FlushComparisonInput(uint32_t bits) {
     return (bits & 0x7fffffffu) < 0x00800000u ? bits & 0x80000000u : bits;
@@ -37,6 +59,119 @@ inline ThresholdReplay ReplayThreshold(const std::array<uint32_t,10>& bits,
                          (predicates[2] && predicates[3]) || predicates[4];
     return {predicates,selects_s3,selects_s3?s3:s12};
 }
+// Guest 0x0800..0x08ac. Compare only normal FP32 and signed zero so that
+// denormal and non-finite mode differences cannot be reported as mismatches.
+constexpr bool SpatialFloat(uint32_t bits) {
+    const auto magnitude=bits&0x7fffffffu;
+    return !magnitude || (magnitude>=0x00800000u && magnitude<0x7f800000u);
+}
+struct SpatialLength {
+    std::array<uint32_t,3> delta;
+    uint32_t sum;
+    uint32_t length;
+};
+inline std::optional<SpatialLength> ReplaySpatialLength(
+    const std::array<uint32_t,3>& left,const std::array<uint32_t,3>& right) {
+    const auto supported=[](float value){return SpatialFloat(std::bit_cast<uint32_t>(value));};
+    std::array<float,3> delta{},square{};
+    for(size_t i=0;i<delta.size();++i) {
+        if(!SpatialFloat(left[i]) || !SpatialFloat(right[i]))return {};
+        delta[i]=Float(left[i])-Float(right[i]);
+        if(!supported(delta[i]))return {};
+        // Guest MAC in this slice rounds the multiply and add separately.
+        const volatile float rounded=delta[i]*delta[i];
+        square[i]=rounded;
+        if(!supported(square[i]) || (delta[i]!=0 && square[i]==0))return {};
+    }
+    const volatile float first_sum=square[0]+square[1];
+    const float sum=first_sum+square[2];
+    if(!supported(sum))return {};
+    return SpatialLength{{
+        std::bit_cast<uint32_t>(delta[0]),std::bit_cast<uint32_t>(delta[1]),
+        std::bit_cast<uint32_t>(delta[2])},std::bit_cast<uint32_t>(sum),
+        std::bit_cast<uint32_t>(std::sqrt(sum))};
+}
+inline uint32_t FirstSpatialMismatch(
+    const SpatialLength& expected,const std::array<uint32_t,5>& observed,
+    const std::array<uint32_t,5>& sites) {
+    const std::array<uint32_t,5> words{
+        expected.delta[0],expected.delta[1],expected.delta[2],expected.sum,expected.length};
+    for(size_t i=0;i<words.size();++i) {
+        if(words[i]==observed[i] || !((words[i]|observed[i])&0x7fffffffu))continue;
+        // Preserve exact classification at zero. Small sqrt approximation
+        // differences on positive normal values do not change the diagnosis.
+        if(i==4 && words[i]>=0x00800000u && words[i]<0x7f800000u &&
+            observed[i]>=0x00800000u && observed[i]<0x7f800000u &&
+            std::max(words[i],observed[i])-std::min(words[i],observed[i])<=4)continue;
+        return sites[i];
+    }
+    return 0;
+}
+// Guest affine interpolation before either distance, PCs 0x0170–0x0220
+// and 0x033c–0x03c4. Each row is [r0, r1, r2, translation].
+struct SpatialTransform {
+    uint32_t base;
+    uint32_t slope;
+    uint32_t position;
+};
+constexpr uint32_t FiniteClass56(uint32_t value) {
+    return (value&0x7fffffffu)<0x7f800000u?value:0;
+}
+inline std::optional<float> SpatialMad(float x,float y,float add) {
+    const volatile float product=x*y;
+    if(!SpatialFloat(std::bit_cast<uint32_t>(static_cast<float>(product))) ||
+        (product==0 && x!=0 && y!=0))return {};
+    const float sum=product+add;
+    if(!SpatialFloat(std::bit_cast<uint32_t>(sum)))return {};
+    return sum;
+}
+inline std::optional<float> ReplaySpatialAffine(
+    const std::array<uint32_t,4>& row,const std::array<uint32_t,3>& coordinate) {
+    if(!std::ranges::all_of(row,SpatialFloat) ||
+        !std::ranges::all_of(coordinate,SpatialFloat))return {};
+    std::optional<float> value=Float(row[3]);
+    for(size_t i:{2u,1u,0u}) {
+        value=SpatialMad(Float(row[i]),Float(coordinate[i]),*value);
+        if(!value)return {};
+    }
+    return value;
+}
+inline std::optional<SpatialTransform> ReplaySpatialTransform(
+    const std::array<uint32_t,4>& basis,const std::array<uint32_t,4>& target,
+    const std::array<uint32_t,3>& coordinate,uint32_t weight) {
+    if(!std::ranges::all_of(target,SpatialFloat) || !SpatialFloat(weight))return {};
+    const auto bits=[](float value){return std::bit_cast<uint32_t>(value);};
+    const auto base=ReplaySpatialAffine(basis,coordinate);
+    if(!base)return {};
+    std::optional<float> slope=Float(target[3])-*base;
+    if(!SpatialFloat(bits(*slope)))return {};
+    for(size_t i:{2u,1u,0u}) {
+        slope=SpatialMad(Float(target[i]),Float(coordinate[i]),*slope);
+        if(!slope)return {};
+    }
+    const auto value=SpatialMad(Float(weight),*slope,*base);
+    if(!value)return {};
+    return SpatialTransform{bits(*base),bits(*slope),bits(*value)};
+}
+inline std::optional<uint32_t> SpatialProjectionReject(const std::array<uint32_t,3>& words) {
+    if(!std::ranges::all_of(words,SpatialFloat))return {};
+    constexpr uint32_t z_clip=1, v_clip=2, u_clip=4;
+    const auto u=Float(words[0]),v=Float(words[1]),z=Float(words[2]);
+    return (z<=-1.0f?z_clip:0u) | (v<0.0f||v>1.0f?v_clip:0u) |
+        (u<0.0f||u>1.0f?u_clip:0u);
+}
+inline std::optional<uint32_t> ReplaySpatialWeight(const std::array<uint32_t,3>& inputs) {
+    if(!std::ranges::all_of(inputs,SpatialFloat))return {};
+    const volatile float product=Float(inputs[0])*Float(inputs[1]);
+    const float weight=product*Float(inputs[2]);
+    if(!SpatialFloat(std::bit_cast<uint32_t>(static_cast<float>(product))) ||
+        !SpatialFloat(std::bit_cast<uint32_t>(weight)))return {};
+    return std::bit_cast<uint32_t>(std::clamp(weight,0.0f,1.0f));
+}
+constexpr bool SameSpatialBits(uint32_t a,uint32_t b) {
+    return a==b || !((a|b)&0x7fffffffu);
+}
+constexpr bool SpatialControlFrame(int32_t frame) { return frame>=312 && frame<=351; }
 constexpr uint32_t Lanes=64, WordsPerSite=3;
 constexpr uint32_t WordCount=1+Lanes*Sites.size()*WordsPerSite;
 inline bool Instrument(std::vector<uint32_t>& spirv,uint64_t fingerprint,uint32_t binding) {

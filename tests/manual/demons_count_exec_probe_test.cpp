@@ -75,8 +75,41 @@ static void CheckThreshold() {
     static_assert(FlushComparisonInput(0x80000001)==0x80000000);
     static_assert(FlushComparisonInput(nan)==nan);
 }
+static void CheckSpatialLength() {
+    constexpr uint32_t zero=0, neg_zero=0x80000000, one=0x3f800000,
+        three=0x40400000, four=0x40800000, five=0x40a00000, twenty_five=0x41c80000;
+    constexpr std::array<uint32_t,5> sites{3445,3524,3536,3599,3623};
+    const auto nonzero=ReplaySpatialLength({three,four,zero},{zero,zero,zero});
+    assert(nonzero && nonzero->length==five);
+    assert(FirstSpatialMismatch(*nonzero,{three,four,zero,twenty_five,five},sites)==0);
+    assert(FirstSpatialMismatch(*nonzero,{three,four,zero,twenty_five,five+1},sites)==0);
+    assert(FirstSpatialMismatch(*nonzero,{three,four,zero,twenty_five,zero},sites)==3623);
+    assert(FirstSpatialMismatch(*nonzero,{three,zero,zero,twenty_five,five},sites)==3524);
+    const auto collapsed=ReplaySpatialLength({one,one,neg_zero},{one,one,zero});
+    assert(collapsed && collapsed->length==zero);
+    assert(FirstSpatialMismatch(*collapsed,{zero,zero,neg_zero,zero,zero},sites)==0);
+    assert(FirstSpatialMismatch(*collapsed,{zero,zero,neg_zero,zero,1},sites)==3623);
+    const auto transform=ReplaySpatialTransform({one,zero,zero,one},
+        {three,zero,zero,one},{one,zero,zero},0x3f000000);
+    assert(transform && transform->base==0x40000000 && transform->slope==0x40000000 &&
+        transform->position==three);
+    assert(!ReplaySpatialTransform({one,zero,zero,one},
+        {0x7fc00000,zero,zero,one},{one,zero,zero},one));
+    assert(ReplaySpatialWeight({one,three,one})==one);
+    assert(ReplaySpatialWeight({one,zero,one})==zero);
+    assert(ReplaySpatialWeight({0x3f000000,one,one})==0x3f000000);
+    assert(SpatialProjectionReject({one,zero,zero})==0);
+    assert(SpatialProjectionReject({three,four,0xbf800000})==7);
+    assert(!SpatialProjectionReject({0x7fc00000,one,zero}));
+    static_assert(FiniteClass56(0x7f800000)==0 && FiniteClass56(three)==three);
+    assert(!ReplaySpatialLength({1,zero,zero},{zero,zero,zero}));
+    assert(!ReplaySpatialLength({0x7fc00000,zero,zero},{zero,zero,zero}));
+    assert(!SpatialControlFrame(311) && SpatialControlFrame(312) &&
+        SpatialControlFrame(330) && SpatialControlFrame(351) && !SpatialControlFrame(352));
+}
 int main(int argc,char** argv) {
     CheckThreshold();
+    CheckSpatialLength();
     if(argc==3) {
         std::ifstream in(argv[1],std::ios::binary|std::ios::ate);
         assert(in.good() && in.tellg()>0 && in.tellg()%4==0);

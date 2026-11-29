@@ -4198,6 +4198,67 @@ static nlohmann::json CaptureDsCountThresholdBacking(RenderContext& context,
     report["table_words"]=words;
     report["slot111_backing"]=words.back();
     report["slot111_materialized"]=snapshot.flattened_srt[111];
+    // Independent source bytes for both coordinate triplets, whose offsets
+    // precede the threshold range and need their own repeat-read check.
+    constexpr std::array<uint32_t,6> offsets{0x10,0x2c,0x30,0x34,0x38,0x3c};
+    constexpr std::array<uint32_t,6> slots{68,66,67,92,93,91};
+    auto spatial=nlohmann::json::array();
+    for(size_t i=0;i<offsets.size();++i){
+        const auto guest=table+offsets[i];
+        std::array<uint32_t,1> first{},second{};
+        auto sample=nlohmann::json{{"slot",slots[i]},{"guest",guest},
+            {"materialized",snapshot.flattened_srt[slots[i]]},{"status","unavailable"}};
+        if(read(guest,first) && read(guest,second) && first==second &&
+            read(root+8,pointer_repeat) && pointer_repeat==pointer){
+            sample["backing"]=first[0];
+            sample["status"]=first[0]==snapshot.flattened_srt[slots[i]]?"match":"value_differs";
+        }
+        spatial.push_back(std::move(sample));
+    }
+    report["spatial_sources"]=std::move(spatial);
+    // The gate and projection rows come from the other root pointer, not
+    // from the coordinate triplet. Preserve their original backing separately.
+    std::array<uint32_t,2> view_pointer{},view_repeat{};
+    if(read(root+0x18,view_pointer)){
+        const auto view=address(view_pointer[0],view_pointer[1]);
+        constexpr std::array<uint32_t,5> view_offsets{0x1f9c,0xb10,0xb30,0xb80,0xafc};
+        constexpr std::array<uint32_t,5> first_slots{65,69,73,89,90};
+        constexpr std::array<uint32_t,5> lengths{1,4,16,1,1};
+        auto entries=nlohmann::json::array();
+        for(size_t i=0;view && i<view_offsets.size();++i){
+            const auto guest=view+view_offsets[i];
+            std::array<uint32_t,16> first{},second{};
+            auto a=std::span{first}.first(lengths[i]);
+            auto b=std::span{second}.first(lengths[i]);
+            auto entry=nlohmann::json{{"first_slot",first_slots[i]},{"guest",guest},
+                {"status","unavailable"}};
+            const auto frame=context.GetGpu().GetFrameNum();
+            if(const auto* writer=FindDsBufferProducer(frame,guest,lengths[i]*4u,false)){
+                entry["overlapping_compute_candidate"]={{"shader",fmt::format("{:016x}",writer->shader)},
+                    {"frame",writer->frame},{"submit",writer->submit},{"serial",writer->serial},
+                    {"address",writer->address},{"bytes",writer->size}};
+            }
+            if(read(guest,a) && read(guest,b) && std::ranges::equal(a,b) &&
+                read(root+0x18,view_repeat) && view_repeat==view_pointer){
+                const auto expected=std::span{snapshot.flattened_srt}.subspan(first_slots[i],lengths[i]);
+                entry["status"]=std::ranges::equal(a,expected)?"match":"value_differs";
+                entry["words"]=std::vector<uint32_t>(a.begin(),a.end());
+            }
+            entries.push_back(std::move(entry));
+        }
+        report["projection_sources"]=std::move(entries);
+        if(view && snapshot.images.size()==1){
+            std::array<uint32_t,8> raw{},repeat_image{};
+            auto entry=nlohmann::json{{"guest",view+0x2020},{"status","unavailable"}};
+            if(read(view+0x2020,raw) && read(view+0x2020,repeat_image) &&
+                raw==repeat_image && read(root+0x18,view_repeat) && view_repeat==view_pointer){
+                entry["words"]=raw;
+                entry["status"]=std::ranges::equal(raw,snapshot.images[0].dwords)?
+                    "match":"value_differs";
+            }
+            report["projection_image_descriptor_backing"]=std::move(entry);
+        }
+    }
     return report;
 }
 
@@ -4254,23 +4315,37 @@ static std::optional<nlohmann::json> BeginDsCountProducer(
         upstream_count ? (phase==0?4u:phase==3?4u:2u) :
         (phase==3 && (program.shader_hash==0x3b7e54e11ee65120ull ||
                       program.shader_hash==0xfb18d110fab8234eull) ? 8u : phase==0?4u:2u);
-    if (state.count[phase]>=budget) return {};
-    if (state.last[phase]==frame) {
-        // cb3b can populate the same dispatch record twice in one frame
-        // (zero for the first consumer, nonzero for the second).
-        if (!upstream_count || state.same_frame[phase]>=(secondary_active?2u:4u)) return {};
-    } else {
-        if (state.last[phase]>=0 && frame-state.last[phase]<(secondary_active?8:24)) return {};
-        state.last[phase]=frame;
-        state.same_frame[phase]=0;
+    // The sparse #772 schedule skipped the known emitting region at f330.
+    // Use a separate per-frame budget, leaving the later dark captures intact.
+    static int32_t spatial_control_frame=-1;
+    const bool spatial_control=program.shader_hash==DemonsCountExecProbe::Shader &&
+        DemonsCountExecProbe::SupportedFingerprint(program.ds_light_math_variant) &&
+        bindings.buffer_sources[7].address==D::CountInputAddress &&
+        bindings.buffer_sources[7].size==D::CountInputWords*4u &&
+        DemonsCountExecProbe::SpatialControlFrame(frame);
+    if(spatial_control){
+        if(spatial_control_frame==frame)return {};
+        spatial_control_frame=frame;
+    }else{
+        if (state.count[phase]>=budget) return {};
+        if (state.last[phase]==frame) {
+            // cb3b can populate the same dispatch record twice in one frame
+            // (zero for the first consumer, nonzero for the second).
+            if (!upstream_count || state.same_frame[phase]>=(secondary_active?2u:4u)) return {};
+        } else {
+            if (state.last[phase]>=0 && frame-state.last[phase]<(secondary_active?8:24)) return {};
+            state.last[phase]=frame;
+            state.same_frame[phase]=0;
+        }
+        ++state.same_frame[phase];
+        ++state.count[phase];
     }
-    ++state.same_frame[phase];
-    ++state.count[phase];
     static uint32_t capture_serial=0;
     const auto seq=++capture_serial;
     nlohmann::json report={{"frame",frame},{"submit",submit},{"phase",phase},
         {"shader",fmt::format("{:016x}",program.shader_hash)},{"srt",snap.flattened_srt},
         {"watch_address",watch_address},{"capture_seq",seq},{"secondary_active",secondary_active},
+        {"spatial_control_window",spatial_control},
         {"user_data",snap.user_data},{"shader_data",bindings.shader_data},
         {"matrix_mode",static_cast<unsigned>(DemonsCausalMatrix::Mode())},
         {"execution_probe_variant",bindings.runtime->program->ds_light_math_variant},
@@ -4322,6 +4397,213 @@ static std::optional<nlohmann::json> BeginDsCountProducer(
     report["samplers"]=nlohmann::json::array();
     for (const auto& desc:snap.samplers) report["samplers"].push_back(desc.dwords);
     return report;
+}
+
+static void ReplayDsCountSpatial(RenderContext& context,const PreparedBindings& bindings,
+    nlohmann::json& report,const auto& word) {
+    namespace P=DemonsCountExecProbe;
+    const auto& flat=bindings.runtime->resources->flattened_srt;
+    // These native IDs are identical in both supported fingerprints.
+    // The replay starts at the guest register operands of 0x0808/0x0814/
+    // 0x0824 and of the finite-class selections at 0x0800 and 0x080c.
+    constexpr std::array<uint32_t,5> first_sites{3445,3524,3536,3599,3623};
+    constexpr std::array<uint32_t,5> second_sites{3559,2368,3588,3633,3650};
+    auto spatial=nlohmann::json::array();
+    const auto& before=report["before"];
+    constexpr std::array<std::array<uint32_t,4>,3> basis_ids{{
+        {307,309,311,313},{355,357,359,361},{404,406,408,410}}};
+    constexpr std::array<std::array<uint32_t,4>,3> target_ids{{
+        {454,456,458,460},{504,506,508,510},{554,556,558,560}}};
+    constexpr std::array<std::array<uint32_t,3>,2> coordinate_ids{{
+        {845,840,838},{1587,1585,1583}}};
+    constexpr std::array<std::array<uint32_t,3>,2> coordinate_source_ids{{
+        {591,585,588},{1354,1357,1351}}};
+    constexpr std::array<std::array<uint32_t,3>,2> coordinate_slots{{
+        {68,66,67},{92,93,91}}};
+    constexpr std::array<std::array<uint32_t,3>,2> base_ids{{
+        {1027,1033,1039},{1632,1638,1644}}};
+    constexpr std::array<std::array<uint32_t,3>,2> slope_ids{{
+        {1096,1102,1108},{1701,1707,1713}}};
+    constexpr std::array<std::array<uint32_t,3>,2> position_ids{{
+        {1131,1136,1141},{1719,1724,1729}}};
+    for(uint32_t lane=0;lane<P::Lanes;++lane){
+        if(word(lane,250).value_or(0)!=1)continue;
+        auto read=[&]<size_t N>(const std::array<uint32_t,N>& ids)
+            ->std::optional<std::array<uint32_t,N>> {
+            std::array<uint32_t,N> values{};
+            for(size_t i=0;i<N;++i){
+                const auto v=word(lane,ids[i]);
+                if(!v || *v>UINT32_MAX)return {};
+                values[i]=static_cast<uint32_t>(*v);
+            }
+            return values;
+        };
+        auto result=nlohmann::json{{"lane",lane},
+            {"object",word(lane,230).value_or(UINT64_MAX)},{"dynamic",word(lane,3847).value_or(UINT64_MAX)}};
+        const auto first_left=read(std::array<uint32_t,3>{1724,1719,1729});
+        const auto first_right=read(std::array<uint32_t,3>{2339,2185,2187});
+        const auto second_left=read(std::array<uint32_t,3>{1131,2368,1141});
+        const auto second_sanitized=read(std::array<uint32_t,2>{3531,3561});
+        const auto compare=[&](const auto& expected,const auto& sites,uint32_t prior=0){
+            if(!expected)return nlohmann::json{{"status","unsupported_or_missing_operand"}};
+            const auto observed=read(sites);
+            if(!observed)return nlohmann::json{{"status","missing_observation"}};
+            const auto mismatch=prior?prior:P::FirstSpatialMismatch(*expected,*observed,sites);
+            return nlohmann::json{{"status",mismatch?"divergence":"match"},
+                {"mismatch_site",mismatch},{"expected_length",expected->length},
+                {"observed_length",observed->back()}};
+        };
+        result["length_0888"]=compare(first_left&&first_right?
+            P::ReplaySpatialLength(*first_left,*first_right):std::nullopt,first_sites);
+        result["length_08ac"]={{"status","unsupported_or_missing_operand"}};
+        if(second_left && second_sanitized){
+            const std::array<uint32_t,3> second_right{(*second_left)[0],0,(*second_left)[2]};
+            const uint32_t prior=(*second_sanitized)[0]!=second_right[0]?3531:
+                (*second_sanitized)[1]!=second_right[2]?3561:0;
+            result["length_08ac"]=compare(P::ReplaySpatialLength(*second_left,second_right),second_sites,prior);
+        }
+        // Check where the vectors collapse even when both lengths
+        // replay correctly. Match object records by this lane's ID.
+        auto origins=nlohmann::json::array();
+        const auto object=word(lane,230);
+        const auto inputs=read(std::array<uint32_t,3>{579,962,1001});
+        const auto weight=word(lane,1125);
+        const auto expected_weight=inputs?P::ReplaySpatialWeight(*inputs):std::nullopt;
+        if(weight && expected_weight)
+            result["weight_match"]=P::SameSpatialBits(*weight,*expected_weight);
+        const bool has_objects=before.size()>2 && before[2].contains("gpu_words") &&
+            report.contains("first_gate") &&
+            report["first_gate"].value("object_stride",0)==220;
+        for(size_t i=0;i<coordinate_ids.size();++i){
+            const auto coordinate=read(coordinate_ids[i]);
+            const auto native_source=read(coordinate_source_ids[i]);
+            auto origin=nlohmann::json{{"transform",i},{"axes",nlohmann::json::array()}};
+            if(coordinate && native_source && flat.size()==199){
+                auto checks=nlohmann::json::array();
+                for(size_t axis=0;axis<3;++axis){
+                    const auto raw=(*native_source)[axis];
+                    const auto classified=P::FiniteClass56(raw);
+                    const auto expected=i==0 && axis==0 && classified==raw?
+                        classified^0x80000000u:classified;
+                    checks.push_back({{"slot",coordinate_slots[i][axis]},
+                        {"srt_load_match",raw==flat[coordinate_slots[i][axis]]},
+                        {"class_select_match",P::SameSpatialBits((*coordinate)[axis],expected)}});
+                }
+                origin["coordinates"]=std::move(checks);
+            }
+            for(size_t axis=0;axis<3;++axis){
+                auto row=nlohmann::json{{"axis",axis},{"status","unsupported_or_missing_operand"}};
+                const auto basis=read(basis_ids[axis]);
+                const auto target=read(target_ids[axis]);
+                const auto base=word(lane,base_ids[i][axis]);
+                const auto slope=word(lane,slope_ids[i][axis]);
+                const auto position=word(lane,position_ids[i][axis]);
+                if(has_objects && object && *object<=UINT32_MAX && basis && target){
+                    const auto& words=before[2]["gpu_words"];
+                    const uint64_t start=*object*55u+axis*4u;
+                    if(start+27u<words.size()){
+                        bool same=true;
+                        for(size_t k=0;k<4;++k){
+                            same &= (*basis)[k]==words[start+k].get<uint32_t>();
+                            same &= (*target)[k]==words[start+24u+k].get<uint32_t>();
+                        }
+                        row["matrix_loads_match"]=same;
+                        row["object_address"]=before[2]["guest"].get<uint64_t>()+*object*220u;
+                    }
+                }
+                if(basis && target && coordinate && weight && base && slope && position){
+                    const auto replay=P::ReplaySpatialTransform(*basis,*target,*coordinate,*weight);
+                    if(replay){
+                        const auto mismatch=!P::SameSpatialBits(replay->base,*base)?base_ids[i][axis]:
+                            !P::SameSpatialBits(replay->slope,*slope)?slope_ids[i][axis]:
+                            !P::SameSpatialBits(replay->position,*position)?position_ids[i][axis]:0;
+                        row["status"]=mismatch?"divergence":"match";
+                        row["mismatch_site"]=mismatch;
+                    }
+                }
+                origin["axes"].push_back(std::move(row));
+            }
+            origins.push_back(std::move(origin));
+        }
+        result["vector_producers"]=std::move(origins);
+        // Guest 0x04b8–0x0524 selects the transformed value or the
+        // projected/masked alternative before the finite-class gates.
+        const auto projected=read(std::array<uint32_t,2>{1928,1343});
+        const auto transformed=read(std::array<uint32_t,2>{1724,1136});
+        const auto markers=read(std::array<uint32_t,2>{1929,1342});
+        const auto selected=read(std::array<uint32_t,2>{2181,2183});
+        const auto lanes=read(std::array<uint32_t,2>{2029,2031});
+        const auto classed=read(std::array<uint32_t,4>{2339,2185,2187,2341});
+        const auto other=read(std::array<uint32_t,2>{1719,1729});
+        if(projected && transformed && markers && selected && lanes && classed && other){
+            auto choices=nlohmann::json::array();
+            for(size_t i=0;i<2;++i){
+                const bool use_projection=((*markers)[i]&0x80000000u)==0;
+                choices.push_back({{"uses_projected",use_projection},
+                    {"match",(*lanes)[i]==use_projection &&
+                        (*selected)[i]==(use_projection?(*projected)[i]:(*transformed)[i])}});
+            }
+            result["vector_selection"]=std::move(choices);
+            result["finite_class_match"]=std::array{
+                (*classed)[0]==P::FiniteClass56((*selected)[0]),
+                (*classed)[1]==P::FiniteClass56((*other)[0]),
+                (*classed)[2]==P::FiniteClass56((*other)[1]),
+                (*classed)[3]==P::FiniteClass56((*selected)[1])};
+        }
+        constexpr std::array<std::array<uint32_t,3>,2> projected_sites{{
+            {1199,1193,1187},{1787,1781,1775}}};
+        constexpr std::array<uint32_t,2> enable_sites{824,1581};
+        constexpr std::array<uint32_t,2> in_bounds_sites{1234,1820};
+        constexpr std::array<uint32_t,2> sample_sites{1249,1832};
+        constexpr std::array<uint32_t,2> accept_sites{1329,1912};
+        auto projections=nlohmann::json::array();
+        for(size_t i=0;i<projected_sites.size();++i){
+            auto row=nlohmann::json{{"status","unavailable"}};
+            const auto enabled=word(lane,enable_sites[i]);
+            if(enabled && flat.size()==199){
+                row["enable_matches_srt"]=(*enabled!=0)==(flat[65]!=0);
+                if(*enabled==0)row["status"]="disabled_by_guest";
+                const auto actual=read(projected_sites[i]);
+                const auto position=read(position_ids[i]);
+                const auto in_bounds=word(lane,in_bounds_sites[i]);
+                if(*enabled && actual && position && in_bounds){
+                    bool complete=true, matches=true;
+                    constexpr std::array<uint32_t,3> projection_rows{77,85,81};
+                    for(size_t axis=0;axis<3;++axis){
+                        std::array<uint32_t,4> matrix{};
+                        std::copy_n(flat.begin()+projection_rows[axis],4,matrix.begin());
+                        const auto expected=P::ReplaySpatialAffine(matrix,*position);
+                        if(expected)matches &= P::SameSpatialBits(
+                            std::bit_cast<uint32_t>(*expected),(*actual)[axis]);
+                        else complete=false;
+                    }
+                    const auto rejects=P::SpatialProjectionReject(*actual);
+                    row["status"]=(*in_bounds!=0)?"sample_admitted":"projection_clipped";
+                    if(complete)row["projection_matches"]=matches;
+                    if(rejects){
+                        row["clip_mask"]=*rejects;
+                        row["clip_gate_matches"]=(*in_bounds!=0)==(*rejects==0);
+                    }
+                    if(*in_bounds){
+                        if(auto v=word(lane,sample_sites[i]))row["sample_word"]=*v;
+                        if(auto v=word(lane,accept_sites[i]))row["sample_gate_pass"]=*v!=0;
+                    }
+                }
+            }
+            projections.push_back(std::move(row));
+        }
+        result["projection_paths"]=std::move(projections);
+        spatial.push_back(std::move(result));
+    }
+    report["spatial_length_replay"]=std::move(spatial);
+    if(!bindings.images.empty()){
+        const auto& texture=bindings.images.front();
+        if(texture.image_id && !texture.placeholder){
+            const auto& image=context.GetTextureCache().GetImage(texture.image_id);
+            report["projection_image"]={{"owner",image.info.data.address},
+                {"content_version",image.ContentVersion()},{"placeholder",false}};
+        }else report["projection_image"]={{"placeholder",texture.placeholder}};
+    }
 }
 
 static void EndDsCountProducer(RenderContext& context,const PreparedBindings& bindings,
@@ -4399,6 +4681,7 @@ static void EndDsCountProducer(RenderContext& context,const PreparedBindings& bi
             }
             (*report)["threshold_replay"]={{"status",differences?"divergence":matches?"match":"no_complete_lane"},
                 {"matches",matches},{"differences",differences},{"incomplete_lanes",incomplete},{"rows",std::move(rows)}};
+            ReplayDsCountSpatial(context,bindings,*report,word);
             auto bda=nlohmann::json::array();
             // The first two raw loads at native PC 0x190 are generated
             // from these address, resolved-pointer and load triplets.

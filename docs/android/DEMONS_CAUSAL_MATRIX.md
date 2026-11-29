@@ -2,6 +2,16 @@
 
 > **Diretriz vigente — confirmação explícita do usuário, 27/11/2026:** P8/P(8) foi descartado como modelo de investigação. O único método operacional é V4, por contratos causais locais. Não há obrigação de decidir uma divisão global nem reportar seu intervalo ou status. A documentação histórica abaixo conserva evidências e decisões anteriores, mas seus roteiros, prioridades e estados globais antigos não são instruções vigentes. Os identificadores P8_USE são apenas marcadores técnicos de captura.
 
+## Aquisição dos operandos espaciais de fb18
+
+A captura segue M1/M7 do mesmo caso e mantém frame, submit, tick, objeto, fingerprint e saída de contagem. O intervalo do controle anterior, frames 312–351, recebe uma captura por frame fora da cota das fases de escurecimento. O mesmo arquivo contém o replay das duas raízes e o caminho de emissão ou rejeição.
+
+A auditoria ampliada reproduziu a escolha que zera os vetores da #772: projeção desativada em 216 lanes e clipping nas outras 40. As duas projeções foram admitidas nas oito lanes do controle da #771. A mesma aquisição segue o marcador de projeção, entradas de câmera e registros de objeto até o comprimento e a rejeição. [Replay e limites](DEMONS_APK_772_FB18_AUDIT.md).
+
+## #772 — seleção e contagem
+
+M1/M2: seleção e rejeição reproduzidas para as 256 lanes capturadas. M3/M7: backing, SRT e leitura de fallback iguais no escopo medido. Em f496, f0c140 propagou 105/105 zeros; M4 permanece aberto para o vínculo de versão com os draws de material. [Evidência e limites](DEMONS_APK_772_FB18_AUDIT.md).
+
 ## Aquisição V4 após #771 — seleção do limiar em fb18
 
 O slot 111 é zero em todos os 316 registros arquivados, inclusive nos oito
