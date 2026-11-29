@@ -20,7 +20,12 @@ $/scripts/worlds/m08_00_00_00/m08_00_00_00.sgpr
 $/scripts/worlds/m08_00_00_00/_cmn/m08_00_00_00_legacy_instances.cgpr
 $/scripts/worlds/m08_00_00_00/m08_00_collision/_cmn/m08_00_part01_collision.cgpr
 $/levels/m08_tutorial/_cmn/tutorial_1_og_collision.cgpr
-These names do not certify which path was opened. The legacy MSB alone cannot establish the modern spawn locator or the transform into the render coordinates. Obtain modern world script and legacy instance resource first, then inspect whether they establish mapping. If not, live selector inputs/outputs remain necessary. Do not inject StartupScript, coordinates, save edits, gravity changes, or render hacks.
+These names do not certify which path was opened. The legacy MSB alone cannot establish the modern spawn locator or the transform into the render coordinates. The SGPR path is NOT a required acquisition: all three direct code references are unit-test command-line samples (see erratum below). CGPR references are a tutorial resource list, not proof of an actual open. Live selector inputs/outputs remain necessary. No asset name inferred solely from an executable string is a mandatory prerequisite. Do not inject StartupScript, coordinates, save edits, gravity changes, or render hacks.
 
 ## V4
 Reference operation closed only on the real asset plus synthetic containers. Active contract is original producer/selected map and entity/position -> applied transform on same live object. No global causal branch eliminated, no proven functional correction. No new APK authorized merely for speculation.
+
+## #774 — correção da referência SGPR (R3 errata)
+
+O usuário verificou que `m08_00_00_00.sgpr` não existe na pasta do jogo. Reinspeção do EBOOT: as três referências RIP-relative, em RVAs 0xb4148b, 0xb41a43 e 0xb41b0a, estão na rotina `unittests_core_commandLine_command`, identificada por `UnitTests_CommandLine.cpp` e pelas asserções `UnitTest Failed: %s` e `cmdString == ...`. São exemplos de parsing de argumentos, não prova de dependência do jogo comercial. Remover a solicitação desse arquivo como pré-condição. As referências CGPR em 0x144be27/0x144bebb pertencem a uma lista de recursos do tutorial (strings vizinhas: tutorial, m08_01, m08_02, m08_everywhere); ainda não há confirmação de abertura/uso runtime. Busca por nomes SGPR/CGPR/MSB e StartupScript nos membros .txt/.log/.jsonl de 16 ZIPs locais retornou zero linhas; isto não prova ausência de operações. A identidade mapa/objeto e o resultado real do produtor de spawn permanecem em aberto. Manter o MSB real e replay de 12 controles como referência local; não tornar a aquisição de nomes de arquivos de strings estáticas um bloqueio. Nenhuma correção funcional nova e nenhuma build.
+
