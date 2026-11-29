@@ -2,6 +2,10 @@
 
 > **Diretriz vigente — confirmação explícita do usuário, 27/11/2026:** P8/P(8) foi descartado como modelo de investigação. O único método operacional é V4, por contratos causais locais. Não há obrigação de decidir uma divisão global nem reportar seu intervalo ou status. A documentação histórica abaixo conserva evidências e decisões anteriores, mas seus roteiros, prioridades e estados globais antigos não são instruções vigentes. Os identificadores P8_USE são apenas marcadores técnicos de captura.
 
+## #774 — auditoria offline de posição e colisão
+
+Seis execuções convergem para Y da câmera ≈ -513,3; as matrizes de uma mesma associação de VS acompanham a descida. O executável contém os pontos de decisão da busca de suporte ao spawn e da criação da malha de colisão. Não há registro de execução dos ramos. Contrato ativo: produtor da posição → estabilização/seleção de suporte no mesmo spawn, com identidade e operandos. Preservar certificados anteriores no escopo medido; não afirmar causa de Havok/FEX/IO nem corte global. Nenhuma build nova. [Auditoria, endereços e limites](DEMONS_APK_774_SPAWN_SPATIAL_AUDIT.md).
+
 ## #773 / 9b97e01 — captura do despacho e controle de emissão
 
 Replay local dos dois comprimentos em 558 lanes. Nas 518 lanes sem projeção, o zero veio do DWORD guest em `s[24:25]+0x1f9c`. No controle f410/s12118, 20 lanes emitiram e o contador passou de 34 a 54. O diário de f506 fecha a aresta argumento → cobertura para três draws de material: zero instâncias antes e depois do fixup, zero amostras e hash inalterado. O writer registrado é f0c140 no tick 45826. Segue aberta a origem da entrada desse writer, sem snapshot da mesma versão, e a cobertura de um controle com contagem positiva. [Auditoria](DEMONS_APK_773_SPATIAL_AUDIT.md).
