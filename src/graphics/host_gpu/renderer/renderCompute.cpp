@@ -1,3 +1,5 @@
+#include <map>
+#include <set>
 #include "graphics/shader/demonsV4LightTrace.h"
 #include "graphics/shader/demonsV4Pair.h"
 #include "graphics/host_gpu/renderer/pipeline/demonsCountArithmeticProbe.h"
@@ -4262,11 +4264,15 @@ static nlohmann::json CaptureDsCountThresholdBacking(RenderContext& context,
     return report;
 }
 
+static std::map<uint64_t,std::set<uint64_t>> count_program_addresses;
+
 static std::optional<nlohmann::json> BeginDsCountProducer(
-    RenderContext& context, const PreparedBindings& bindings, uint64_t submit) {
+    RenderContext& context, const PreparedBindings& bindings, uint64_t submit, uint64_t program_address) {
     namespace D=DemonsDominantGeometry;
     if (!DsTraceEnabled() || Config::GetShaderDumpFolder().filename() != "ds-lighting-dumps") return {};
     const auto& program=*bindings.runtime->program;
+    if(program.shader_hash==DemonsCountExecProbe::Shader || program.shader_hash==0x3b7e54e11ee65120ull)
+        count_program_addresses[program.shader_hash].insert(program_address);
     const bool upstream_count=program.shader_hash==0xcb3b9c1ea64fe876ull;
     const auto& snap=*bindings.runtime->resources;
     const bool secondary_active=upstream_count && DemonsCausalMatrix::HasSecondary(snap.flattened_srt);
@@ -4323,10 +4329,21 @@ static std::optional<nlohmann::json> BeginDsCountProducer(
         bindings.buffer_sources[7].address==D::CountInputAddress &&
         bindings.buffer_sources[7].size==D::CountInputWords*4u &&
         DemonsCountExecProbe::SpatialControlFrame(frame);
-    if(spatial_control){
+    const bool boundary_producer=DemonsP8Capture::CountBoundary(frame) &&
+        (program.shader_hash==DemonsCountExecProbe::Shader || program.shader_hash==0x3b7e54e11ee65120ull) &&
+        bindings.buffer_sources[7].address==D::CountInputAddress;
+    const bool seek_active=DemonsP8Capture::available.load() && DemonsP8Capture::count_control_frame<0 &&
+        program.shader_hash==DemonsCountExecProbe::Shader && snap.flattened_srt.size()>65 &&
+        snap.flattened_srt[65] && bindings.buffer_sources[7].address==D::CountInputAddress;
+    // Select a live table, as in the verified positive path. An enabled
+    // projection alone also occurs in dispatches with no objects to emit.
+    const auto seed=(seek_active && !spatial_control && !boundary_producer) ?
+        ReadDsCountSlice(context,bindings,7,0,1) : std::vector<uint32_t>{};
+    const bool seek_control=!seed.empty() && seed[0]!=0;
+    if(!boundary_producer && (spatial_control || seek_control)){
         if(spatial_control_frame==frame)return {};
         spatial_control_frame=frame;
-    }else{
+    }else if(!boundary_producer){
         if (state.count[phase]>=budget) return {};
         if (state.last[phase]==frame) {
             // cb3b can populate the same dispatch record twice in one frame
@@ -4345,7 +4362,7 @@ static std::optional<nlohmann::json> BeginDsCountProducer(
     nlohmann::json report={{"frame",frame},{"submit",submit},{"phase",phase},
         {"shader",fmt::format("{:016x}",program.shader_hash)},{"srt",snap.flattened_srt},
         {"watch_address",watch_address},{"capture_seq",seq},{"secondary_active",secondary_active},
-        {"spatial_control_window",spatial_control},
+        {"spatial_control_window",spatial_control},{"program_address",program_address},
         {"user_data",snap.user_data},{"shader_data",bindings.shader_data},
         {"matrix_mode",static_cast<unsigned>(DemonsCausalMatrix::Mode())},
         {"execution_probe_variant",bindings.runtime->program->ds_light_math_variant},
@@ -4606,6 +4623,8 @@ static void ReplayDsCountSpatial(RenderContext& context,const PreparedBindings& 
     }
 }
 
+static std::deque<std::pair<uint64_t,std::string>> count_reports;
+
 static void EndDsCountProducer(RenderContext& context,const PreparedBindings& bindings,
     std::optional<nlohmann::json> report,std::array<uint32_t,3> groups,
     vk::Buffer indirect={},uint64_t indirect_offset=0) {
@@ -4798,6 +4817,19 @@ static void EndDsCountProducer(RenderContext& context,const PreparedBindings& bi
             {"status",words.size()==src.size/4?"captured":"incomplete_gpu_read"},
             {"gpu_words",std::move(words)}});
     }
+    if (DemonsP8Capture::available.load() && DemonsP8Capture::count_control_frame<0 &&
+        bindings.runtime->program->shader_hash==DemonsCountExecProbe::Shader) {
+        const auto& before=(*report)["before"];
+        for (const auto& row:after) {
+            if (row.value("slot",UINT32_MAX)!=7 || row.value("guest",uint64_t{0})!=DemonsDominantGeometry::CountInputAddress ||
+                before.size()<=7 || !before[7].contains("gpu_words") || !row.contains("gpu_words") || before[7].value("guest",uint64_t{0})!=DemonsDominantGeometry::CountInputAddress) continue;
+            const auto& old=before[7].at("gpu_words");
+            const auto& now=row.at("gpu_words");
+            if (old.size()==DemonsDominantGeometry::CountInputWords && now.size()==old.size() &&
+                now[0].get<uint32_t>()>old[0].get<uint32_t>())
+                DemonsP8Capture::count_control_frame=(*report)["frame"].get<int32_t>();
+        }
+    }
     (*report)["after"]=std::move(after);
     // Independent unsigned arithmetic oracle, read-only on captured data.
     if(DemonsCausalMatrix::Evidence() && bindings.runtime->program->shader_hash==0xcb3b9c1ea64fe876ull) {
@@ -4850,6 +4882,11 @@ static void EndDsCountProducer(RenderContext& context,const PreparedBindings& bi
     std::ofstream file(folder/name,std::ios::trunc);
     if (file) file << *report;
     file.close();
+    if(file.good() && (bindings.runtime->program->shader_hash==DemonsCountExecProbe::Shader ||
+        bindings.runtime->program->shader_hash==0x3b7e54e11ee65120ull)) {
+        if(count_reports.size()==32) count_reports.pop_front();
+        count_reports.emplace_back((*report)["submit"].get<uint64_t>(),name);
+    }
     Log::WriteToConsoleAndLog(fmt::format("[DS_COUNT_PRODUCER] file={} saved={}\n",name,file.good()));
 }
 
@@ -4858,21 +4895,27 @@ static void EndDsCountProducer(RenderContext& context,const PreparedBindings& bi
 // scene phases, with a strict session budget; the binding's write range is
 // only a candidate until the words and the consumer's feedback agree.
 static void CaptureDsGeometryWriter(RenderContext& context,
-                                    const PreparedBindings& bindings, uint64_t submit,
+                                    const PreparedBindings& bindings, uint64_t submit, uint64_t program_address,
                                     std::array<uint32_t,3> groups,
                                     vk::Buffer indirect = {}, uint64_t indirect_offset = 0) {
     namespace D = DemonsDominantGeometry;
     if (!DsTraceEnabled() || Config::GetShaderDumpFolder().filename() != "ds-lighting-dumps") return;
     static uint32_t files = 0, upstream_files = 0;
-    if (files >= 12 && upstream_files >= 12) return;
+
     const auto frame = context.GetGpu().GetFrameNum();
     const auto& gate = DemonsAdaptiveCapture::Current();
     const uint32_t phase = gate.PostTransitionDarkDue(frame) ? 3u :
         gate.DarkOnsetDue(frame) ? 2u : gate.BrightSceneActive(frame) ? 1u : 0u;
     const auto& program = *bindings.runtime->program;
     const auto& snapshot = *bindings.runtime->resources;
+    const bool witness=program.shader_hash==0xf0c140ea8df8f532ull &&
+        bindings.buffer_sources.size()>3 &&
+        bindings.buffer_sources[2].address==D::CountInputAddress &&
+        bindings.buffer_sources[3].address==D::IndirectRecords[0] &&
+        (DemonsP8Capture::CountBoundary(frame)||DemonsP8Capture::CountControl(frame));
+    if (!witness && files>=12 && upstream_files>=12) return;
     static std::unordered_map<uint64_t,uint32_t> captured;
-    if ((captured[program.shader_hash] & (1u<<phase)) != 0) return;
+    if (!witness && (captured[program.shader_hash] & (1u<<phase)) != 0) return;
     nlohmann::json rows = nlohmann::json::array();
     nlohmann::json upstream = nlohmann::json::array();
     for (size_t i=0; i<program.info.buffers.size(); ++i) {
@@ -4905,7 +4948,7 @@ static void CaptureDsGeometryWriter(RenderContext& context,
                         {"static_write_begin",resource.written_begin},{"static_write_end",resource.written_end}});
             }
         }
-        if (!output_overlap || files>=12) continue;
+        if (!output_overlap || (!witness && files>=12)) continue;
         for (auto site: D::IndirectRecords) {
             if (site < source.address) continue;
             const uint64_t offset = site-source.address;
@@ -4916,7 +4959,8 @@ static void CaptureDsGeometryWriter(RenderContext& context,
             std::array<uint32_t,5> raw {}, backing {};
             const bool backing_ok = LibKernel::Memory::TryReadBacking(site,backing.data(),bytes);
             if (!ReadDsGpuWords(context,native.buffer,native.offset+adjustment+offset,raw)) continue;
-            rows.push_back({{"site",site},{"slot",slot},{"guest_base",source.address},
+            const auto stamp=context.GetBufferCache().LastGeometryCountWrite(site);
+            rows.push_back({{"producer_tick",stamp.tick},{"producer_shader",stamp.shader},{"site",site},{"slot",slot},{"guest_base",source.address},
                 {"guest_size",source.size},{"record",raw},{"backing_ok",backing_ok},
                 {"backing",backing},{"instance_count",raw[1]},
                 {"static_write_begin",resource.written_begin},{"static_write_end",resource.written_end},
@@ -4996,7 +5040,18 @@ static void CaptureDsGeometryWriter(RenderContext& context,
     std::error_code ec;
     std::filesystem::create_directories(folder,ec);
     if (ec) return;
-    const auto name = fmt::format("ds_geometry_writer_{:016x}_f{}_s{}_p{}.json",
+    static uint64_t witness_serial=0;
+    if (witness) {
+        count_source["command_buffers"]=DemonsP8Capture::CountCommands(submit);
+        count_source["builder_program"]=program_address;
+        for(const auto& [hash,addresses]:count_program_addresses)
+            count_source["producer_programs"][fmt::format("{:016x}",hash)]=addresses;
+        count_source["required_files"]=nlohmann::json::array();
+        for(const auto& [record_submit,name]:count_reports)
+            if(record_submit==submit) count_source["required_files"].push_back(name);
+    }
+    const auto name = witness ? fmt::format("ds_prelight_count_builder_f{}_s{}_n{}.json",frame,submit,++witness_serial) :
+        fmt::format("ds_geometry_writer_{:016x}_f{}_s{}_p{}.json",
         program.shader_hash,frame,submit,phase);
     std::ofstream file(folder/name,std::ios::trunc);
     if (!file) return;
@@ -5007,7 +5062,7 @@ static void CaptureDsGeometryWriter(RenderContext& context,
         {"samplers",samplers},{"records",rows},{"count_source",count_source},{"source_writes",upstream}};
     file.close();
     if (file.good()) {
-        if (!rows.empty()) ++files;
+        if (!rows.empty() && !witness) ++files;
         if (!upstream.empty()) ++upstream_files;
         captured[program.shader_hash] |= 1u<<phase;
         Log::WriteToConsoleAndLog(fmt::format(
@@ -6916,7 +6971,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 	auto* post = BeginDsPostCompute(bindings, submit_id);
 	const bool material_probe = ProbeDsMaterialLight(bindings, submit_id, true);
 	auto coefficient_trace = BeginDsCoefficientDispatch(m_context, bindings, submit_id);
-	auto count_producer_trace = BeginDsCountProducer(m_context, bindings, submit_id);
+	auto count_producer_trace = BeginDsCountProducer(m_context, bindings, submit_id,cs_regs.cs_regs.data_addr);
 	if (count_producer_trace) BindDsCountExec(bindings,true);
     const auto relight_trace=SelectDsRelightTrace(m_context,bindings,{thread_group_x,thread_group_y,thread_group_z},submit_id);
     if(relight_trace.header[0])BindDsRelightTrace(bindings,relight_trace.header);
@@ -7055,7 +7110,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 	EndDsCountProducer(m_context,bindings,std::move(count_producer_trace),
 	                   {thread_group_x,thread_group_y,thread_group_z});
     SaveDsRelightTrace(m_context,bindings,submit_id,relight_trace);
-	CaptureDsGeometryWriter(m_context, bindings, submit_id,
+	CaptureDsGeometryWriter(m_context, bindings, submit_id,cs_regs.cs_regs.data_addr,
 	                           {thread_group_x, thread_group_y, thread_group_z});
 	CaptureDsRelightMaskWriter(m_context, bindings, submit_id,
 	                           {thread_group_x, thread_group_y, thread_group_z});
@@ -7464,7 +7519,7 @@ void RenderExecutor::DispatchIndirect(uint64_t submit_id, CommandBuffer& buffer,
 		indirect_offset = clamped.offset;
 	}
 	auto coefficient_trace = BeginDsCoefficientDispatch(m_context, bindings, submit_id);
-	auto count_producer_trace = BeginDsCountProducer(m_context, bindings, submit_id);
+	auto count_producer_trace = BeginDsCountProducer(m_context, bindings, submit_id,cs_regs.cs_regs.data_addr);
 	if (count_producer_trace) BindDsCountExec(bindings,true);
     const auto relight_trace=SelectDsRelightTrace(m_context,bindings,{args.x,args.y,args.z},submit_id,
         split_on_cpu?vk::Buffer{}:indirect_buffer,indirect_offset);
@@ -7556,7 +7611,7 @@ void RenderExecutor::DispatchIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	EndDsCountProducer(m_context,bindings,std::move(count_producer_trace),{args.x,args.y,args.z},
 	                   split_on_cpu ? vk::Buffer {} : indirect_buffer,indirect_offset);
     SaveDsRelightTrace(m_context,bindings,submit_id,relight_trace);
-	CaptureDsGeometryWriter(m_context, bindings, submit_id, {args.x, args.y, args.z},
+	CaptureDsGeometryWriter(m_context, bindings, submit_id,cs_regs.cs_regs.data_addr, {args.x, args.y, args.z},
 	                           split_on_cpu ? vk::Buffer {} : indirect_buffer, indirect_offset);
 	CaptureDsRelightMaskWriter(m_context, bindings, submit_id, {args.x, args.y, args.z},
 	                           split_on_cpu ? vk::Buffer {} : indirect_buffer, indirect_offset);

@@ -1154,6 +1154,12 @@ void CommandProcessor::ProcessPm4(Pm4Execution& execution) {
 		const auto        packet_header = packet[0];
 		const auto        opcode        = (packet_header >> 8u) & 0xffu;
 		EXIT_NOT_IMPLEMENTED(remaining_dw > total_dw);
+        if (opcode==Pm4::IT_DISPATCH_DIRECT && remaining_dw>=5 &&
+            packet[1]==44 && packet[2]==1 && packet[3]==1 && DemonsP8Capture::available.load() &&
+            Pm4::PacketSizeDw(packet_header)==5)
+            DemonsP8Capture::RememberCountCommands(m_submit_id,cursor.offset_dw,cursor.commands);
+        const bool count_dispatch=(opcode==Pm4::IT_DISPATCH_DIRECT || opcode==Pm4::IT_DISPATCH_INDIRECT) &&
+            DemonsP8Capture::available.load();
         const bool p8_census=DemonsP8Capture::EvidenceFrame(m_renderer.GetGpu().GetFrameNum());
         const uint32_t p8_declared=p8_census?Pm4::PacketSizeDw(packet_header):0;
         const uint64_t p8_packet=p8_census?DemonsP8Capture::RecordGuestPacket(
@@ -1213,7 +1219,9 @@ void CommandProcessor::ProcessPm4(Pm4Execution& execution) {
 					     dst, val, packet[1], packet[2]);
 				}
 			}
-			DemonsP8Capture::RecordPacketOutcome(p8_packet,"predicated_skip",packet_dw);
+			if(count_dispatch) DemonsP8Capture::CountDispatchOffset(m_submit_id,
+                reinterpret_cast<uint64_t>(cursor.commands.data()),cursor.offset_dw,GetShCtx().GetCs().cs_regs.data_addr,true);
+            DemonsP8Capture::RecordPacketOutcome(p8_packet,"predicated_skip",packet_dw);
 			cursor.offset_dw += packet_dw;
 			execution.m_made_progress = true;
 			continue;
@@ -1255,7 +1263,9 @@ void CommandProcessor::ProcessPm4(Pm4Execution& execution) {
 		// UFC6-only low-overhead sampling of real PM4 handler CPU time.
 		// This includes the renderer work that QueueSubmit batching could
 		// never remove, without synchronizing or modifying a guest packet.
-		const bool pm4_sample = UfcPerf::SamplePm4Handler();
+		if(count_dispatch) DemonsP8Capture::CountDispatchOffset(m_submit_id,
+            reinterpret_cast<uint64_t>(cursor.commands.data()),cursor.offset_dw,GetShCtx().GetCs().cs_regs.data_addr,false);
+        const bool pm4_sample = UfcPerf::SamplePm4Handler();
 		const auto pm4_start = pm4_sample ? std::chrono::steady_clock::now()
 		                                  : std::chrono::steady_clock::time_point {};
 		const auto packet_dw =

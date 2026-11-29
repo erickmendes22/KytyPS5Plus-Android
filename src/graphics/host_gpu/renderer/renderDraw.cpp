@@ -4446,6 +4446,24 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		indirect_records = m_indirect_fixup->Record(buffer, *indirect, indirect_sources,
 		    vertex_program ? vertex_program->shader_hash : 0);
 	}
+    const bool count_draw=indirect && indirect->indexed && indirect->max_count==1 &&
+        !indirect->count_addr && indirect_records.buffer && !mesh_active && !mesh_emulated &&
+        (DemonsP8Capture::CountControl(root_frame)||DemonsP8Capture::CountBoundary(root_frame)) &&
+        std::ranges::find(DemonsDominantGeometry::IndirectRecords,indirect->args_addr)!=DemonsDominantGeometry::IndirectRecords.end();
+    nlohmann::json count_evidence;
+    if (count_draw) {
+        const auto stamp=m_context.GetBufferCache().LastGeometryCountWrite(indirect->args_addr);
+        const auto words=DemonsPrelightTrace::ReadNativeWords(m_context,indirect_records.buffer,indirect_records.offset,5);
+        count_evidence={{"args_guest",indirect->args_addr},{"fixed",words},{"producer_tick",stamp.tick},
+            {"producer_shader",stamp.shader},{"index_guest",index_source.address}};
+        if (words.size()==5 && words[2]==0 && index_source.guest_element_size &&
+            words[0]<=index_source.size/index_source.guest_element_size)
+            count_evidence["indices"]=ReadDsVertexIndices(m_context,index_binding,words[0]);
+        if (state.vertex_info[0].stage.resources)
+            count_evidence["vs_srt"]=state.vertex_info[0].stage.resources->flattened_srt;
+        if (state.ps_input_info.stage.resources)
+            count_evidence["ps_srt"]=state.ps_input_info.stage.resources->flattened_srt;
+    }
 	if (indirect != nullptr && Common::PerfStats::Enabled()) {
 		LogIndirectDrawSample(state, *indirect);
 	}
@@ -4563,7 +4581,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		std::array<bool,DemonsDominantGeometry::DepthProbeShaders.size()> replay_seen {};
 		nlohmann::json rows = nlohmann::json::array();
 	};
-	static DsGeometryFrame regular_geometry, active_geometry;
+	static DsGeometryFrame regular_geometry, active_geometry, count_geometry;
     const auto* geometry_ps=state.ps_active?state.ps_input_info.stage.program:nullptr;
     const auto& geometry_resources=state.ps_input_info.stage.resources;
     const auto active_slot=geometry_ps?DemonsDominantGeometry::DepthProbeSlot(geometry_ps->shader_hash):
@@ -4572,7 +4590,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
         geometry_resources && !geometry_resources->images.empty() &&
         geometry_resources->images.front().dwords[0] &&
         state.depth_info.image_id && state.depth_info.desc.info.data.address==DemonsDominantGeometry::DepthAddress;
-    auto& geometry=(!root_trace&&active_candidate && !active_geometry.completed[4])?active_geometry:regular_geometry;
+    auto& geometry=(count_draw && root_phase<0) ? count_geometry : (!root_trace&&active_candidate && !active_geometry.completed[4])?active_geometry:regular_geometry;
 	const uint32_t geometry_capacity = root_trace?4096u:512u;
 	uint32_t geometry_query = UINT32_MAX;
 	uint32_t geometry_replay_first = UINT32_MAX;
@@ -4599,12 +4617,21 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 			if (ready) {
 				for (size_t i = 0; i < geometry.rows.size(); ++i)
 					geometry.rows[i]["passed_samples"] = result[2*i];
-                if(root_trace){
+                nlohmann::json count_rows=nlohmann::json::array();
+                for(const auto& row:geometry.rows)
+                    if(row.contains("count_evidence") && row.value("kind",std::string{})=="original")
+                        count_rows.push_back(row);
+                if(!count_rows.empty()){
+                    const auto name=fmt::format("count_coverage_f{}_p{}.json",geometry.frame,geometry.phase);
+                    std::ofstream out(DemonsP8Capture::Folder()/name);
+                    if(out)out<<count_rows;
+                }
+                if(root_trace && &geometry!=&count_geometry){
                     for(auto& row:geometry.rows)Record({{"kind","geometry_query"},{"frame",row.value("frame",geometry.frame)},
                         {"capture_frame",geometry.frame},{"result",std::move(row)}});
                     Record({{"kind","geometry_query_end"},{"frame",geometry.frame},
                         {"rows",result.size()/2},{"capacity_reached",geometry.capacity_reached}});
-                }else{
+                }else if(&geometry!=&count_geometry){
                     const auto folder = Config::GetShaderDumpFolder() / "queue-state";
                     std::error_code ec;std::filesystem::create_directories(folder, ec);
                     const auto name = fmt::format("ds_geometry_coverage_f{}{}.json", geometry.frame,geometry.phase==4?"_active":"");
@@ -4623,6 +4650,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		};
         drain_geometry(regular_geometry);
         drain_geometry(active_geometry);
+        drain_geometry(count_geometry);
 		const bool relevant_depth = state.depth_info.image_id &&
 		    state.depth_info.desc.info.data.address == 0x282b60000ull;
 		const auto colors = std::span{state.color_info, state.color_count};
@@ -4633,7 +4661,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		const bool active_window=&geometry==&active_geometry;
         const bool relevant = active_window ? active_candidate : (relevant_depth || gbuffer != colors.end());
 		const auto& geometry_gate = DemonsAdaptiveCapture::Current();
-		const int geometry_phase = root_trace?root_phase:active_window ? 4 : geometry_gate.PostTransitionDarkDue(ds_gbuffer_frame) ? 3
+		const int geometry_phase = &geometry==&count_geometry ? 4 : root_trace?root_phase:active_window ? 4 : geometry_gate.PostTransitionDarkDue(ds_gbuffer_frame) ? 3
 		    : geometry_gate.DarkOnsetDue(ds_gbuffer_frame) ? 1
 		    : geometry_gate.BrightBaselineDue(ds_gbuffer_frame) ? 0
 		    : geometry_gate.CaptureDue(ds_gbuffer_frame) ? 2 : -1;
@@ -4698,6 +4726,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 			        rendering.color_attachments[gbuffer->target_slot].is_clear : false},
 			    {"target_mask", target_mask}, {"shader_mask", shader_mask}});
 			geometry.rows[geometry_query]["kind"] = "original";
+            if(count_draw)geometry.rows[geometry_query]["count_evidence"]=std::move(count_evidence);
             geometry.rows[geometry_query]["journal_draw"]=root_draw;
             geometry.rows[geometry_query]["command"]=command_seq;
 			const auto& capture_face = hw.GetModeControl();

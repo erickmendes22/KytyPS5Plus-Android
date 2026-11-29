@@ -3,6 +3,8 @@
 #include "graphics/host_gpu/renderer/demonsP8CapturePolicy.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
 #include <atomic>
+#include <deque>
+#include <array>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -105,6 +107,52 @@ inline void RecordPacketOutcome(uint64_t id,const char* outcome,uint32_t consume
     WritePacketLocked({{"kind","outcome"},{"id",id},{"outcome",outcome},{"consumed",consumed},
         {"skipped",std::vector<uint32_t>(skipped.begin(),skipped.end())}});
 }
+// Preserve the original command buffer containing the count-table reset. The
+// recorder can run behind the CP, so never reread its guest address at pin time.
+struct CountCommandBuffer {
+    uint64_t submit, address;
+    uint32_t reset_offset, size_dw;
+    std::vector<uint32_t> words;
+    std::vector<std::array<uint64_t,2>> issued;
+    std::vector<std::array<uint64_t,2>> skipped;
+};
+inline std::deque<CountCommandBuffer> count_commands;
+inline std::mutex count_command_mutex;
+inline void RememberCountCommands(uint64_t submit, uint32_t offset, std::span<const uint32_t> words) {
+    std::scoped_lock lock(count_command_mutex);
+    const auto address = reinterpret_cast<uint64_t>(words.data());
+    if (!count_commands.empty() && count_commands.back().address == address &&
+        count_commands.back().submit == submit) return;
+    if (count_commands.size() == 32) count_commands.pop_front();
+    auto& row = count_commands.emplace_back(CountCommandBuffer{submit,address,offset,
+        static_cast<uint32_t>(words.size()),{},{},{}});
+    if (words.size() <= 65536) row.words.assign(words.begin(),words.end());
+}
+inline void CountDispatchOffset(uint64_t submit,uint64_t address,uint32_t offset,uint64_t shader_address,bool skipped) {
+    std::scoped_lock lock(count_command_mutex);
+    for(auto it=count_commands.rbegin();it!=count_commands.rend();++it) {
+        if(it->submit!=submit || it->address!=address) continue;
+        auto& offsets=skipped?it->skipped:it->issued;
+        if(offsets.size()<it->words.size()) offsets.push_back({offset,shader_address});
+        break;
+    }
+}
+inline nlohmann::json CountCommands(uint64_t submit) {
+    std::scoped_lock lock(count_command_mutex);
+    nlohmann::json rows=nlohmann::json::array();
+    for (const auto& row:count_commands) if (row.submit==submit)
+        rows.push_back({{"address",row.address},{"reset_offset",row.reset_offset},
+            {"size_dw",row.size_dw},{"words",row.words},{"issued",row.issued},{"skipped",row.skipped}});
+    return rows;
+}
+inline int32_t count_control_frame=-1;
+inline bool CountControl(int32_t frame) {
+    return count_control_frame>=0 && frame>=count_control_frame && frame-count_control_frame<=2;
+}
+inline bool CountBoundary(int32_t frame) {
+    const auto selected=target.load();
+    return available.load() && selected>=2 && frame>=selected-2 && frame<=selected;
+}
 inline void Status(const char* state, int32_t frame=-1) {
     std::error_code ec;
     std::filesystem::create_directories(Folder(),ec);
@@ -125,6 +173,11 @@ inline bool Configure(bool present, bool markers) {
     if(ec){Status("capture_directory_failed");return false;}
     // Mode F must not synchronously serialize all live Vulkan resources.
     // Raw acquisition remains independent of the layer and debug labels.
+    {
+        std::scoped_lock lock(count_command_mutex);
+        count_commands.clear();
+        count_control_frame=-1;
+    }
     available.store(true);
     Status("raw_only_armed");
     return DemonsP8CapturePolicy::AttachWholeStateLayer(true,present,markers);
