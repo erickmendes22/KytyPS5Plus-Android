@@ -2,7 +2,28 @@
 
 > **Diretriz vigente — confirmação explícita do usuário, 27/11/2026:** P8/P(8) foi descartado como modelo de investigação. O único método operacional é V4, por contratos causais locais. Não há obrigação de decidir uma divisão global nem reportar seu intervalo ou status. A documentação histórica abaixo conserva evidências e decisões anteriores, mas seus roteiros, prioridades e estados globais antigos não são instruções vigentes. Os identificadores P8_USE são apenas marcadores técnicos de captura.
 
-## Estado operacional atual — auditoria de geometria após #771 (28/11/2026)
+## Aquisição V4 após #771 — seleção do limiar em fb18
+
+O slot 111 é zero em todos os 316 registros arquivados, inclusive nos oito
+despachos em que os dois contadores de saída sobem pelo número de lanes
+admitidas. f330/s9695 fornece o controle de emissão, com 2→6 e seis
+instâncias no draw seguinte. f570/s17182 rejeita as 20 lanes pelo fallback.
+Esses frames têm seus próprios operandos. O contrato é comparar a mesma
+lane, objeto e despacho ao replay da ISA guest 0x8b0–0x968 e verificar o
+dword usado em 0x9b0. A captura usa os dois módulos já identificados,
+registra as cinco comparações, os operandos e o resultado do seletor. O
+backing é lido diretamente duas vezes para o ponteiro e para os 21 dwords
+que incluem o slot 111. Backing com autoridade GPU ambígua fica indisponível.
+A leitura de backing ocorre após materialização. Uma diferença ali requer
+validar versão antes de concluir corrupção.
+
+Se a seleção divergir com operandos iguais, reduzir ao primeiro predicado.
+Se bater, seguir o produtor do operando que mudou. O comparador tem casos
+finitos, NaNs, denormais e as 32 combinações booleanas. A build apenas
+instrumenta o modo de evidência. A execução no dispositivo e o resultado
+causal ainda estão pendentes.
+
+## Estado anterior — auditoria de geometria após #771 (28/11/2026)
 
 **Sem nova build diagnóstica, por decisão do usuário.** A auditoria offline ampliou o conjunto para 145 ZIPs distintos por SHA-256, 118 identificados como PPSA01341 no session.log, 1.596.643.543 bytes comprimidos, sem erro CRC. Este é o conjunto materializado e examinado; o restante do catálogo não é declarado esgotado.
 

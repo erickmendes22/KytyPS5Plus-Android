@@ -4157,6 +4157,50 @@ static void CaptureDsCountFirstGate(RenderContext& context,const PreparedBinding
     report["first_gate"]=std::move(gate);
 }
 
+// The backing sample bypasses the SRT reader. It is usable only on an
+// unambiguous CPU-owned range and can postdate the original SRT materialization.
+static nlohmann::json CaptureDsCountThresholdBacking(RenderContext& context,
+    const ShaderRecompiler::IR::ResourceSnapshot& snapshot) {
+    if(snapshot.user_data.size()!=2 || snapshot.flattened_srt.size()!=199)
+        return {{"status","unsupported_layout"}};
+    const auto address=[](uint32_t lo,uint32_t hi){
+        return (uint64_t{lo}|(uint64_t{hi}<<32u)) & 0x0000fffffffffffcull;
+    };
+    using namespace LibKernel;
+    auto& cache=context.GetBufferCache();
+    const auto read=[&](uint64_t guest,std::span<uint32_t> words){
+        const auto bytes=words.size_bytes();
+        if(!guest || !Memory::IsMappedRange(guest,bytes))return false;
+        const auto state=cache.IndirectWitnessState(guest,bytes);
+        return state.value("valid",false) && !state.value("gpu_dirty",true) &&
+            !state.value("gpu_modified",true) && !state.value("pending_publication",true) &&
+            !state.value("image_gpu_dirty",true) &&
+            Memory::TryReadBacking(guest,words.data(),bytes) &&
+            state==cache.IndirectWitnessState(guest,bytes) && Memory::IsMappedRange(guest,bytes);
+    };
+    const auto root=address(snapshot.user_data[0],snapshot.user_data[1]);
+    std::array<uint32_t,2> pointer{},pointer_repeat{};
+    if(!root || !read(root+8,pointer))return {{"status","root_unavailable"},{"root",root}};
+    const auto table=address(pointer[0],pointer[1]);
+    nlohmann::json report={{"status","table_unavailable"},{"root",root},{"table",table},
+        {"pointer_words",pointer},{"tick",context.GetCommandScheduler().CurrentTick()},
+        {"pointer_matches",pointer[0]==snapshot.flattened_srt[16] &&
+            pointer[1]==snapshot.flattened_srt[17]}};
+    std::array<uint32_t,21> words{},repeat{};
+    if(!table || !read(table+0x44,words))return report;
+    if(!read(root+8,pointer_repeat) || !read(table+0x44,repeat) ||
+       pointer_repeat!=pointer || repeat!=words){
+        report["status"]="backing_changed_during_capture";
+        return report;
+    }
+    report["status"]="stable_cpu_backing";
+    report["first_table_offset"]=0x44;
+    report["table_words"]=words;
+    report["slot111_backing"]=words.back();
+    report["slot111_materialized"]=snapshot.flattened_srt[111];
+    return report;
+}
+
 static std::optional<nlohmann::json> BeginDsCountProducer(
     RenderContext& context, const PreparedBindings& bindings, uint64_t submit) {
     namespace D=DemonsDominantGeometry;
@@ -4231,6 +4275,8 @@ static std::optional<nlohmann::json> BeginDsCountProducer(
         {"matrix_mode",static_cast<unsigned>(DemonsCausalMatrix::Mode())},
         {"execution_probe_variant",bindings.runtime->program->ds_light_math_variant},
         {"capture_tick_before",context.GetCommandScheduler().CurrentTick()}};
+    if(program.shader_hash==DemonsCountExecProbe::Shader)
+        report["threshold_backing"]=CaptureDsCountThresholdBacking(context,snap);
     auto buffers=nlohmann::json::array();
     for (uint32_t slot=0;slot<bindings.buffer_sources.size() && slot<bindings.buffers.size();++slot) {
         const auto& src=bindings.buffer_sources[slot];
@@ -4283,6 +4329,8 @@ static void EndDsCountProducer(RenderContext& context,const PreparedBindings& bi
     vk::Buffer indirect={},uint64_t indirect_offset=0) {
     if (!report) return;
     namespace P=DemonsCountExecProbe;
+    if(bindings.runtime->program->shader_hash==P::Shader)
+        (*report)["threshold_replay"]={{"status","native_trace_unavailable"}};
     if(bindings.runtime->program->shader_hash==P::Shader &&
        P::SupportedFingerprint(bindings.runtime->program->ds_light_math_variant)){
         std::vector<uint32_t> words(P::WordCount);
@@ -4298,6 +4346,59 @@ static void EndDsCountProducer(RenderContext& context,const PreparedBindings& bi
                 if(!words[offset])return {};
                 return uint64_t{words[offset+1]}|(uint64_t{words[offset+2]}<<32);
             };
+            // Guest 0x904 selects the threshold before the 0x964/0x968
+            // EXEC updates. Keep the operands and the result from the same lane.
+            constexpr std::array<uint32_t,10> inputs{3656,3660,3667,3671,3678,3682,3703,3707,3694,3698};
+            constexpr std::array<uint32_t,5> predicates{3661,3672,3683,3708,3699};
+            const auto& flat=bindings.runtime->resources->flattened_srt;
+            auto rows=nlohmann::json::array();
+            uint32_t matches=0,differences=0,incomplete=0;
+            for(uint32_t lane=0;lane<P::Lanes;++lane){
+                if(word(lane,250).value_or(0)!=1)continue;
+                bool complete=flat.size()==199;
+                const auto require=[&](uint32_t site){
+                    const auto value=word(lane,site);
+                    complete &= value.has_value();
+                    return static_cast<uint32_t>(value.value_or(0));
+                };
+                std::array<uint32_t,10> operands{};
+                std::array<bool,5> actual{};
+                std::ranges::transform(inputs,operands.begin(),require);
+                std::ranges::transform(predicates,actual.begin(),[&](uint32_t site){return require(site)==1;});
+                const auto s3=require(3547),s12=require(3726),select=require(3731),threshold=require(3733),
+                    length_limit=require(3829),length=require(3833),length_pass=require(3834),
+                    limit=require(3841),normalized=require(3845),dynamic=require(3847),fallback=require(3904);
+                const auto fallback_value=word(lane,3908);
+                if(!complete || (fallback==1 && !fallback_value)){
+                    ++incomplete;
+                    continue;
+                }
+                const auto expected=P::ReplayThreshold(operands,flat[101],flat[106]);
+                const auto expected_limit=P::FlushComparisonInput(flat[104]);
+                const auto expected_length_limit=P::FlushComparisonInput(flat[105]);
+                const auto expected_threshold=P::FlushComparisonInput(expected.threshold);
+                const bool expected_length_pass=P::Float(expected_length_limit)<P::Float(length);
+                const bool expected_dynamic=expected_length_pass &&
+                    P::Float(expected_limit)<P::Float(expected_threshold);
+                const bool same=actual==expected.predicates && s3==flat[101] && s12==flat[106] &&
+                    select==expected.selects_s3 && threshold==expected.threshold &&
+                    length_limit==expected_length_limit && limit==expected_limit &&
+                    normalized==expected_threshold && length_pass==expected_length_pass &&
+                    dynamic==expected_dynamic && fallback==!expected_dynamic &&
+                    (fallback==0 || fallback_value.value_or(UINT64_MAX)==flat[111]);
+                matches+=same;
+                differences+=!same;
+                nlohmann::json row={{"lane",lane},{"object",word(lane,230).value_or(UINT64_MAX)},
+                    {"operands",operands},{"predicates",actual},{"expected_predicates",expected.predicates},
+                    {"s3",s3},{"s12",s12},{"selected_s3",select},{"threshold",threshold},
+                    {"expected_threshold",expected.threshold},{"length_limit",length_limit},{"length",length},
+                    {"threshold_limit",limit},{"normalized_threshold",normalized},
+                    {"expected_dynamic",expected_dynamic},{"dynamic",dynamic},{"fallback",fallback},{"match",same}};
+                if(fallback_value)row["fallback_word"]=*fallback_value;
+                rows.push_back(std::move(row));
+            }
+            (*report)["threshold_replay"]={{"status",differences?"divergence":matches?"match":"no_complete_lane"},
+                {"matches",matches},{"differences",differences},{"incomplete_lanes",incomplete},{"rows",std::move(rows)}};
             auto bda=nlohmann::json::array();
             // The first two raw loads at native PC 0x190 are generated
             // from these address, resolved-pointer and load triplets.

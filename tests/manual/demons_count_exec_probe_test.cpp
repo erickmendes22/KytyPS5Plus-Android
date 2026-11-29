@@ -54,7 +54,29 @@ static void Save(const std::string& path,const std::vector<uint32_t>& v) {
     out.write(reinterpret_cast<const char*>(v.data()),v.size()*4);
     assert(out.good());
 }
+static void CheckThreshold() {
+    constexpr uint32_t zero=0, half=0x3f000000, one=0x3f800000, nan=0x7fc00000;
+    for(unsigned mask=0;mask<32;++mask){
+        std::array<uint32_t,10> inputs{};
+        for(size_t pair=0;pair<5;++pair){
+            if((mask&(1u<<pair))==0)continue;
+            inputs[pair*2]=pair==1?zero:one;
+            inputs[pair*2+1]=pair==1?one:zero;
+        }
+        const auto replay=ReplayThreshold(inputs,zero,half);
+        for(size_t pair=0;pair<5;++pair)
+            assert(replay.predicates[pair]==((mask&(1u<<pair))!=0));
+        const bool expected=(mask&0x13u)!=0 || (mask&0xcu)==0xcu;
+        assert(replay.selects_s3==expected && replay.threshold==(expected?zero:half));
+    }
+    const std::array<uint32_t,10> nan_case{nan,one,nan,one,nan,one,nan,one,nan,one};
+    assert(!ReplayThreshold(nan_case,zero,half).selects_s3);
+    static_assert(FlushComparisonInput(1)==0);
+    static_assert(FlushComparisonInput(0x80000001)==0x80000000);
+    static_assert(FlushComparisonInput(nan)==nan);
+}
 int main(int argc,char** argv) {
+    CheckThreshold();
     if(argc==3) {
         std::ifstream in(argv[1],std::ios::binary|std::ios::ate);
         assert(in.good() && in.tellg()>0 && in.tellg()%4==0);
