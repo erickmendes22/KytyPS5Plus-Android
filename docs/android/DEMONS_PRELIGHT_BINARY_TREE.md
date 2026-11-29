@@ -2,6 +2,10 @@
 
 > **Diretriz vigente — confirmação explícita do usuário, 27/11/2026:** P8/P(8) foi descartado como modelo de investigação. O único método operacional é V4, por contratos causais locais. Não há obrigação de decidir uma divisão global nem reportar seu intervalo ou status. A documentação histórica abaixo conserva evidências e decisões anteriores, mas seus roteiros, prioridades e estados globais antigos não são instruções vigentes. Os identificadores P8_USE são apenas marcadores técnicos de captura.
 
+## #774 — MSB real do tutorial e replay nativo (R3)
+
+Arquivo real de 77.450 bytes com um spawn c0000_0000 (X=201; Y=-1,1; Z=-96,2), 27 partes de colisão. Replay nativo x86-64 da função original 0x3ec1b0 e helper, 12 controles com registro real e containers sintéticos, confirma seleção correta e fallback para primeiro mapa quando o solicitado falta. Não há testemunha da lista runtime Android nem prova de identidade/transformação de coordenadas MSB → objeto renderizado. Deslocamento X/Z para cerca de -20 antecede descida na 774. Recursos modernos SGPR/CGPR identificados por strings do executável; adquirir referência desses recursos antes de concluir causa. Sem eliminação global ou correção funcional. [Auditoria R3](DEMONS_774_MSB_REFERENCE_R3.md).
+
 ## #774 — refinamento da origem do spawn e seleção de suporte (R2)
 
 O produtor do vetor inicial (0x795350) tem quatro caminhos; a constante (5,3,-20,1) é apenas o valor inicial, não o spawn correto comprovado. 0x329c10 é o logger anterior à aplicação em 0x329d20. 0x379dc0 encadeia a consulta espacial 0x359650 e seleção BP 0xd5950 ou legado 0x401fd0. Filtro estático de região, estado e máscara de 128 bits identificado. A correção APR de IDs sequenciais já existe; as outras diferenças de I/O não têm testemunha dinâmica. Em 11 ZIPs faltam registros de posição inicial/colisão. Contrato continua no mesmo spawn; usar logger original por configuração, sem APK especulativo. Sem eliminação de causa raiz nem correção funcional. [Auditoria R2](DEMONS_774_SPAWN_QUERY_AUDIT_R2.md).
