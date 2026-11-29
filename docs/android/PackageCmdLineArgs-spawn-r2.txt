@@ -1,0 +1,16 @@
++cp11_callHomeLockDownEnabled=false
+// >>> kytyps5-android-nexus-route >>>
++cp11_debug_skipSplashScreens=true
++cp11_gameflowtype=FullGame
++cp11_debug_forceOptionToSkipTutorial=true
+// <<< kytyps5-android-nexus-route <<<
+
+// >>> kytyps5-spawn-diagnostic >>>
++cp11_debug_print_play_regions=true
++logging_Messages_Collision=true
++logging_Errors_Collision=true
++logging_Errors_General=true
++filesystem_logMissingFiles=true
++cp11_debug_playerLogWarpEvents=true
++logging_Messages_General=true
+// <<< kytyps5-spawn-diagnostic <<<
