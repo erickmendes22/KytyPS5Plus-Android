@@ -10433,8 +10433,61 @@ void TestBoundedMaterialBufferStores(bool scalar_key) {
 #if KYTY_PLATFORM != KYTY_PLATFORM_WINDOWS
   auto unbounded = code;
   unbounded[0x3cu / 4u] = EncodeSopc(0x0bu, 14u, 13u); // s_cmp_le_u32 admits wraparound.
-  ExpectFatal([&] { ShaderRecompiler::TranslateProgram(unbounded, options); },
+  // This negative checks the bounded enumeration contract. GPU raw writes are
+  // a separate supported fallback, so disable them only in this forked child.
+  ExpectFatal([&] {
+    Check(::setenv("KYTY_BDA_WRITES", "0", 1) == 0,
+          "failed to disable BDA writes for the bounded material control");
+    ShaderRecompiler::TranslateProgram(unbounded, options);
+  },
               "material selection accepted an inclusive induction bound");
+
+  // The same shader is valid through BDA, without pretending <= proves a
+  // bounded descriptor range. Isolate this mode too: neither child changes
+  // the caller's environment or the policy seen by subsequent shader tests.
+  const pid_t fallback_pid = ::fork();
+  Check(fallback_pid >= 0, "fork failed while starting material BDA control");
+  if (fallback_pid < 0) return;
+  if (fallback_pid == 0) {
+    const auto initial_failures = g_failures;
+    Check(::setenv("KYTY_BDA_WRITES", "1", 1) == 0,
+          "failed to enable BDA writes for the material fallback control");
+    auto fallback = ShaderRecompiler::TranslateProgram(unbounded, options);
+    Check(fallback.program.info.bda_writes && fallback.program.has_address_writes &&
+              fallback.program.info.uses_dma &&
+              std::ranges::none_of(fallback.program.descriptor_sources,
+                  [](const auto& source) { return source.indirect_descriptor.has_value(); }),
+          "unbounded material fallback lost ownership tracking or enumerated descriptors");
+    uint32_t indirect_stores = 0;
+    for (const auto* block : fallback.program.blocks) {
+      for (const auto& inst : *block) {
+        if (inst.GetOpcode() != ShaderRecompiler::IR::ValueOpcode::StoreBufferU32) continue;
+        const auto flags = inst.Flags<ShaderRecompiler::IR::MemoryFlags>();
+        indirect_stores += flags.pc == 0xdcu &&
+            fallback.program.memory_info[flags.index].kind ==
+                ShaderRecompiler::IR::ResourceKind::IndirectBuffer;
+      }
+    }
+    Check(indirect_stores == 1u, "unbounded material store did not retain its GPU descriptor");
+    auto fallback_plan = ShaderRecompiler::IR::ExtractResourcePlan(fallback.program);
+    ShaderRecompiler::IR::ResourceSnapshot fallback_snapshot;
+    ShaderRecompiler::IR::ResourceSpecialization fallback_specialization;
+    Check(ShaderRecompiler::IR::MaterializeResources(
+              fallback_plan, runtime, fallback_snapshot, fallback_specialization),
+          "unbounded material BDA fallback failed to materialize");
+    const auto fallback_result = ShaderRecompiler::CompileProgram(
+        std::move(fallback), options, fallback_specialization, 0u);
+    CheckSpirvBinaryValidates(fallback_result.spirv);
+    ::_exit(g_failures == initial_failures ? 0 : 1);
+  }
+  int fallback_status = 0;
+  pid_t fallback_waited = -1;
+  do {
+    fallback_waited = ::waitpid(fallback_pid, &fallback_status, 0);
+  } while (fallback_waited < 0 && errno == EINTR);
+  Check(fallback_waited == fallback_pid && WIFEXITED(fallback_status) &&
+            WEXITSTATUS(fallback_status) == 0,
+        "unbounded material BDA fallback control failed");
 #endif
 }
 

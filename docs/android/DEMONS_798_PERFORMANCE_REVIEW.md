@@ -38,8 +38,10 @@ dos corpos de produção.
 Essa prova cobre fluxo host, estado dos watches e chamadas de espera e
 publicação. Não executa Vulkan nem prova visibilidade de memória,
 concorrência real ou gameplay. A suíte shader existente permanece na
-versão publicada; a compilação Android e os testes nativos selecionados
-serão conferidos na build final.
+versão publicada. A build Android 801 foi compilada, assinada, baixada e
+verificada na revisão `251e6ea`. O conjunto nativo adicional concluiu com
+falha no teste `shader_cfg`; `resource_materialization` e
+`demons_souls_idle_arm64` passaram.
 
 ## Chave exata da SRT sem cópia temporária descartada
 
@@ -75,6 +77,27 @@ no aparelho exige comparação no mesmo save, câmera, driver e resolução,
 com equivalência visual e redução do tempo total por flip. Não há previsão
 de FPS derivada dos testes unitários.
 
-Cada otimização é publicada separadamente. Os commits intermediários usam
-`[skip ci]`; somente o push final do lote inicia a build combinada e solicita
-os testes nativos com o marcador explícito `[native regressions]`.
+As otimizações foram publicadas separadamente em `029c9b0` (prontidão,
+`[skip ci]`) e `251e6ea` (chave exata e integração final). O primeiro push
+não iniciou workflows. O segundo iniciou a
+[build Android 801](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46524518528).
+
+O fast gate e o job do APK passaram. O arquivo entregue tem revisão nativa
+`251e6eaa3081ccadd6184a2e4fbc089363d4f06a`, pacote `com.kytyps5.plus`,
+versão `0.1.0` e versionCode `901`. A assinatura APK v2 foi verificada
+com a biblioteca oficial ApkVerifier e o certificado esperado do projeto.
+O digest do arquivo baixado coincide com o registrado pelo job.
+
+O conjunto nativo adicional concluiu com falha no teste `shader_cfg`:
+`material selection accepted an inclusive induction bound`. Os testes
+`resource_materialization` e `demons_souls_idle_arm64` passaram. Os comandos
+`--compile-only` e `--compile-only-fast-paths` seguintes não executaram, pois
+o passo parou nessa falha. A reprodução com o tradutor da revisão `251e6ea`
+mostrou que o matcher de limites rejeita corretamente `<=`: com BDA
+desativado, a tradução recusa o store; com BDA habilitado, usa
+`IndirectBuffer`, sem criar um plano de enumeração. O teste antigo exigia
+rejeição total apesar desse fallback válido. O ajuste de teste precisa
+verificar ambos os modos, preservando a recusa do plano limitado e as
+flags de escrita/ownership do caminho BDA. A aceitação de
+desempenho e equivalência visual exige comparação pareada no aparelho; os
+testes sintéticos e a auditoria do APK não a substituem.

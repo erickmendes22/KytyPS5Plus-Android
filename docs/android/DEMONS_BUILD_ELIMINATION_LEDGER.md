@@ -4,7 +4,7 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## Lote serial após a #798 — registro atual
+## Build #801 — registro atual do lote serial
 
 Revisão pública de base: `aabb78e`; a otimização de prontidão foi publicada
 em `029c9b0`. O lote acrescenta a eliminação da cópia temporária da chave
@@ -15,12 +15,17 @@ no memo exato da SRT, preservando o caminho serial.
 - Prova da chave: 200.000 layouts contra serializador/hash de referência; testes integrados de miss, hit, admissão, cooldown e callbacks que alteram os dados de entrada.
 - Alcance: controle de fluxo host, igualdade da chave e materialização no harness. Não é validação Vulkan, concorrência real ou gameplay.
 - Nenhum novo ramo visual foi eliminado. Os certificados visuais anteriores mantêm seu escopo no histórico fixado abaixo.
-- APK e CI finais: pendentes nesta revisão da documentação.
+- APK 801: compilado, assinado, baixado e verificado no core `251e6ea`; arquivo entregue.
+- Fast gate e job do APK: aprovados. No conjunto nativo adicional, `resource_materialization` e `demons_souls_idle_arm64` passaram; `shader_cfg` falhou na recusa de limite inclusivo de indução. Os testes compile-only subsequentes não executaram.
+- [Execução da build e testes](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46524518528).
 
-Próxima decisão: aceitar a integração após compilação e regressões da build
-final; a aceitação de desempenho no aparelho exige equivalência visual e
-menor tempo total por flip em uma comparação pareada. Se a regressão local
-falhar, corrigir a operação que divergiu antes da entrega.
+Próxima decisão: corrigir o oráculo antigo de `shader_cfg`, distinguindo
+a recusa do plano limitado e o fallback BDA válido. O matcher rejeita
+corretamente o limite inclusivo; a reprodução nos dois modos não exige
+mudar produção. A continuidade de desempenho exige
+provar equivalência das operações seriais modificadas; aceitação no
+aparelho exige equivalência visual e menor tempo total por flip em
+comparação pareada.
 
 [Revisão de código e referências PC](DEMONS_798_PERFORMANCE_REVIEW.md).
 

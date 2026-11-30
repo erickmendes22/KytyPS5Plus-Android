@@ -4,7 +4,7 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## Lote serial após a #798 — matriz local de validação
+## Build #801 — matriz local de validação
 
 A continuidade sobre `aabb78e` preserva a preparação serial e a coerência.
 As operações de desempenho abaixo não reinterpretam os contratos visuais
@@ -12,17 +12,24 @@ ou certificados anteriores, preservados no histórico fixado.
 
 | Operação | Contrato | Prova local | Pendente |
 |---|---|---|---|
-| Prontidão de timeline | Tick aberto não é publicado como concluído; espera obrigatória e ordem de publicação permanecem | Corpos de produção, 157.080 estados, quatro cenários, dois controles negativos | CI e execução no aparelho |
-| Chave do memo exato | Mesma sequência de palavras, hash e igualdade integral; captura anterior ao primeiro callback preservada | 200.000 layouts diferenciais e ResourceMaterializationTests, incluindo callbacks que alteram a entrada | CI e efeito em gameplay |
+| Prontidão de timeline | Tick aberto não é publicado como concluído; espera obrigatória e ordem de publicação permanecem | Corpos de produção, 157.080 estados, quatro cenários, dois controles negativos | Comparação pareada no aparelho |
+| Chave do memo exato | Mesma sequência de palavras, hash e igualdade integral; captura anterior ao primeiro callback preservada | 200.000 layouts diferenciais e ResourceMaterializationTests, incluindo callbacks que alteram a entrada | Efeito em gameplay pareado |
 
 O contrato ativo de integração deste lote é preservar as saídas dessas
 operações enquanto se elimina trabalho serial redundante. O teste host
 não certifica comportamento de driver, visibilidade de memória ou races.
-Nenhum corte visual novo. APK final ainda pendente.
+Nenhum corte visual novo. APK 801 compilado, assinado, baixado e verificado
+no core `251e6ea`. Fast gate e job do APK aprovados. O conjunto nativo
+adicional falhou em `shader_cfg` na recusa do limite inclusivo de indução;
+`resource_materialization` e `demons_souls_idle_arm64` passaram.
+[Build e testes](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46524518528).
 
-Próxima decisão: falha nas regressões exige reparar a operação divergente;
-regressões aprovadas permitem entregar a build para comparação pareada de
-estabilidade, equivalência visual e tempo total por flip.
+Próxima decisão: atualizar a regressão de CFG para distinguir a recusa
+do plano limitado e o fallback BDA válido. A reprodução nos dois modos
+confirmou que o matcher de limites permanece correto. A próxima
+otimização serial precisa conservar resultados e sequência de leitores.
+A avaliação no aparelho compara estabilidade, equivalência visual e tempo
+total por flip com os mesmos dados de entrada.
 
 [Testes, referências e limites](DEMONS_798_PERFORMANCE_REVIEW.md).
 

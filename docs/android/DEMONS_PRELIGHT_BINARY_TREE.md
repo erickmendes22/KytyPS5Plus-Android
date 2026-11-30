@@ -4,7 +4,7 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## Lote serial após a #798 — contrato ativo de desempenho
+## Build #801 — contrato ativo de desempenho
 
 A recuperação visual e os certificados anteriores permanecem inalterados
 em seu escopo, documentado na versão histórica fixada abaixo. Este lote
@@ -20,10 +20,17 @@ dois controles negativos; 200.000 layouts da chave comparados com referência
 independente e testes integrados de materialização. A prova é host; não é
 execução Vulkan, teste de concorrência real ou gameplay.
 
-Nenhum novo ramo visual eliminado. A build final e seus testes CI estão
-pendentes. Após aprovação, o próximo resultado necessário é a comparação
-pareada no aparelho. Uma falha local exige corrigir a operação divergente,
-sem concluir ganho de FPS a partir dos testes sintéticos.
+Nenhum novo ramo visual eliminado. APK 801 compilado, assinado, baixado e
+verificado no core `251e6ea`; fast gate e job do APK aprovados. O conjunto
+nativo adicional passou `resource_materialization` e `demons_souls_idle_arm64`,
+mas falhou em `shader_cfg` na recusa do limite inclusivo de indução.
+[Build e testes](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46524518528).
+O próximo resultado local necessário é corrigir o oráculo de CFG: a
+reprodução confirma recusa do plano limitado e uso do fallback BDA
+quando autorizado. O matcher não precisa de alteração; o teste deve
+verificar ambos os modos explicitamente. As novas operações seriais devem preservar
+saídas e ordem de leitores. O resultado de desempenho exige comparação
+pareada no aparelho; não decorre dos testes sintéticos.
 
 [Revisão de código e referências PC](DEMONS_798_PERFORMANCE_REVIEW.md).
 
