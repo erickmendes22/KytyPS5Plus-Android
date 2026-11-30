@@ -512,7 +512,7 @@ void TextureCache::RegisterImage(ImageId id) {
 		m_image_page_table[page].push_back(id);
 	});
 	image.registered = true;
-	++m_image_registration_epoch;
+	InvalidateEmptyPages();
 	NoteDsRadianceCache(m_scheduler.CurrentTick(), image, "register");
 	image.lru_id     = m_lru_cache.Insert(id, m_gc_tick);
 	m_total_used_memory += image.AccountedSize();
@@ -547,7 +547,7 @@ void TextureCache::UnregisterImage(ImageId id) {
 	}
 	m_total_used_memory -= accounted;
 	image.registered = false;
-	++m_image_registration_epoch;
+	InvalidateEmptyPages();
 }
 
 void TextureCache::DeleteImage(ImageId id) {
@@ -2079,7 +2079,7 @@ ImageId TextureCache::AssociateStencil(ImageId depth_id, GuestRange stencil) {
 			}
 			depth.stencil_ids.push_back(association);
 		}
-		++m_image_registration_epoch; // a registered stencil record can change geometry
+		InvalidateEmptyPages(); // a registered stencil record can change geometry
 		record.info                 = plane;
 		record.depth_id             = depth_id;
 		record.stencil_subresources = depth.stencil_subresources;
@@ -2594,12 +2594,23 @@ void TextureCache::CommitGpuWrite(Image& image) {
 bool TextureCache::HasCachedImageOverlap(uint64_t address, uint64_t size) {
 	address = Kernel::AddressFold::Fold(address);
 	if (!GuestRange {address, size}.Valid()) return true; // conservative on invalid ranges
-	std::scoped_lock lock {m_lock};
 	constexpr uint64_t Page = 4096;
 	const auto page = address / Page;
-	const auto& empty = m_empty_image_pages[(page ^ (page >> 10u)) & 1023u];
+	auto& empty = EmptyPageHint(page);
 	if (size <= 64 && address % Page + size <= Page &&
-	    empty.page == page && empty.epoch == m_image_registration_epoch) return false;
+	    empty.page == page && empty.epoch == m_image_registration_epoch.load(std::memory_order_acquire)) return false;
+	std::scoped_lock lock {m_lock};
+	if (size <= 64 && address % Page + size <= Page) {
+		bool page_has_image = false;
+		for (const auto id: FindImagesInRegion(page * Page, Page, false)) {
+			const auto* owner = m_slot_images.try_get(id);
+			if (!owner || !owner->registered) continue;
+			page_has_image = true;
+			if (owner->Overlaps(address, size, false)) return true;
+		}
+		if (!page_has_image) empty = {page, m_image_registration_epoch.load(std::memory_order_relaxed)};
+		return false;
+	}
 	for (const auto id: FindImagesInRegion(address, size, false)) {
 		const auto* owner = m_slot_images.try_get(id);
 		if (owner != nullptr && owner->registered) return true;
@@ -3506,7 +3517,6 @@ bool TextureCache::PublishGpuImageForIndirectArgs(uint64_t address, uint64_t siz
                                                    GpuImagePublication* details) {
 	address = Kernel::AddressFold::Fold(address);
 	if (!GuestRange {address, size}.Valid()) return false;
-	std::scoped_lock lock {m_lock};
 	static const bool fast = [] {
 	    const char* v = std::getenv("KYTY_DS_LOOKUP_FAST");
 	    return v && v[0] == '1' && v[1] == '\0';
@@ -3514,8 +3524,9 @@ bool TextureCache::PublishGpuImageForIndirectArgs(uint64_t address, uint64_t siz
 	constexpr uint64_t FinePage = 4096;
 	const uint64_t page = address / FinePage;
 	const bool cacheable = fast && size <= 64u && (address % FinePage) + size <= FinePage;
-	auto& empty = m_empty_image_pages[(page ^ (page >> 10u)) & 1023u];
-	if (cacheable && empty.page == page && empty.epoch == m_image_registration_epoch) return false;
+	auto& empty = EmptyPageHint(page);
+	if (cacheable && empty.page == page && empty.epoch == m_image_registration_epoch.load(std::memory_order_acquire)) return false;
+	std::scoped_lock lock {m_lock};
 	bool has_page_owner = false;
 	ImageId selected {};
 	const auto consider = [&](ImageId id) {
@@ -3566,7 +3577,7 @@ bool TextureCache::PublishGpuImageForIndirectArgs(uint64_t address, uint64_t siz
 	    if (owners) for (const auto id : *owners) if (!consider(id)) return false;
 	    // The coarse page index covered the entire 4 KiB page; if no registered
 	    // image overlaps it, later GPU writes to existing images cannot affect it.
-	    if (cacheable && !has_page_owner) empty = {page, m_image_registration_epoch};
+	    if (cacheable && !has_page_owner) empty = {page, m_image_registration_epoch.load(std::memory_order_relaxed)};
 	} else {
 	    for (const auto id : FindImagesInRegion(address, size, false)) {
 	        if (!consider(id)) return false;

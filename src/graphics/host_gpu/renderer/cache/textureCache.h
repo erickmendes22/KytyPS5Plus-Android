@@ -12,6 +12,7 @@
 #include "graphics/host_gpu/renderer/image/image.h"
 #include "graphics/host_gpu/renderer/image/tiler.h"
 
+#include <atomic>
 #include <bitset>
 #include <functional>
 #include <map>
@@ -262,11 +263,18 @@ private:
 	BufferCache&                                      m_buffer_cache;
 	Common::SlotVector<Image>                         m_slot_images;
 	ImagePageTable                                    m_image_page_table;
-	// Negative geometry only, not GPU content/dirty state. All accesses and
-	// invalidations are serialized by m_lock.
+	// Per-thread negative geometry proofs; cache misses and topology edits take m_lock.
 	struct EmptyImagePage { uint64_t page = 0, epoch = 0; };
-	EmptyImagePage m_empty_image_pages[1024] {};
-	uint64_t m_image_registration_epoch = 1;
+	static EmptyImagePage& EmptyPageHint(uint64_t page) {
+		thread_local EmptyImagePage hints[1024] {};
+		return hints[(page ^ (page >> 10u)) & 1023u];
+	}
+	inline static std::atomic<uint64_t> s_registration_epoch {1};
+	std::atomic<uint64_t> m_image_registration_epoch {s_registration_epoch.fetch_add(1, std::memory_order_relaxed)};
+	void InvalidateEmptyPages() {
+		m_image_registration_epoch.store(s_registration_epoch.fetch_add(1, std::memory_order_relaxed),
+		                                 std::memory_order_release);
+	}
 	std::unordered_map<uint64_t, ImageId>               m_null_images;
 	Common::LeastRecentlyUsedCache<ImageId, uint64_t> m_lru_cache;
 	std::unordered_set<ImageId>                       m_download_images;
