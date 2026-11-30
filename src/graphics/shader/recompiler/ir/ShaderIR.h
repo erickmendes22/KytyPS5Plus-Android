@@ -909,6 +909,13 @@ struct ResourcePlan {
 	std::vector<ResourceBlock>          control_flow;
 	// Immutable structure of an extracted plan. Values are read afresh on every walk.
 	std::vector<uint8_t>                srt_clean_slots;
+	struct DirectAddressRead {
+		const Inst* inst = nullptr;
+		Value low, high;
+		int64_t relative = 0;
+	};
+	// Indexed by SRT slot; populated only for exact scalar address reads.
+	std::vector<DirectAddressRead>       srt_direct_reads;
 	std::vector<uint8_t>                sources_outside_blocks;
 	std::unordered_map<const Inst*, std::vector<uint32_t>> control_phi_predecessors;
 	std::vector<SrtRead>                srt_reads;

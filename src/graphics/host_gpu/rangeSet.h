@@ -12,7 +12,11 @@ namespace Libs::Graphics {
 
 class RangeSet final {
 public:
-	void Add(uint64_t address, uint64_t size) {
+	void Add(uint64_t address, uint64_t size) { (void)AddIfChanged(address, size); }
+
+	// True only when new dirty bytes are introduced. A contained write does not
+	// invalidate a proven disjoint interval.
+	[[nodiscard]] bool AddIfChanged(uint64_t address, uint64_t size) {
 		const auto end = End(address, size);
 		auto       it  = m_ranges.lower_bound(address);
 		if (it != m_ranges.begin() && std::prev(it)->second >= address) {
@@ -24,7 +28,7 @@ public:
 			it = m_ranges.emplace_hint(it, address, end);
 		} else {
 			if (it->second >= end) {
-				return;
+				return false;
 			}
 			it->second = end;
 		}
@@ -33,6 +37,7 @@ public:
 			it->second = std::max(it->second, next->second);
 			next       = m_ranges.erase(next);
 		}
+		return true;
 	}
 
 	void Subtract(uint64_t address, uint64_t size) {
@@ -71,6 +76,19 @@ public:
 			return true;
 		}
 		return it != m_ranges.end() && it->first < end;
+	}
+
+	// One ordered lookup proves the full clean gap around a disjoint request.
+	// The caller can reuse that proof until new dirty bytes are added.
+	[[nodiscard]] bool TryGetCleanGap(uint64_t address, uint64_t size, uint64_t& gap_begin,
+	                                  uint64_t& gap_end) const {
+		const auto end = End(address, size);
+		const auto it = m_ranges.lower_bound(address);
+		const auto previous_end = it == m_ranges.begin() ? uint64_t {0} : std::prev(it)->second;
+		if (previous_end > address || (it != m_ranges.end() && it->first < end)) return false;
+		gap_begin = previous_end;
+		gap_end = it == m_ranges.end() ? UINT64_MAX : it->first;
+		return true;
 	}
 
 	[[nodiscard]] bool Contains(uint64_t address, uint64_t size) const {

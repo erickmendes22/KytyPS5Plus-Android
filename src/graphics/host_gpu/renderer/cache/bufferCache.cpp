@@ -1549,7 +1549,8 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 	if (is_written) {
 		{
 			const std::unique_lock lock(m_gpu_modified_mutex);
-			m_gpu_modified_ranges.Add(vaddr, size);
+			if (m_gpu_modified_ranges.AddIfChanged(vaddr, size))
+				m_dirty_gap_epoch = s_dirty_gap_epoch.fetch_add(1, std::memory_order_relaxed);
 			m_gpu_dirty_generation.fetch_add(1, std::memory_order_release);
 		}
 		if (m_walk_journal != nullptr) {
@@ -1721,7 +1722,23 @@ void BufferCache::PublishWalkView(WalkReader::ViewPublisher& publisher) const {
 bool BufferCache::HasGpuDirtyBytes(uint64_t vaddr, uint64_t size) {
 	vaddr = Kernel::AddressFold::Fold(vaddr); // guest -> host (kernel/addressFold.h)
 	const std::shared_lock lock(m_gpu_modified_mutex);
-	return m_gpu_modified_ranges.Intersects(vaddr, size);
+	static const bool fast = [] {
+		const char* v = std::getenv("KYTY_DS_LOOKUP_FAST");
+		return v && v[0] == '1' && v[1] == '\0';
+	}();
+	if (!fast || size == 0 || size > UINT64_MAX - vaddr)
+		return m_gpu_modified_ranges.Intersects(vaddr, size);
+	// Cache only negative ownership proofs, not descriptor bytes. The shared
+	// lock keeps this check ordered against the writer's epoch update.
+	struct Gap { uint64_t begin = 0, end = 0, epoch = 0; };
+	thread_local Gap gaps[64] {};
+	auto& gap = gaps[((vaddr >> 16u) ^ (vaddr >> 30u)) & 63u];
+	if (gap.epoch == m_dirty_gap_epoch && gap.begin <= vaddr && vaddr + size <= gap.end)
+		return false;
+	uint64_t begin = 0, end = 0;
+	if (!m_gpu_modified_ranges.TryGetCleanGap(vaddr, size, begin, end)) return true;
+	gap = {begin, end, m_dirty_gap_epoch};
+	return false;
 }
 
 bool BufferCache::HasPendingBackingPublication(uint64_t vaddr, uint64_t size) const {

@@ -306,6 +306,10 @@ private:
 	// KYTY_GPU_PIPELINE: the front's SRT walk queries these while the record thread adds to them;
 	// changes take the lock exclusively, the front's queries shared (record-thread reads need none).
 	RangeSet                                          m_gpu_modified_ranges;
+	// Unique across BufferCache lifetimes and topology expansions. Guarded by
+	// m_gpu_modified_mutex; distinct from the existing write generation.
+	inline static std::atomic<uint64_t>                s_dirty_gap_epoch {1};
+	uint64_t m_dirty_gap_epoch = s_dirty_gap_epoch.fetch_add(1, std::memory_order_relaxed);
 	std::atomic<uint64_t>                             m_gpu_dirty_generation {0};
 	mutable std::shared_mutex                         m_gpu_modified_mutex;
 	struct BackingPublication {

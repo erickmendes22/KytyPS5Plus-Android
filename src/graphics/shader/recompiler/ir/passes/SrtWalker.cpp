@@ -691,6 +691,24 @@ bool RunSrtWalkProgram(const SrtWalkProgram& walk, const uint32_t* user_data, ui
 #endif
 
 void CompileSrtWalker(ResourcePlan& program) {
+	// Decode immutable operands once. Unlike the native host-only walk below,
+	// this also works with a coherent callback and preserves SRT slot order.
+	program.srt_direct_reads.clear();
+	for (size_t slot = 0; slot < program.srt_reads.size(); ++slot) {
+		const auto* inst = program.srt_reads[slot].value.ResolveInstruction();
+		if (inst == nullptr || inst->GetOpcode() != ValueOpcode::LoadAddressU32 ||
+		    inst->NumArgs() < 2 || !IsRawRead(program, *inst) ||
+		    inst->Flags<SrtReadFlags>().clean != 0u) continue;
+		const auto* handle = inst->Arg(0).ResolveInstruction();
+		const auto offset = inst->Arg(1).Resolve();
+		if (handle == nullptr || handle->GetOpcode() != ValueOpcode::GetAddressResource ||
+		    handle->NumArgs() != 2 || !offset.IsImmediate() || offset.GetType() != Type::U32) continue;
+		const auto& mem = program.memory_info[inst->Flags<SrtReadFlags>().index];
+		const auto relative = (static_cast<int64_t>(static_cast<int32_t>(mem.offset)) & ~int64_t {3}) +
+		                      static_cast<int64_t>(offset.U32() & ~3u);
+		if (program.srt_direct_reads.empty()) program.srt_direct_reads.resize(program.srt_reads.size());
+		program.srt_direct_reads[slot] = {inst, handle->Arg(0), handle->Arg(1), relative};
+	}
 	if (!program.resource_tracking_complete || !program.srt_plan_complete ||
 	    program.capture_specialization_reads || !program.control_flow.empty() ||
 	    program.srt_reads.empty()) return;
@@ -899,7 +917,8 @@ float SrtWalker::Float32(uint64_t bits) {
 	return std::bit_cast<float>(static_cast<uint32_t>(bits));
 }
 
-bool SrtWalker::EvaluateWide(Value value, uint64_t& result) {
+bool SrtWalker::EvaluateWide(Value value, uint64_t& result,
+                             const ResourcePlan::DirectAddressRead* direct) {
 	value = value.Resolve();
 	if (value.IsImmediate()) {
 		switch (value.GetType()) {
@@ -941,7 +960,8 @@ bool SrtWalker::EvaluateWide(Value value, uint64_t& result) {
 	}
 	m_context.values[index].generation = m_context.generation | 1u;
 	uint64_t out = 0;
-	const bool evaluated = EvaluateInst(*inst, out);
+	const bool evaluated = direct != nullptr && direct->inst == inst && m_active_mask.IsEmpty()
+	    ? EvaluateDirectAddress(*direct, out) : EvaluateInst(*inst, out);
 	// Recursive evaluation may grow the dense memo vector.
 	auto& memo = m_context.values[index];
 	if (!evaluated) {
@@ -1087,6 +1107,20 @@ bool SrtWalker::EvaluateRawRead(const Inst& inst, uint64_t& result) {
 			return false;
 		}
 	}
+	return ReadRawAddress(base, address, vector, result);
+}
+
+bool SrtWalker::EvaluateDirectAddress(const ResourcePlan::DirectAddressRead& direct, uint64_t& result) {
+	uint64_t low = 0, high = 0, address = 0;
+	// The ordinary evaluator still supplies live operands, including the same
+	// memo and read-log behaviour. Only static decoding was eliminated.
+	if (!EvaluateWide(direct.low, low) || !EvaluateWide(direct.high, high)) return false;
+	const auto base = ((high << 32u) | static_cast<uint32_t>(low)) & AddressMask;
+	if (!AddSignedAddress(base & ~uint64_t {3}, direct.relative, address)) return false;
+	return ReadRawAddress(base, address, false, result);
+}
+
+bool SrtWalker::ReadRawAddress(uint64_t base, uint64_t address, bool vector, uint64_t& result) {
 	uint32_t word = 0;
 	if (m_runtime.mapped != nullptr && !m_runtime.mapped(address, sizeof(word))) {
 		result = 0u;
@@ -1571,7 +1605,17 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 			return false;
 		auto& evaluator = clean ? *m_clean_evaluator : *this;
 		const ScopedSpecializationSite site(clean ? "srt-clean" : "srt");
-		return read.flat_offset < flat.size() && evaluator.Evaluate(read.value, flat[read.flat_offset]);
+		if (read.flat_offset >= flat.size()) return false;
+		if (!clean && m_program.srt_direct_reads.size() == m_program.srt_reads.size()) {
+			const auto& direct = m_program.srt_direct_reads[slot];
+			if (direct.inst != nullptr) {
+				uint64_t wide = 0;
+				if (!evaluator.EvaluateWide(read.value, wide, &direct)) return false;
+				flat[read.flat_offset] = static_cast<uint32_t>(wide);
+				return true;
+			}
+		}
+		return evaluator.Evaluate(read.value, flat[read.flat_offset]);
 	};
 	auto& active = m_scratch.active_sources;
 	if (m_program.control_flow.empty()) {

@@ -512,6 +512,7 @@ void TextureCache::RegisterImage(ImageId id) {
 		m_image_page_table[page].push_back(id);
 	});
 	image.registered = true;
+	++m_image_registration_epoch;
 	NoteDsRadianceCache(m_scheduler.CurrentTick(), image, "register");
 	image.lru_id     = m_lru_cache.Insert(id, m_gc_tick);
 	m_total_used_memory += image.AccountedSize();
@@ -546,6 +547,7 @@ void TextureCache::UnregisterImage(ImageId id) {
 	}
 	m_total_used_memory -= accounted;
 	image.registered = false;
+	++m_image_registration_epoch;
 }
 
 void TextureCache::DeleteImage(ImageId id) {
@@ -2077,6 +2079,7 @@ ImageId TextureCache::AssociateStencil(ImageId depth_id, GuestRange stencil) {
 			}
 			depth.stencil_ids.push_back(association);
 		}
+		++m_image_registration_epoch; // a registered stencil record can change geometry
 		record.info                 = plane;
 		record.depth_id             = depth_id;
 		record.stencil_subresources = depth.stencil_subresources;
@@ -3499,11 +3502,25 @@ bool TextureCache::PublishGpuImageForIndirectArgs(uint64_t address, uint64_t siz
 	address = Kernel::AddressFold::Fold(address);
 	if (!GuestRange {address, size}.Valid()) return false;
 	std::scoped_lock lock {m_lock};
+	static const bool fast = [] {
+	    const char* v = std::getenv("KYTY_DS_LOOKUP_FAST");
+	    return v && v[0] == '1' && v[1] == '\0';
+	}();
+	constexpr uint64_t FinePage = 4096;
+	const uint64_t page = address / FinePage;
+	const bool cacheable = fast && size <= 64u && (address % FinePage) + size <= FinePage;
+	auto& empty = m_empty_image_pages[(page ^ (page >> 10u)) & 1023u];
+	if (cacheable && empty.page == page && empty.epoch == m_image_registration_epoch) return false;
+	bool has_page_owner = false;
 	ImageId selected {};
 	const auto consider = [&](ImageId id) {
 		const auto* image = m_slot_images.try_get(id);
-		if (!image || !image->registered || !image->IsGpuModified() ||
-		    !image->Overlaps(address, size, false)) return true;
+		if (!image || !image->registered) return true;
+		if (cacheable && !has_page_owner) {
+			if (!image->Overlaps(page * FinePage, FinePage, false)) return true;
+			has_page_owner = true;
+		}
+		if (!image->IsGpuModified() || !image->Overlaps(address, size, false)) return true;
 		const auto& range = image->info.data;
 		if (details && !selected) {
 			*details = {image->depth_id ? "stencil_alias" : "range_not_covered",
@@ -3537,16 +3554,14 @@ bool TextureCache::PublishGpuImageForIndirectArgs(uint64_t address, uint64_t siz
 	// that page directly under m_lock instead of materializing a temporary
 	// owner list and touching each image's query epoch. No content/dirty
 	// state is cached. Cross-page reads retain the deduplicating old path.
-	static const bool fast = [] {
-	    const char* v = std::getenv("KYTY_DS_LOOKUP_FAST");
-	    return v && v[0] == '1' && v[1] == '\0';
-	}();
 	ImagePageTable::PageRange pages{};
 	if (fast && ImagePageTable::TryGetPageRange(address, size, pages) &&
 	    pages.last_exclusive - pages.first == 1) {
 	    const auto* owners = m_image_page_table.Find(pages.first);
-	    if (!owners || owners->empty()) return false;
-	    for (const auto id : *owners) if (!consider(id)) return false;
+	    if (owners) for (const auto id : *owners) if (!consider(id)) return false;
+	    // The coarse page index covered the entire 4 KiB page; if no registered
+	    // image overlaps it, later GPU writes to existing images cannot affect it.
+	    if (cacheable && !has_page_owner) empty = {page, m_image_registration_epoch};
 	} else {
 	    for (const auto id : FindImagesInRegion(address, size, false)) {
 	        if (!consider(id)) return false;

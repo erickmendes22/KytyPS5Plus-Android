@@ -233,7 +233,10 @@ private:
 	ResourcePlan::EvaluationContext& AcquireContext();
 	void ResetUnknowns();
 	static float Float32(uint64_t bits);
-	bool EvaluateWide(Value value, uint64_t& result);
+	bool EvaluateWide(Value value, uint64_t& result,
+	                  const ResourcePlan::DirectAddressRead* direct = nullptr);
+	bool EvaluateDirectAddress(const ResourcePlan::DirectAddressRead& direct, uint64_t& result);
+	bool ReadRawAddress(uint64_t base, uint64_t address, bool vector, uint64_t& result);
 	bool Arg(const Inst& inst, size_t index, uint64_t& result);
 	bool EvaluatePhi(const Inst& inst, uint64_t& result);
 	bool EvaluateExtract(const Inst& inst, uint64_t& result);

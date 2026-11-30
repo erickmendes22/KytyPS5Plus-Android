@@ -262,6 +262,11 @@ private:
 	BufferCache&                                      m_buffer_cache;
 	Common::SlotVector<Image>                         m_slot_images;
 	ImagePageTable                                    m_image_page_table;
+	// Negative geometry only, not GPU content/dirty state. All accesses and
+	// invalidations are serialized by m_lock.
+	struct EmptyImagePage { uint64_t page = 0, epoch = 0; };
+	EmptyImagePage m_empty_image_pages[1024] {};
+	uint64_t m_image_registration_epoch = 1;
 	std::unordered_map<uint64_t, ImageId>               m_null_images;
 	Common::LeastRecentlyUsedCache<ImageId, uint64_t> m_lru_cache;
 	std::unordered_set<ImageId>                       m_download_images;
