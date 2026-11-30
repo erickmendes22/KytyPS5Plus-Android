@@ -519,17 +519,20 @@ struct PipelineCache::ProgramCache {
 		// The installed permutation for the current resources/specialization, if any.
 		template <bool HasCalls>
 		Permutation* MatchPermutation(uint32_t push_data_cursor) {
-			for (auto& candidate: permutations) {
+			const auto matches = [&](const Permutation& candidate) {
 				const auto& layout = candidate.program.bindings;
 				if (layout.push_data_start_dword != ShaderRecompiler::IR::PushData::StartFor(
 				        push_data_cursor, layout.ShaderDataDwords()) ||
-				    candidate.specialization != specialization) {
-					continue;
-				}
-				if constexpr (HasCalls) {
-					if (!std::ranges::equal(candidate.function_code, FunctionCode())) continue;
-				}
-				return &candidate;
+				    candidate.specialization != specialization) return false;
+				if constexpr (HasCalls) return std::ranges::equal(candidate.function_code, FunctionCode());
+				return true;
+			};
+			if (last_match < permutations.size() && matches(permutations[last_match]))
+				return &permutations[last_match];
+			for (size_t i = 0; i < permutations.size(); ++i) {
+				if (i == last_match || !matches(permutations[i])) continue;
+				last_match = i;
+				return &permutations[i];
 			}
 			return nullptr;
 		}
@@ -553,6 +556,7 @@ struct PipelineCache::ProgramCache {
 		// Draws, pipeline jobs and the stage runtimes keep pointers to installed permutations:
 		// a deque never moves them.
 		std::deque<Permutation>                      permutations;
+		size_t                                       last_match = SIZE_MAX;
 		std::vector<std::shared_ptr<TranslateJob>>   pending;
 	};
 

@@ -890,9 +890,7 @@ ResourcePlan::EvaluationContext& SrtWalker::AcquireContext() {
 
 void SrtWalker::ResetUnknowns() {
 	for (auto& context: m_scratch.evaluation_contexts) {
-		if (context.session != m_session) continue;
-		for (auto& entry: context.values)
-			if (entry.generation == (context.generation | 2u)) entry.generation = 0;
+		if (context.session == m_session) ++context.unknown_epoch;
 	}
 }
 
@@ -936,7 +934,8 @@ bool SrtWalker::EvaluateWide(Value value, uint64_t& result) {
 	// Visiting and completed-unknown entries both stop repeated evaluation in this
 	// context. Only completed unknowns are retried when reachability becomes tighter.
 	if (m_context.values[index].generation == (m_context.generation | 1u) ||
-	    m_context.values[index].generation == (m_context.generation | 2u)) {
+	    (m_context.values[index].generation == (m_context.generation | 2u) &&
+	     m_context.values[index].value == m_context.unknown_epoch)) {
 		return false;
 	}
 	m_context.values[index].generation = m_context.generation | 1u;
@@ -945,6 +944,8 @@ bool SrtWalker::EvaluateWide(Value value, uint64_t& result) {
 	// Recursive evaluation may grow the dense memo vector.
 	auto& memo = m_context.values[index];
 	if (!evaluated) {
+		// An unknown has no result; use its value slot to record the retry epoch.
+		memo.value = m_context.unknown_epoch;
 		memo.generation = m_context.generation | 2u;
 		return false;
 	}

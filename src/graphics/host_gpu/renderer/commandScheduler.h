@@ -61,6 +61,7 @@ public:
 	// submitted, and the open one already holds at least `min_work` draws/dispatches.
 	[[nodiscard]] bool GpuStarved(uint32_t min_work) const noexcept {
 		return m_work_since_submit >= min_work && !m_command.IsInvalid() &&
+		       (!m_protect_render_pass || !m_command.IsRendering() || m_work_since_submit / 4u >= min_work) &&
 		       m_master.KnownGpuTick() + 1 >= m_master.CurrentTick();
 	}
 	[[nodiscard]] static bool InDeferredOperation() noexcept;
@@ -156,6 +157,7 @@ private:
 	uint64_t                     m_priority_active_tick = 0;
 	OperationState               m_operation_state      = OperationState::Open;
 	bool                         m_host_visible_writes  = false;
+	bool                         m_protect_render_pass = false;
 	uint32_t                     m_work_since_submit    = 0;
 };
 

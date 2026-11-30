@@ -111,6 +111,10 @@ CommandScheduler::CommandScheduler(RenderContext& context, GraphicContext& graph
 	if (threaded_submit) {
 		m_submit_thread = std::jthread([this](const std::stop_token& stop) { SubmitThread(stop); });
 	}
+	// DS uses an elevated idle threshold. As in the PC CP, allow four times
+	// that work before an optional flush interrupts an open graphics pass.
+	const char* ds_idle = std::getenv("KYTY_DS_IDLE_MIN32");
+	m_protect_render_pass = ds_idle && ds_idle[0] == '1' && ds_idle[1] == '\0';
 	m_host_visible_writes = Config::TargetedReadbackEnabled();
 	if (Config::TimelineTrackerEnabled()) {
 		m_master.StartTracker();

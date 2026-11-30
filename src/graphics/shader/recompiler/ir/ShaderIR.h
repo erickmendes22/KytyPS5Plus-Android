@@ -883,6 +883,7 @@ struct ResourcePlan {
 		};
 
 		std::vector<Entry> values;
+		uint64_t           unknown_epoch = 0;
 		uint64_t           generation = 0;
 		const SrtWalker*    session = nullptr;
 		Value              active_mask;
