@@ -907,6 +907,9 @@ struct ResourcePlan {
 	std::vector<DescriptorSource>       descriptor_sources;
 	std::vector<uint32_t>               selector_groups;
 	std::vector<ResourceBlock>          control_flow;
+	// Immutable structure of an extracted plan. Values are read afresh on every walk.
+	std::vector<uint8_t>                srt_clean_slots;
+	std::vector<uint8_t>                sources_outside_blocks;
 	std::unordered_map<const Inst*, std::vector<uint32_t>> control_phi_predecessors;
 	std::vector<SrtRead>                srt_reads;
 	bool                                requires_specialization_memory = false;

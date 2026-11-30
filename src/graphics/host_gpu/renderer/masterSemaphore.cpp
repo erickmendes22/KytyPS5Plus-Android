@@ -85,7 +85,9 @@ void MasterSemaphore::Wait(uint64_t tick) {
 		return;
 	}
 	WaitSubmitted(tick);
-	Refresh();
+	// With only the target submitted, the wait itself tests completion.
+	// Querying first is useful when it can discover progress beyond the target.
+	if (SubmittedTick() > tick) Refresh();
 	if (IsFree(tick)) {
 		return;
 	}
@@ -99,7 +101,7 @@ void MasterSemaphore::Wait(uint64_t tick) {
 	const auto result = m_graphics.device.waitSemaphores(&wait_info, UINT64_MAX);
 	CheckGpuResult("vkWaitSemaphores", result);
 	Advance(tick);
-	Refresh();
+	if (SubmittedTick() > tick) Refresh();
 }
 
 void MasterSemaphore::StartTracker() {

@@ -1233,6 +1233,7 @@ bool TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,
 	    Graphics::GuestGpu::IsGpuThread() && IsGpuAddressRange(vaddr, size)) {
 		auto& renderer = GetGpuResources();
 		auto& buffers = renderer.GetBufferCache();
+		const auto dirty_generation = buffers.GpuDirtyGeneration();
 		if (buffers.HasGpuDirtyBytes(vaddr, size)) {
 			static std::atomic_uint32_t dirty_buffer {0};
 			const auto n = dirty_buffer.fetch_add(1u, std::memory_order_relaxed) + 1u;
@@ -1248,6 +1249,10 @@ bool TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,
 			image_publication_attempted = published || details.failure != nullptr;
 			image_published = published;
 			image_failure = details.failure;
+			// Reuse this read's negative dirty-range test only if the image path did
+			// nothing and no new GPU buffer write was registered in the meantime.
+			if (!image_publication_attempted && dirty_generation == buffers.GpuDirtyGeneration())
+				return TryReadBacking(vaddr, data, size);
 			if (image_publication_attempted) {
 				static std::atomic_uint32_t ready {0}, unresolved {0};
 				auto& counter = published ? ready : unresolved;

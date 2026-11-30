@@ -1550,8 +1550,8 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 		{
 			const std::unique_lock lock(m_gpu_modified_mutex);
 			m_gpu_modified_ranges.Add(vaddr, size);
+			m_gpu_dirty_generation.fetch_add(1, std::memory_order_release);
 		}
-		m_gpu_dirty_generation.fetch_add(1, std::memory_order_release);
 		if (m_walk_journal != nullptr) {
 			m_walk_journal->Note(vaddr, vaddr + size);
 		}

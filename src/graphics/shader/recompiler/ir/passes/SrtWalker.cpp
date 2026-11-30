@@ -1560,8 +1560,13 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 	const auto refresh = [&](uint32_t slot) {
 		if (slot >= m_program.srt_reads.size()) return false;
 		const auto& read = m_program.srt_reads[slot];
-		const auto* inst = read.value.ResolveInstruction();
-		const bool clean = inst != nullptr && inst->Flags<SrtReadFlags>().clean != 0u;
+		bool clean;
+		if (m_program.srt_clean_slots.size() == m_program.srt_reads.size()) {
+			clean = m_program.srt_clean_slots[slot] != 0;
+		} else {
+			const auto* inst = read.value.ResolveInstruction();
+			clean = inst != nullptr && inst->Flags<SrtReadFlags>().clean != 0u;
+		}
 		if (clean && (m_clean_evaluator == nullptr || m_runtime.read_specialization_memory == nullptr))
 			return false;
 		auto& evaluator = clean ? *m_clean_evaluator : *this;
@@ -1637,9 +1642,13 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 		if (branch.has_value()) branch->ResetUnknowns();
 	}
 	flat.assign(m_program.srt_reads.size(), 0u);
-	active.assign(m_program.descriptor_sources.size(), 1u);
-	for (const auto& block: m_program.control_flow)
-		for (const auto source: block.sources) active.at(source) = 0u;
+	if (m_program.sources_outside_blocks.size() == m_program.descriptor_sources.size()) {
+		active = m_program.sources_outside_blocks;
+	} else {
+		active.assign(m_program.descriptor_sources.size(), 1u);
+		for (const auto& block: m_program.control_flow)
+			for (const auto source: block.sources) active.at(source) = 0u;
+	}
 	for (uint32_t index = 0; index < visited.size(); ++index) {
 		if (!visited[index]) continue;
 		for (const auto source: m_program.control_flow[index].sources) active[source] = 1u;

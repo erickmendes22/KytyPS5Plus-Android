@@ -1622,6 +1622,16 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 	}
 	if (capture_indirect_reads || !plan.source_reads.empty())
 		plan.resource_tracking_complete &= !program.has_address_writes;
+	plan.srt_clean_slots.reserve(plan.srt_reads.size());
+	for (const auto& read: plan.srt_reads) {
+		const auto* inst = read.value.ResolveInstruction();
+		plan.srt_clean_slots.push_back(inst != nullptr && inst->Flags<SrtReadFlags>().clean != 0u);
+	}
+	if (!plan.control_flow.empty()) {
+		plan.sources_outside_blocks.assign(plan.descriptor_sources.size(), 1u);
+		for (const auto& block: plan.control_flow)
+			for (const auto source: block.sources) plan.sources_outside_blocks.at(source) = 0u;
+	}
 	CompileSrtWalker(plan);
 	// Every memo slot now, so walks only read the indices (they may run concurrently).
 	for (const auto& inst: plan.value_storage) (void)inst.EvaluationIndex(plan.evaluation_value_count);
