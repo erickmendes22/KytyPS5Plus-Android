@@ -116,17 +116,36 @@ class HudTest {
             memory = MemInfo(totalKb = 12L shl 20, availableKb = 6L shl 20,
                 swapTotalKb = 4L shl 20, swapFreeKb = 3L shl 20),
             batteryPercent = 45,
+            batteryTempC = 38f,
         )
         assertEquals(listOf("FPS  60"), HudFormatter.lines(sample, HudMode.MINIMAL))
         assertEquals(
-            listOf("FPS  60", "GPU  84%", "CPU  35%", "RAM  6.0/12.0 GB"),
+            listOf("FPS  60", "GPU  84%", "TEMP 38°C", "RAM  6.0/12.0 GB"),
             HudFormatter.lines(sample, HudMode.COMPACT),
         )
-        assertEquals(listOf("FPS  --", "GPU  --", "CPU  --", "RAM  --"),
+        assertEquals(listOf("FPS  --", "GPU  --", "TEMP --", "RAM  --"),
             HudFormatter.lines(HudSample(), HudMode.COMPACT))
         assertEquals(HudMode.COMPACT, HudMode.fromStorage(null))
         assertEquals(HudMode.FULL, HudMode.fromStorage("full"))
         assertEquals(HudMode.MINIMAL, HudMode.fromStorage("minimal"))
+    }
+
+    @Test
+    fun batteryTemperatureNeverFallsBackToBrokenCpuSensor() {
+        assertEquals(38.5f, SysfsSensors.batteryTemperatureC(385)!!, 1e-3f)
+        assertEquals(-2.5f, SysfsSensors.batteryTemperatureC(-25)!!, 1e-3f)
+        assertNull(SysfsSensors.batteryTemperatureC(Int.MIN_VALUE))
+        assertNull(SysfsSensors.batteryTemperatureC(999999))
+        val sample = HudSample(cpuTempC = 105f, gpuTempC = 90f, cpuLoadPercent = 35,
+            gpuLoadPercent = 84, batteryTempC = 38f)
+        assertEquals(listOf("FPS  --", "GPU  84%", "TEMP 38°C", "RAM  --"),
+            HudFormatter.lines(sample, HudMode.COMPACT))
+        assertEquals(listOf("FPS --", "CPU 35%", "GPU 84%", "TEMP 38°C"),
+            HudFormatter.lines(sample, HudMode.FULL))
+        assertEquals(listOf("FPS  --", "GPU  84%", "TEMP --", "RAM  --"),
+            HudFormatter.lines(sample.copy(batteryTempC = null), HudMode.COMPACT))
+        assertEquals(listOf("FPS --", "CPU 35%", "GPU 84%"),
+            HudFormatter.lines(sample.copy(batteryTempC = null), HudMode.FULL))
     }
 
     @Test
@@ -146,7 +165,7 @@ class HudTest {
             ),
         )
         assertEquals(
-            listOf("FPS 60 16.7 ms", "CPU 70°C", "GPU 88% 61°C", "RAM 8.0/16.0 GB · app 3000 MB", "SWAP 2.0/8.0 GB", "BAT 77%⚡ 36°C"),
+            listOf("FPS 60 16.7 ms", "GPU 88%", "TEMP 36°C", "RAM 8.0/16.0 GB · app 3000 MB", "SWAP 2.0/8.0 GB", "BAT 77%⚡"),
             full,
         )
     }

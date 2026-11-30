@@ -36,7 +36,7 @@ object HudFormatter {
         HudMode.COMPACT -> listOf(
             fps(sample),
             "GPU  " + (sample.gpuLoadPercent?.let { "$it%" } ?: "--"),
-            "CPU  " + (sample.cpuLoadPercent?.let { "$it%" } ?: sample.cpuTempC?.let { deg(it) } ?: "--"),
+            "TEMP " + (sample.batteryTempC?.let { deg(it) } ?: "--"),
             "RAM  " + (sample.memory?.let { "${gib(it.usedKb)}/${gib(it.totalKb)} GB" }
                 ?: sample.appRssMiB?.let { "$it MB" } ?: "--"),
         )
@@ -51,16 +51,13 @@ object HudFormatter {
             val ms = f.frameTimeMs?.let { String.format(Locale.US, " %.1f ms", it) } ?: ""
             String.format(Locale.US, "FPS %.0f%s", f.fps, ms)
         } ?: "FPS --",
-        sample.cpuLoadPercent?.let { "CPU $it%" + (sample.cpuTempC?.let { t -> " ${deg(t)}" } ?: "") }
-            ?: temps(sample),
-        sample.gpuLoadPercent?.let { "GPU $it%" + (sample.gpuTempC?.let { t -> " ${deg(t)}" } ?: "") }
-            ?: sample.gpuTempC?.let { "GPU ${deg(it)}" },
+        sample.cpuLoadPercent?.let { "CPU $it%" },
+        sample.gpuLoadPercent?.let { "GPU $it%" },
+        sample.batteryTempC?.let { "TEMP ${deg(it)}" },
         ram(sample),
         swap(sample.memory),
         battery(sample),
     )
-
-    private fun temps(sample: HudSample): String? = sample.cpuTempC?.let { "CPU ${deg(it)}" }
 
     private fun ram(sample: HudSample): String? {
         val system = sample.memory?.let { "RAM ${gib(it.usedKb)}/${gib(it.totalKb)} GB" }
@@ -77,8 +74,7 @@ object HudFormatter {
     private fun battery(sample: HudSample): String? {
         val percent = sample.batteryPercent ?: return null
         val charging = if (sample.batteryCharging == true) "⚡" else ""
-        val temp = sample.batteryTempC?.let { " ${deg(it)}" } ?: ""
-        return "BAT $percent%$charging$temp"
+        return "BAT $percent%$charging"
     }
 
     private fun deg(celsius: Float): String = String.format(Locale.US, "%.0f°C", celsius)

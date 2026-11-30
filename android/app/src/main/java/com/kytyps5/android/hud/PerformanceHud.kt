@@ -114,8 +114,9 @@ class PerformanceHud(context: Context) {
     private fun sample(activeMode: HudMode): HudSample {
         val frame = frames.takeIf { SystemClock.elapsedRealtime() - framesAtMs < STALE_FPS_MS }
         if (activeMode == HudMode.MINIMAL) return HudSample(frames = frame)
-        val battery = if (activeMode == HudMode.FULL)
-            appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) else null
+        // Use the platform's battery reading in both temperature-bearing HUD modes.
+        // Never substitute a CPU/GPU thermal zone when this reading is unavailable.
+        val battery = appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val level = battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
         val temp = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
@@ -123,14 +124,12 @@ class PerformanceHud(context: Context) {
         return HudSample(
             // The title stops updating while the emulator is paused or stalled: show "FPS --" then.
             frames = frame,
-            cpuTempC = sensors.cpuTempC(),
-            gpuTempC = sensors.gpuTempC(),
             gpuLoadPercent = sensors.gpuLoadPercent(),
-            cpuLoadPercent = cpuLoadPercent(),
+            cpuLoadPercent = if (activeMode == HudMode.FULL) cpuLoadPercent() else null,
             memory = RealSensorFiles.read(PROC_MEMINFO)?.let(MemInfo::parse),
             appRssMiB = RealSensorFiles.read(PROC_STATUS)?.let(SysfsSensors::parseVmRssMiB),
             batteryPercent = if (level >= 0 && scale > 0) level * 100 / scale else null,
-            batteryTempC = if (temp != Int.MIN_VALUE) temp / 10f else null,
+            batteryTempC = SysfsSensors.batteryTemperatureC(temp),
             batteryCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL,
         )
     }

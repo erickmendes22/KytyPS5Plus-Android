@@ -94,9 +94,7 @@ class SysfsSensors(private val files: SensorFiles = RealSensorFiles) {
     /** Which sources answered, for logging on the device (readability differs per ROM). */
     fun describe(): String = buildString {
         append("gpuLoad=").append(gpuLoadPercent())
-        append(" gpuTemp=").append(gpuTempC())
-        append(" cpuTemp=").append(cpuTempC())
-        append(" zones=").append(zoneTypes.size)
+        append(" temperatureSource=android-battery")
     }
 
     private fun maxZoneTemp(match: (String) -> Boolean): Float? =
@@ -129,6 +127,10 @@ class SysfsSensors(private val files: SensorFiles = RealSensorFiles) {
             }
             return celsius.takeIf { it in MIN_PLAUSIBLE_C..MAX_PLAUSIBLE_C }
         }
+
+        /** BatteryManager.EXTRA_TEMPERATURE is explicitly in tenths of a degree C. */
+        fun batteryTemperatureC(raw: Int): Float? =
+            raw.takeIf { it in -400..1500 }?.div(10f)
 
         /** Resident set size in MiB from /proc/self/status ("VmRSS:  123456 kB"). */
         fun parseVmRssMiB(status: String): Int? =
