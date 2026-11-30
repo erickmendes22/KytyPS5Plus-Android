@@ -434,6 +434,12 @@ bool CommandScheduler::IsFree(uint64_t tick) {
 	if (m_master.IsFree(tick)) {
 		return true;
 	}
+	// Submit allocates a tick before handing its signal to the driver. The
+	// current (or a future) tick cannot have completed, so querying the timeline
+	// cannot make this readiness test succeed. Explicit Wait still submits it.
+	if (tick >= m_master.CurrentTick()) {
+		return false;
+	}
 	m_master.Refresh();
 	return m_master.IsFree(tick);
 }

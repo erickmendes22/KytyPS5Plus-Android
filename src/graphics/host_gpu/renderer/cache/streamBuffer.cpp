@@ -391,7 +391,9 @@ bool StreamBuffer::WaitPendingOperations(const std::vector<Watch>& watches,
 	}
 	while (requested_upper_bound > wait_bound && wait_cursor < *invalidation_mark) {
 		const auto& watch = watches[wait_cursor];
-		if (!Scheduler().IsFree(watch.tick) && !allow_wait) {
+		// Wait already tests completion. Only the nonblocking path needs a
+		// separate readiness query before deciding whether this reservation fits.
+		if (!allow_wait && !Scheduler().IsFree(watch.tick)) {
 			return false;
 		}
 		{
