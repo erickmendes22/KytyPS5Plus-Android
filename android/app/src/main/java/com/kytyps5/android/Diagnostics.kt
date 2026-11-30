@@ -122,6 +122,7 @@ object Diagnostics {
             }
 
             count += CrashDiagnostics.export(context, zip)
+            count += exportYoteiComputeCrash(context, zip)
             count += exportGtTessellationCapture(context, zip)
             count += exportDsLightingCapture(context, zip)
             count += exportP8Reference(context, zip)
@@ -196,6 +197,44 @@ object Diagnostics {
      * ENTERed tessellation call when a driver crash prevents a result record.
      * Export the exact SPIR-V filenames referenced by its pipeline JSON.
      */
+    // Only the current launch's unfinished compute compile is exported.
+    private fun exportYoteiComputeCrash(context: Context, zip: ZipOutputStream): Int {
+        val launch = File(context.filesDir, "logs/last-launch.txt")
+        val root = File(context.filesDir, "yotei-pipeline-dumps")
+        val pending = File(root, "pending.json")
+        if (!launch.isFile || !pending.isFile ||
+            pending.lastModified() < launch.lastModified() ||
+            pending.length() !in 1L..(1024L * 1024L)) return 0
+        return try {
+            if (!launch.readText().contains("KYTY_YOTEI_COMPAT=1")) return 0
+            val record = org.json.JSONObject(pending.readText())
+            val selected = mutableListOf("pending.json", "device.json")
+            val stages = record.optJSONArray("stages")
+            if (stages != null) for (i in 0 until stages.length()) {
+                val stage = stages.optJSONObject(i) ?: continue
+                for (field in listOf("spv", "guest_code")) {
+                    val name = stage.optString(field)
+                    if (Regex("(spv|guest-shaders)/cs_[0-9a-f]{16}(_[0-9a-f]{16})?\\.(spv|bin)").matches(name))
+                        selected.add(name)
+                }
+            }
+            var exported = 0
+            for (name in selected.distinct()) {
+                val file = File(root, name)
+                if (!file.isFile || file.length() <= 0L || file.length() > 32L * 1024 * 1024)
+                    continue
+                zip.putNextEntry(ZipEntry("yotei-compute-crash/$name"))
+                file.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+                exported++
+            }
+            exported
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not export Yotei compute compiler witness", e)
+            0
+        }
+    }
+
     private fun exportGtTessellationCapture(context: Context, zip: ZipOutputStream): Int {
         val logFile = File(context.filesDir, "logs/session.log")
         val dump = File(context.filesDir, "gt-pipeline-dumps")

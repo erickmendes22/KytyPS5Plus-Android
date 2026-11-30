@@ -2,6 +2,7 @@
 #include "graphics/host_gpu/renderer/pipeline/bindlessFeedbackPolicy.h"
 #include "graphics/shader/recompiler/ir/BindlessRecordLayout.h"
 #include "graphics/shader/recompiler/frontend/decode/MemoryD16Policy.h"
+#include "graphics/host_gpu/renderer/pipeline/yoteiComputeCompilerPolicy.h"
 #include "graphics/host_gpu/renderer/image/textureMipViewPolicy.h"
 #include <cassert>
 #include <cmath>
@@ -73,7 +74,19 @@ static void CheckD16MemorySelectors() {
     static_assert(D::BufferLoadSelector(0x85u)==6u);
     static_assert(D::BufferLoadSelector(0x86u)==6u);
 }
+static void CheckYoteiCompilerPolicy() {
+    using YoteiComputeCompilerPolicy::Conservative;
+    constexpr uint32_t device=0x44050a31u,version=0x06863063u;
+    constexpr uint64_t binary=0x893be9ac57030913ull;
+    static_assert(Conservative(true,true,device,version,binary,true));
+    static_assert(!Conservative(false,true,device,version,binary,true));
+    static_assert(!Conservative(true,false,device,version,binary,true));
+    static_assert(!Conservative(true,true,device,version,binary,false));
+    static_assert(!Conservative(true,true,device,0x06802063u,binary,true));
+    static_assert(!Conservative(true,true,device,version,binary+1,true));
+}
 int main(){
+    CheckYoteiCompilerPolicy();
     CheckD16MemorySelectors();
     CheckStoredMipViews();
     CheckMaterialRecordGeometry();

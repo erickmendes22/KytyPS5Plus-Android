@@ -374,6 +374,8 @@ bool ValidateShaderSpirv(const char* label, uint64_t shader_hash,
 		Log::WriteToConsoleAndLog(fmt::format("[DS_COUNT_EXEC_VALIDATION_FAILED] shader=0x{:016x} {}\n",
 		    shader_hash, messages.substr(0, 4096)));
 	}
+    if(ShaderDump::YoteiPipelineCapture()) Log::WriteToConsoleAndLog(fmt::format(
+        "[YOTEI_SPIRV_INVALID] hash=0x{:016x} {}\n",shader_hash,messages.substr(0,4096)));
 	LOGF_COLOR(Log::Color::BrightRed, "%s SPIR-V validation failed hash=0x%016" PRIx64 ":\n%s",
 	           label, shader_hash, messages.c_str());
 	LOGF("%s\n", text.c_str());
@@ -593,8 +595,12 @@ struct PipelineCache::ProgramCache {
 			const Common::PerfStats::ScopedTranslatePhase phase(Common::PerfStats::TranslatePhase::Emit);
 			result = ShaderRecompiler::CompileProgram(std::move(translated), options,
 			                                          specialization, push_data_start_dword);
+            const bool validate_yotei=ShaderDump::YoteiPipelineCapture() &&
+                                      options.stage==ShaderType::Compute;
 			if (!ValidateShaderSpirv(options.dump_label, options.shader_hash, result.spirv,
-			                         options.maintenance8_enabled)) {
+			                         options.maintenance8_enabled,validate_yotei)) {
+                if(validate_yotei) ShaderDump::RecordYoteiValidationFailure(
+                    graphics,options.shader_hash,result.spirv,function_code);
 				DumpShaderSpirv(stage_name, options.shader_hash, result.spirv);
 				EXIT("%s failed hash=0x%016" PRIx64 ": SPIR-V validation failed\n", options.dump_label,
 				     options.shader_hash);
@@ -736,7 +742,8 @@ struct PipelineCache::ProgramCache {
 				}
 			}
 		}
-		ShaderDump::RecordModule(module, stage_name, options.shader_hash, result.spirv, original_file);
+		ShaderDump::RecordModule(module, stage_name, options.shader_hash, result.spirv, original_file,
+                                 function_code);
 		if (options.dump_ir) {
 			LOGF("%s SPIR-V words=%" PRIu64 " wave_size=%u\n", options.dump_label,
 			     static_cast<uint64_t>(result.spirv.size()), options.wave_size);

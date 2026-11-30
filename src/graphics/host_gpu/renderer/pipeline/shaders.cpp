@@ -12,6 +12,9 @@
 #include "graphics/host_gpu/renderer/pipeline/pipelineCache.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineStats.h"
 #include "graphics/host_gpu/renderer/pipeline/shaderDump.h"
+#include "graphics/host_gpu/renderer/pipeline/yoteiComputeCompilerPolicy.h"
+#include "graphics/presentation/window/vulkanDriver.h"
+#include <xxhash.h>
 #include "graphics/host_gpu/renderer/pipeline/shaderResourceBarrier.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
@@ -1442,6 +1445,22 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
 	LOGF("PipelineTrace: vkCreateComputePipelines begin layout=%p\n",
 	     static_cast<void*>(pipeline.pipeline_layout));
 	const auto guest_hash  = program.shader_hash;
+    if(ShaderDump::YoteiPipelineCapture() && graphics.IsMesaTurnip()) {
+        const auto& properties=graphics.GetPhysicalDeviceProperties();
+        const auto& binary=VulkanDriver::DriverCacheIdentity();
+        const char* opt=std::getenv("KYTY_YOTEI_COMPUTE_SAFE");
+        if(YoteiComputeCompilerPolicy::Conservative(true,true,properties.deviceID,
+            properties.driverVersion,XXH3_64bits(binary.data(),binary.size()),
+            !opt || std::strcmp(opt,"0")!=0)) {
+            // Legal compatibility request; Mesa may still perform mandatory
+            // lowering and use its internal cache. Preserve all guest work.
+            info.flags|=vk::PipelineCreateFlagBits::eDisableOptimization;
+            driver_cache=nullptr;
+            static std::atomic_bool reported{false};
+            if(!reported.exchange(true,std::memory_order_relaxed))
+                Log::WriteToConsoleAndLog("[YOTEI_COMPUTE_COMPAT] exact v39 driver: disable_optimization=1 application_cache=0\n");
+        }
+    }
 	const bool capture_stats = PipelineStats::Wants(graphics, std::span(&guest_hash, 1));
 	if (capture_stats) {
 		info.flags |= PipelineStats::CaptureFlags(std::span(&guest_hash, 1));
@@ -1452,7 +1471,7 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
 	                              ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR
 	                              : vk::DescriptorSetLayoutCreateFlags {},
 	     push_constants},
-	    guest_hash);
+	    guest_hash,pipeline.uses_bindless,driver_cache!=nullptr);
 	{
 		// On a shader worker this is not a GPU-thread stall; it is reported as worker time.
 		const Common::PerfStats::ScopedStall timing(

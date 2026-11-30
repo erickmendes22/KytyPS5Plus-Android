@@ -24,12 +24,16 @@ namespace ShaderDump {
 [[nodiscard]] bool Enabled();
 [[nodiscard]] bool DsLightingCapture();
 [[nodiscard]] bool DsDecisionCapture();
+[[nodiscard]] bool YoteiPipelineCapture();
 void RecordDsProbeGuestCode(uint64_t hash, std::span<const uint32_t> code,
                            const char* stage_name = "cs");
 
 // Writes the module's SPIR-V (once per distinct content) and remembers the file for `module`.
 void RecordModule(vk::ShaderModule module, const char* stage_name, uint64_t guest_hash,
-                  std::span<const uint32_t> spirv, const std::string& original_file = {});
+                  std::span<const uint32_t> spirv, const std::string& original_file = {},
+                  std::span<const uint32_t> guest_code = {});
+void RecordYoteiValidationFailure(const GraphicContext& graphics,uint64_t guest_hash,
+    std::span<const uint32_t> spirv,std::span<const uint32_t> guest_code);
 // F retains the original executable before inserting the diagnostic stores.
 // This records bytes only; it never invents or registers a Vulkan module handle.
 std::string RecordUninstrumentedModule(const char* stage_name, uint64_t guest_hash,
@@ -49,7 +53,8 @@ using LayoutState = PipelineRecord::LayoutState;
 // Returns the record name ("" when dumping is off), for failure messages and RecordResult.
 std::string RecordComputePipeline(const GraphicContext& graphics,
                                   const vk::ComputePipelineCreateInfo& info,
-                                  const LayoutState& layout, uint64_t guest_hash);
+                                  const LayoutState& layout, uint64_t guest_hash,
+                                  bool uses_bindless=false,bool application_cache=false);
 std::string RecordGraphicsPipeline(const GraphicContext& graphics,
                                    const vk::GraphicsPipelineCreateInfo& info,
                                    const LayoutState& layout,

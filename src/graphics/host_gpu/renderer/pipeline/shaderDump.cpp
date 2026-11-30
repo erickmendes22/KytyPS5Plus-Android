@@ -8,6 +8,7 @@
 #include "common/logging/log.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineRecord.h"
+#include "graphics/host_gpu/renderer/pipeline/bindlessTable.h"
 
 #include <algorithm>
 #include <array>
@@ -37,6 +38,7 @@ struct State {
 	std::unordered_set<std::string>                ds_probe_guest_code;
 	std::unordered_set<std::string>                ds_guest_attempted;
 	uint64_t                                       extra_cs_bytes = 0;
+    uint64_t                                       yotei_bytes = 0;
 	uint64_t                                       decision_graphics_bytes = 0;
 	uint64_t                                       decision_guest_bytes = 0;
 	uint64_t                                       decision_pipeline_bytes = 0;
@@ -89,6 +91,15 @@ bool WriteFile(const std::filesystem::path& path, const void* data, size_t size)
 	return static_cast<bool>(file);
 }
 
+// Publish a complete witness before entering the driver.
+bool WritePending(const nlohmann::json& record) {
+    const auto value=record.dump(1);
+    const auto tmp=Root()/"pending.json.tmp";
+    if(!WriteFile(tmp,value.data(),value.size())) return false;
+    std::error_code ec;
+    std::filesystem::rename(tmp,Root()/"pending.json",ec);
+    return !ec;
+}
 bool ExistingFileMatches(const std::filesystem::path& path, const void* data, size_t size) {
 	std::error_code ec;
 	if (std::filesystem::file_size(path, ec) != size || ec) return false;
@@ -188,6 +199,10 @@ std::string WriteModule(State& state, const char* stage_name, uint64_t guest_has
 	const auto file = fmt::format("spv/{}_{:016x}_{:016x}.spv", stage_name, guest_hash, content);
 	if (ExistingFileMatches(Root() / file, spirv.data(), spirv.size_bytes())) return file;
 	const bool decision = DsDecisionCapture();
+    if(YoteiPipelineCapture() && spirv.size_bytes()>128ull*1024*1024-state.yotei_bytes) {
+        ReportFailure(state,"Yotei compute capture exceeded 128 MiB session budget");
+        return {};
+    }
 	const bool graphics = std::string_view(stage_name) != "cs";
 	const bool extra = DsLightingCapture() && !graphics && !DsLightingShader(guest_hash);
 	if (extra || (decision && graphics)) {
@@ -201,8 +216,9 @@ std::string WriteModule(State& state, const char* stage_name, uint64_t guest_has
 	if (!WriteFile(Root() / file, spirv.data(), spirv.size_bytes())) {
 		if (decision) CaptureFailure(state, file, spirv.size_bytes(), "native_module_write_failed");
 		ReportFailure(state, fmt::format("cannot write {}", file));
-		return file;
+		return YoteiPipelineCapture() ? std::string{} : file;
 	}
+	if (YoteiPipelineCapture()) state.yotei_bytes+=spirv.size_bytes();
 	if (extra) state.extra_cs_bytes += spirv.size_bytes();
 	if (decision && graphics) state.decision_graphics_bytes += spirv.size_bytes();
 	return file;
@@ -230,6 +246,35 @@ bool DsLightingCapture() {
 
 bool DsDecisionCapture() {
 	return DsLightingCapture() && DemonsCausalMatrix::Mode() == DemonsCausalMatrix::Trace;
+}
+bool YoteiPipelineCapture() {
+    return Root().filename()=="yotei-pipeline-dumps";
+}
+
+static std::string WriteYoteiGuest(State& state,uint64_t hash,std::span<const uint32_t> code) {
+    if(code.empty() || code.size_bytes()>4ull*1024*1024) return {};
+    const auto file=fmt::format("guest-shaders/cs_{:016x}.bin",hash);
+    if(ExistingFileMatches(Root()/file,code.data(),code.size_bytes())) return file;
+    if(code.size_bytes()>128ull*1024*1024-state.yotei_bytes ||
+       !WriteFile(Root()/file,code.data(),code.size_bytes())) {
+        ReportFailure(state,"Yotei guest shader capture unavailable");
+        return {};
+    }
+    state.yotei_bytes+=code.size_bytes();
+    return file;
+}
+void RecordYoteiValidationFailure(const GraphicContext& graphics,uint64_t guest_hash,
+    std::span<const uint32_t> spirv,std::span<const uint32_t> guest_code) {
+    if(!YoteiPipelineCapture()) return;
+    auto& state=GetState();
+    std::scoped_lock lock(state.mutex);
+    WriteDeviceInfo(state,graphics);
+    const auto file=WriteModule(state,"cs",guest_hash,spirv);
+    const auto guest=WriteYoteiGuest(state,guest_hash,guest_code);
+    nlohmann::json witness={{"phase","spirv_validation_failed"},
+        {"guest_hash",fmt::format("{:016x}",guest_hash)},
+        {"stages",nlohmann::json::array({{{"spv",file},{"guest_code",guest}}})}};
+    if(!WritePending(witness)) ReportFailure(state,"cannot publish Yotei invalid shader witness");
 }
 
 void RecordDsProbeGuestCode(uint64_t hash, std::span<const uint32_t> code, const char* stage_name) {
@@ -261,8 +306,10 @@ void RecordDsProbeGuestCode(uint64_t hash, std::span<const uint32_t> code, const
 }
 
 void RecordModule(vk::ShaderModule module, const char* stage_name, uint64_t guest_hash,
-                  std::span<const uint32_t> spirv, const std::string& original_file) {
+                  std::span<const uint32_t> spirv, const std::string& original_file,
+                  std::span<const uint32_t> guest_code) {
 	if (!Enabled() || module == nullptr ||
+        (YoteiPipelineCapture() && std::string_view(stage_name)!="cs") ||
 	    (DsLightingCapture() && !DsDecisionCapture() && !DsLightingShader(guest_hash) &&
 	     !DemonsDominantGeometry::Watched(guest_hash) &&
 	     std::ranges::find(DemonsQueueProbe::PostShaders, guest_hash) ==
@@ -274,6 +321,7 @@ void RecordModule(vk::ShaderModule module, const char* stage_name, uint64_t gues
 	auto& state = GetState();
 	std::scoped_lock lock(state.mutex);
 	const auto file = WriteModule(state, stage_name, guest_hash, spirv);
+    if(YoteiPipelineCapture()) (void)WriteYoteiGuest(state,guest_hash,guest_code);
 	// Retain the identity even on failure so a required dependency cannot
 	// disappear as an empty filename in the witness or export inventory.
 	state.modules[static_cast<VkShaderModule>(module)] = {
@@ -316,7 +364,8 @@ void ForgetModule(vk::ShaderModule module) {
 
 std::string RecordComputePipeline(const GraphicContext& graphics,
                                   const vk::ComputePipelineCreateInfo& info,
-                                  const LayoutState& layout, uint64_t guest_hash) {
+                                  const LayoutState& layout, uint64_t guest_hash,
+                                  bool uses_bindless,bool application_cache) {
 	if (!Enabled() || (DsLightingCapture() && !DsDecisionCapture() && !DsLightingShader(guest_hash))) {
 		return {};
 	}
@@ -324,8 +373,47 @@ std::string RecordComputePipeline(const GraphicContext& graphics,
 	std::scoped_lock lock(state.mutex);
 	WriteDeviceInfo(state, graphics);
 	std::string error;
-	const auto  record = PipelineRecord::EncodeCompute(
+	auto record = PipelineRecord::EncodeCompute(
         info, layout, Namer(state), &error);
+    if(YoteiPipelineCapture()) {
+        // shader_checker encodes set 0. Preserve the actual second layout
+        // separately and mark that replay needs it when bindless is active.
+        nlohmann::json witness=record ? *record : nlohmann::json::object();
+        witness["phase"]="vkCreateComputePipelines";
+        witness["guest_hash"]=fmt::format("{:016x}",guest_hash);
+        witness["spirv_validation"]=record ? "passed" : "module_not_captured";
+        witness["application_cache_supplied"]=application_cache;
+        witness["uses_bindless"]=uses_bindless;
+        witness["replay_requires_bindless_layout"]=uses_bindless;
+        witness["driver_version"]=graphics.GetPhysicalDeviceProperties().driverVersion;
+        witness["flags"]=static_cast<uint32_t>(info.flags);
+        if(!record) witness["record_error"]=error;
+        const auto guest=fmt::format("guest-shaders/cs_{:016x}.bin",guest_hash);
+        if(record && witness["stages"].is_array() && !witness["stages"].empty()) {
+            std::error_code ec;
+            if(std::filesystem::is_regular_file(Root()/guest,ec)) witness["stages"][0]["guest_code"]=guest;
+        }
+        if(uses_bindless) {
+            const auto images=std::min(BindlessTable::MaxImagesPerArray,
+                graphics.bindless_max_sampled_images/BindlessTable::ImageArrays);
+            const auto samplers=std::max(1u,std::min(BindlessTable::MaxSamplers,graphics.bindless_max_samplers));
+            const auto image_flags=vk::DescriptorBindingFlagBits::ePartiallyBound |
+                vk::DescriptorBindingFlagBits::eUpdateAfterBind |
+                vk::DescriptorBindingFlagBits::eUpdateUnusedWhilePending;
+            nlohmann::json bindings=nlohmann::json::array();
+            for(uint32_t i=0;i<7;++i) {
+                const bool image=i<4,sampler=i==6;
+                bindings.push_back({i,static_cast<uint32_t>(image?vk::DescriptorType::eSampledImage:
+                    sampler?vk::DescriptorType::eSampler:vk::DescriptorType::eStorageBuffer),
+                    image?images:sampler?samplers:1u,static_cast<uint32_t>(vk::ShaderStageFlagBits::eAll),
+                    image||sampler?static_cast<uint32_t>(image_flags):0u});
+            }
+            witness["set1"]={{"flags",static_cast<uint32_t>(vk::DescriptorSetLayoutCreateFlagBits::eUpdateAfterBindPool)},
+                             {"bindings",std::move(bindings)}};
+        }
+        if(!WritePending(witness)) ReportFailure(state,"cannot publish Yotei compute witness");
+        return "yotei-pending";
+    }
 	if (!record) {
 		ReportFailure(state, fmt::format("compute pipeline 0x{:016x} not recorded: {}",
 		                                 guest_hash, error));
@@ -342,7 +430,7 @@ std::string RecordGraphicsPipeline(const GraphicContext& graphics,
 	// but the captured light-atlas storage writer is a graphics shader, not
 	// necessarily a compute dispatch. Include only its pipelines so we can
 	// verify the executable stage, descriptor set and guest hash.
-	if (!Enabled() || (DsLightingCapture() && !DsDecisionCapture() &&
+	if (!Enabled() || YoteiPipelineCapture() || (DsLightingCapture() && !DsDecisionCapture() &&
 	    std::ranges::find(guest_hashes, 0xc03afccb96a13c5dull) == guest_hashes.end() &&
 	    !std::ranges::any_of(guest_hashes, DemonsDominantGeometry::Watched))) {
 		return {};
@@ -370,6 +458,14 @@ void RecordResult(const std::string& record, vk::Result result) {
 	}
 	auto&            state = GetState();
 	std::scoped_lock lock(state.mutex);
+    if(YoteiPipelineCapture() && record=="yotei-pending") {
+        if(result==vk::Result::eSuccess) {
+            std::error_code ec;
+            std::filesystem::remove(Root()/"pending.json",ec);
+            if(ec) ReportFailure(state,"cannot clear Yotei completed pipeline witness");
+        }
+        return;
+    }
 	std::ofstream    log(Root() / "pipelines.log", std::ios::app);
 	log << record << ' ' << vk::to_string(result) << '\n';
 }

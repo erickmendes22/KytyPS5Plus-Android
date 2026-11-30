@@ -56,7 +56,10 @@ class GameActivity : SDLActivity() {
             (intent?.getStringExtra(LaunchArgs.EXTRA_GAME_PATH)
                 ?: LaunchArgs.gamePath(launchArgs))?.contains("PPSA24156", ignoreCase = true) == true
         val captureDemonsLighting = DemonsSoulsDiagnosticArgs.shouldDumpShaders(launchArgs)
+        val captureYotei = launchArgs.contains("KYTY_YOTEI_COMPAT=1")
         val diagnosticArgs = when {
+            captureYotei ->
+                arrayOf("--dump-shaders", java.io.File(filesDir, "yotei-pipeline-dumps").absolutePath)
             captureGranTurismo ->
                 arrayOf("--dump-shaders", java.io.File(filesDir, "gt-pipeline-dumps").absolutePath)
             captureDemonsLighting ->
