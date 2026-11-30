@@ -80,14 +80,20 @@ vk::CommandBuffer CommandScheduler::CommandPool::Commit() {
 		return std::nullopt;
 	};
 
-	auto found = search(m_hint, m_ticks.size());
+	// The hint may wrap. Exhaust slots already proved complete before
+	// querying the Vulkan timeline for more recent completions.
+	const auto search_pool = [&]() {
+		auto slot = search(m_hint, m_ticks.size());
+		return slot ? slot : search(0, m_hint);
+	};
+	auto found = search_pool();
 	if (!found) {
 		m_master.Refresh();
-		gpu_tick = m_master.KnownGpuTick();
-		found    = search(m_hint, m_ticks.size());
-	}
-	if (!found) {
-		found = search(0, m_hint);
+		const auto refreshed = m_master.KnownGpuTick();
+		if (refreshed > gpu_tick) {
+			gpu_tick = refreshed;
+			found = search_pool();
+		}
 	}
 	if (!found) {
 		found           = Grow();

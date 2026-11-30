@@ -2,6 +2,10 @@
 
 > **Diretriz vigente — confirmação explícita do usuário, 27/11/2026:** P8/P(8) foi descartado como modelo de investigação. O único método operacional é V4, por contratos causais locais. Não há obrigação de decidir uma divisão global nem reportar seu intervalo ou status. A documentação histórica abaixo conserva evidências e decisões anteriores, mas seus roteiros, prioridades e estados globais antigos não são instruções vigentes. Os identificadores P8_USE são apenas marcadores técnicos de captura.
 
+## Lote SRT/coerência e scheduler
+
+Escopo de desempenho: leitura agrupada somente após prova de backing limpo; publicação e waits obrigatórios preservados. O efeito sobre a cena requer execução da build combinada.
+
 ## Pós-792 — escopo de desempenho
 
 Replay serial da estrutura do percurso SRT; leituras atuais e seleção de variante preservadas. Não há novo corte visual; validar equivalência da cena e tempo por flip no aparelho.
