@@ -123,12 +123,17 @@ inline constexpr uint64_t kDsReclaimBytes = 256 * MiB;
                                                 std::optional<uint64_t> available) {
     return budget != 0 && live >= budget && available && *available < kDsLowRam;
 }
+[[nodiscard]] constexpr uint64_t DsSampledIdleAge(uint64_t available) {
+    return available < 768 * MiB ? 1 : available < 1024 * MiB ? 3 : 8;
+}
 [[nodiscard]] constexpr bool ShouldPreemptDsImageAllocation(
     uint64_t live, uint64_t budget, std::optional<uint64_t> available,
     uint64_t previous, uint64_t frames_since_attempt) {
-    return DsSampledPressure(live, budget, available) &&
-        (previous == 0 || (live > previous && live - previous >= 128 * MiB) ||
-         frames_since_attempt >= 3);
+    if (!DsSampledPressure(live, budget, available)) return false;
+    const bool moderate = *available >= 1024 * MiB;
+    const auto growth = (moderate ? 256 : 128) * MiB;
+    return previous == 0 || (live > previous && live - previous >= growth) ||
+        frames_since_attempt >= (moderate ? 6 : 3);
 }
 static_assert(!DsSampledPressure(4171 * MiB, 4608 * MiB, 2102 * MiB));
 static_assert(DsSampledPressure(5791 * MiB, 4608 * MiB, 571 * MiB));

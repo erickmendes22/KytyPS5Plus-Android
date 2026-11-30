@@ -247,6 +247,10 @@ object LaunchArgs {
                     // #775: 6 GiB live VMA and sub-768 MiB host headroom;
                     // early, clean sampled-texture-only reclamation.
                     "--env", "KYTY_DS_MEMORY_PRESSURE=1",
+                    // Reuse mapping metadata and shader registry entries, not guest contents.
+                    "--env", "KYTY_DS_LOOKUP_FAST=1",
+                    // Existing exact render-target description memo (same format/size key).
+                    "--env", "KYTY_BIND_MEMO=11",
                     // Coalesce only opportunistic GPU-idle submits and already queued
                     // driver entries; do not change any mandatory waits or barriers.
                     "--env", "KYTY_DS_IDLE_MIN32=1",

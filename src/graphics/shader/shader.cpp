@@ -2,6 +2,8 @@
 #include "graphics/shader/halfRateTiles.h"
 
 #include "common/alignment.h"
+#include "common/versionedLookupMemo.h"
+#include <atomic>
 
 #include "common/assert.h"
 #include "common/common.h"
@@ -60,6 +62,7 @@ struct ShaderMapEntry {
 
 static std::unique_ptr<std::unordered_map<uint64_t, ShaderMapEntry>> g_shader_map;
 static std::mutex                                                      g_shader_map_mutex;
+static std::atomic<uint64_t> g_shader_map_epoch{1};
 static std::unordered_map<uint64_t, ShaderTessellationInputInfo>       g_tess_layouts;
 static std::mutex                                                      g_tess_layouts_mutex;
 
@@ -98,14 +101,27 @@ void ShaderMapUserData(uint64_t addr, const ShaderMappedData& data) {
 	    ShaderReadVertexMetadata(data, HW::UserSgprInfo::SGPRS_MAX, mapped.vertex);
 	std::scoped_lock lock(g_shader_map_mutex);
 	(*g_shader_map)[addr] = {mapped, hash};
+	g_shader_map_epoch.fetch_add(1, std::memory_order_release);
 }
 
 static ShaderMapEntry ShaderGetMappedData(uint64_t addr, const char* label) {
 	EXIT_IF(g_shader_map == nullptr);
-
+	static const bool fast = [] {
+	    const char* v = std::getenv("KYTY_DS_LOOKUP_FAST");
+	    return v && v[0] == '1' && v[1] == '\0';
+	}();
+	// ShaderMapUserData publishes a new epoch under the registry lock.
+	// Cached copies are the same immutable metadata returned by the old
+	// lookup, and every registry update invalidates all previous copies.
+	static thread_local Common::VersionedLookupMemo<ShaderMapEntry> hints;
+	if (fast) {
+	    const auto epoch = g_shader_map_epoch.load(std::memory_order_acquire);
+	    if (const auto* found = hints.Find(epoch, addr)) return *found;
+	}
 	std::scoped_lock lock(g_shader_map_mutex);
 
 	if (auto iter = g_shader_map->find(addr); iter != g_shader_map->end()) {
+	    if (fast) hints.Put(g_shader_map_epoch.load(std::memory_order_relaxed), addr, 0, iter->second);
 		return iter->second;
 	}
 

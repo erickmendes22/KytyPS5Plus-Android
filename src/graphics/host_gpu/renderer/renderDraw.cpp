@@ -2584,7 +2584,15 @@ bool RenderExecutor::PrepareDrawRenderState(CommandBuffer& buffer, const DrawCal
 	if(DemonsPcRenderParity::Enabled()) state.ps_active=DemonsPcRenderParity::PixelActive(
 	    buffer.GetShaders().GetPs().ps_regs.data_addr!=0,buffer.GetRegisters().GetRenderTargetMask(),
 	    shader_regs.m_cbShaderMask,PixelShaderHasDepthOrCoverageSideEffects(shader_regs));
+	// Distinguish SRT/program preparation from render-target preparation
+	// without enabling per-command GPU timestamps or full profiling.
+	using LookupClock = std::chrono::steady_clock;
+	const bool sample_lookup = UfcPerf::SampleDrawPath();
+	const auto lookup_begin = sample_lookup ? LookupClock::now() : LookupClock::time_point{};
 	RefreshShaders(buffer, draw, color_output_mask, state);
+	const auto lookup_end = sample_lookup ? LookupClock::now() : LookupClock::time_point{};
+	if (sample_lookup) UfcPerf::Add(UfcPerf::Site::DrawShaderLookup, static_cast<uint64_t>(
+	    std::chrono::duration_cast<std::chrono::nanoseconds>(lookup_end - lookup_begin).count()));
 	if (state.programs.ready)
 		state.previous_vertex_stages = state.programs.VertexStageCount();
 	if (!state.programs.ready) {
@@ -2640,6 +2648,8 @@ bool RenderExecutor::PrepareDrawRenderState(CommandBuffer& buffer, const DrawCal
 		LogDrawPhase(draw.Name(), "ResolveRenderDepthTarget");
 	}
 	ResolveRenderDepthTarget(buffer, state.depth_info);
+	if (sample_lookup) UfcPerf::Add(UfcPerf::Site::DrawTargetLookup, static_cast<uint64_t>(
+	    std::chrono::duration_cast<std::chrono::nanoseconds>(LookupClock::now() - lookup_end).count()));
 	static const bool isolate = [] {
 		const char* value = std::getenv("KYTY_DS_ISOLATE_DEPTH_OCCLUDERS");
 		return value && value[0] == '1' && value[1] == '\0';

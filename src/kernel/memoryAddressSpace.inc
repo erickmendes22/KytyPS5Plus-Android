@@ -254,12 +254,41 @@ public:
 			g_test_backing_read(vaddr, size);
 		}
 #endif
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
+		// The shared lock also guards mapping generation. Hints contain copied
+		// metadata, not an iterator or guest bytes, and cannot survive a remap.
+		static const bool fast = [] {
+			const char* v = std::getenv("KYTY_DS_LOOKUP_FAST");
+			return v && v[0] == '1' && v[1] == '\0';
+		}();
+		static thread_local Common::VersionedLookupMemo<MapEntry> hints;
+		if (fast) {
+			if (const auto* entry = hints.FindIf(m_mapping_epoch, [&](const MapEntry& m) {
+			    return Common::RangeContains(m.vaddr, m.size, vaddr, size);
+			})) {
+			    const auto offset = entry->backing_offset + (vaddr - entry->vaddr);
+			    if (!RangeOk(offset, size)) return false;
+			    std::memcpy(data, m_backing_base + offset, size);
+			    return true;
+			}
+		}
+#endif
 		const auto end   = vaddr + size;
 		auto       first = m_maps.upper_bound(vaddr);
 		if (first == m_maps.begin()) {
 			return false;
 		}
 		--first;
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
+		if (fast && Common::RangeContains(first->second.vaddr, first->second.size, vaddr, size)) {
+			const auto& entry = first->second;
+			const auto offset = entry.backing_offset + (vaddr - entry.vaddr);
+			if (!RangeOk(offset, size)) return false;
+			hints.Put(m_mapping_epoch, entry.vaddr, entry.size, entry);
+			std::memcpy(data, m_backing_base + offset, size);
+			return true;
+		}
+#endif
 		auto current = vaddr;
 		for (auto mapping = first; current < end; ++mapping) {
 			if (mapping == m_maps.end() || current < mapping->second.vaddr ||
@@ -580,6 +609,9 @@ private:
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
 	void RemoveMappingsUnlocked(uint64_t vaddr, uint64_t size) {
+		// All Linux map replacement / unmap mutations use this helper under
+		// m_mutex. Globally unique generations also protect TLS across stores.
+		m_mapping_epoch = s_next_mapping_epoch.fetch_add(1, std::memory_order_relaxed);
 		const auto end = vaddr + size;
 		auto       it = m_maps.upper_bound(vaddr);
 		if (it != m_maps.begin()) {
@@ -764,6 +796,10 @@ private:
 	uint64_t                     m_size         = 0;
 	std::shared_mutex            m_mutex;
 	std::map<uint64_t, MapEntry> m_maps;
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
+	inline static std::atomic<uint64_t> s_next_mapping_epoch{1};
+	uint64_t m_mapping_epoch = s_next_mapping_epoch.fetch_add(1, std::memory_order_relaxed);
+#endif
 };
 
 class GuestAddressSpace {

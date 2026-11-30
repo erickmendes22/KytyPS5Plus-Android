@@ -103,8 +103,11 @@ void TextureCache::PreflightDsSampled(ImageId keep, uint64_t incoming) {
     const auto age = m_gc_tick - m_ds_prealloc_last_tick;
     if (!GpuBudget::ShouldPreemptDsImageAllocation(live, m_graphics.MemoryBudget(), available,
                                                    m_ds_prealloc_last_usage, age)) return;
-    // Exclude the current tick. No readback, no reclamation of the merge source.
-    const auto retired = ReclaimDsColdSampled(m_gc_tick - 1, keep, GpuBudget::kDsReclaimBytes);
+    // Keep recently reused textures when host headroom is not critical.
+    // The emergency lane still protects the current tick and merge source.
+    const auto idle_age = GpuBudget::DsSampledIdleAge(*available);
+    if (m_gc_tick < idle_age) return;
+    const auto retired = ReclaimDsColdSampled(m_gc_tick - idle_age, keep, GpuBudget::kDsReclaimBytes);
     // Only wait when real work was retired and host headroom is critically low.
     // Otherwise ordinary deferred retirement suffices, avoiding extra GPU stalls.
     if (retired && *available < GpuBudget::kLowWater) m_scheduler.Finish();
@@ -137,9 +140,11 @@ void TextureCache::CollectWithinBudget(uint64_t tick, uint64_t used_memory) {
 	                                : std::optional<uint64_t> {};
 	// DS uses a separate clean-only lane. Do not shorten the GPU-written
 	// readback ages or alter the GT emergency policy for this title.
-	if (ds_pressure_enabled && tick > 0 &&
+	if (ds_pressure_enabled &&
 	    GpuBudget::DsSampledPressure(used_memory, m_graphics.MemoryBudget(), available)) {
-	    ReclaimDsColdSampled(tick - 1, ImageId{}, GpuBudget::kDsReclaimBytes);
+	    const auto idle_age = GpuBudget::DsSampledIdleAge(*available);
+	    if (tick >= idle_age)
+	        ReclaimDsColdSampled(tick - idle_age, ImageId{}, GpuBudget::kDsReclaimBytes);
 	}
 	const bool emergency = gt_title && available && *available < 768u * GpuBudget::MiB;
 	const bool critical  = emergency || used_memory >= m_critical_gc_memory;

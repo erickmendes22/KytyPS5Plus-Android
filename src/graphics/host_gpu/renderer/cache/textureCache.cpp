@@ -3500,18 +3500,19 @@ bool TextureCache::PublishGpuImageForIndirectArgs(uint64_t address, uint64_t siz
 	if (!GuestRange {address, size}.Valid()) return false;
 	std::scoped_lock lock {m_lock};
 	ImageId selected {};
-	for (const auto id: FindImagesInRegion(address, size, false)) {
+	const auto consider = [&](ImageId id) {
 		const auto* image = m_slot_images.try_get(id);
-		if (!image || !image->registered || !image->IsGpuModified()) continue;
+		if (!image || !image->registered || !image->IsGpuModified() ||
+		    !image->Overlaps(address, size, false)) return true;
 		const auto& range = image->info.data;
 		if (details && !selected) {
 			*details = {image->depth_id ? "stencil_alias" : "range_not_covered",
 			            range.address, range.size, static_cast<uint32_t>(image->backing.format),
 			            image->backing.samples};
 		}
-		if (image->depth_id) continue;
+		if (image->depth_id) return true;
 		if (range.address > address || range.size < size ||
-		    address - range.address > range.size - size) continue;
+		    address - range.address > range.size - size) return true;
 		if (selected) {
 			const auto* previous = m_slot_images.try_get(selected);
 			const bool exact_layout = previous != nullptr &&
@@ -3530,6 +3531,26 @@ bool TextureCache::PublishGpuImageForIndirectArgs(uint64_t address, uint64_t siz
 		} else {
 			selected = id;
 		}
+		return true;
+	};
+	// SRT queries usually span a few bytes in one image-index page. Visit
+	// that page directly under m_lock instead of materializing a temporary
+	// owner list and touching each image's query epoch. No content/dirty
+	// state is cached. Cross-page reads retain the deduplicating old path.
+	static const bool fast = [] {
+	    const char* v = std::getenv("KYTY_DS_LOOKUP_FAST");
+	    return v && v[0] == '1' && v[1] == '\0';
+	}();
+	ImagePageTable::PageRange pages{};
+	if (fast && ImagePageTable::TryGetPageRange(address, size, pages) &&
+	    pages.last_exclusive - pages.first == 1) {
+	    const auto* owners = m_image_page_table.Find(pages.first);
+	    if (!owners || owners->empty()) return false;
+	    for (const auto id : *owners) if (!consider(id)) return false;
+	} else {
+	    for (const auto id : FindImagesInRegion(address, size, false)) {
+	        if (!consider(id)) return false;
+	    }
 	}
 	if (!selected) return false;
 	auto& image = m_slot_images[selected];

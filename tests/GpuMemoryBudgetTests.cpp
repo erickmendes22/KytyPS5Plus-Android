@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/gpuMemoryBudget.h"
 #include "common/processMemory.h"
+#include "common/versionedLookupMemo.h"
 #include "graphics/host_gpu/pipelineAllocationRecovery.h"
 
 #include <cstdio>
@@ -246,6 +247,22 @@ int main() {
   TestGtPreallocationReclaim();
   TestWolverinePreallocation();
   TestDsSampledPressureReplay();
+  Check(DsSampledIdleAge(555 * MiB) == 1 && DsSampledIdleAge(963 * MiB) == 3 &&
+        DsSampledIdleAge(1375 * MiB) == 8, "DS retain hot textures outside emergency");
+  Check(!ShouldPreemptDsImageAllocation(6000 * MiB, 4608 * MiB, 1375 * MiB,
+        5800 * MiB, 3), "DS moderate pressure avoid repeated retirement");
+  Check(ShouldPreemptDsImageAllocation(6000 * MiB, 4608 * MiB, 555 * MiB,
+        5800 * MiB, 3), "DS emergency retains preflight");
+  Check(Common::RangeContains(100, 10, 105, 5) &&
+        !Common::RangeContains(100, 10, 105, 6) &&
+        !Common::RangeContains(100, 10, 110, 1), "backing hint complete span only");
+  Common::VersionedLookupMemo<uint64_t> memo;
+  memo.Put(1, 100, 10, 200);
+  Check(memo.Find(1,100,10) && *memo.Find(1,100,10) == 200 &&
+        !memo.Find(1,100,11), "lookup exact key");
+  Check(!memo.Find(2,100,10), "remap invalidates old metadata");
+  memo.Put(2,100,10,900);
+  Check(memo.Find(2,100,10) && *memo.Find(2,100,10) == 900, "replacement is visible");
   TestProcessMemoryReadings();
   TestWrittenDownloadLimits();
   std::printf("GpuMemoryBudgetTests: ok\n");

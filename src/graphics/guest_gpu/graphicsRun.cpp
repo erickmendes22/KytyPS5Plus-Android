@@ -772,7 +772,11 @@ static void PollSrtMemo() {
 	ResourceMemo::SetRebase(LiveKnobs::Int("memo_rebase", rebase_start ? 1 : 0) != 0);
 	ResourceMemo::SetSlots(static_cast<size_t>(
 	    std::max<int64_t>(LiveKnobs::Int("memo_slots", static_cast<int64_t>(ResourceMemo::SlotsStartValue())), 1)));
-	if (!Common::PerfStats::Enabled()) return;
+	static const bool ds_perf = [] {
+	    const char* v = std::getenv("KYTY_DS_PERF");
+	    return v && v[0] == '1' && v[1] == '\0';
+	}();
+	if (!Common::PerfStats::Enabled() && !ds_perf) return;
 	static int64_t last_ns = 0;
 	const auto     now_ns  = Common::PerfStats::Detail::MonotonicNs();
 	if (now_ns - last_ns < 1'000'000'000) return;
@@ -785,7 +789,8 @@ static void PollSrtMemo() {
 	              static_cast<unsigned long long>(stats.misses), static_cast<unsigned long long>(stats.stale),
 	              static_cast<unsigned long long>(stats.uncached), static_cast<unsigned long long>(stats.evicted),
 	              static_cast<unsigned long long>(stats.rebased), static_cast<unsigned long long>(stats.rebase_fail));
-	Common::PerfStats::EmitLine(line);
+	if (ds_perf) Log::WriteToConsoleAndLog(std::string(line) + "\n");
+	else Common::PerfStats::EmitLine(line);
 	if (stats.rebase_fail != 0) {
 		const auto why = ShaderRecompiler::IR::TakeRebaseFailures();
 		std::snprintf(line, sizeof(line),
@@ -793,8 +798,10 @@ static void PollSrtMemo() {
 		              static_cast<unsigned long long>(why[0]), static_cast<unsigned long long>(why[1]),
 		              static_cast<unsigned long long>(why[2]), static_cast<unsigned long long>(why[3]),
 		              static_cast<unsigned long long>(why[4]));
-		Common::PerfStats::EmitLine(line);
+		if (ds_perf) Log::WriteToConsoleAndLog(std::string(line) + "\n");
+		else Common::PerfStats::EmitLine(line);
 	}
+	if (!Common::PerfStats::Enabled()) return;
 	if (const auto report = ResourceMemo::TakeMissReport(); !report.empty()) {
 		Common::PerfStats::EmitLine("[perf-memo] misses " + report);
 	}

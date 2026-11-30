@@ -172,7 +172,8 @@ void ReportMaybe() {
         "submits={} work={} batches={} batch_buffers={} fan_on={} fan_off={} "
         "pipe_on={} pipe_off={} pending_deferred={} draw_restart={:.2f}us/{} "
         "draw_prepare={:.2f}us/{} draw_emit={:.2f}us/{} "
-        "pm4_top_samples={} gpu_busy=not_measured pm4_thread_cpu={:.1f}ms/s idle_submits={} idle_min={}\n",
+        "pm4_top_samples={} gpu_busy=not_measured pm4_thread_cpu={:.1f}ms/s idle_submits={} idle_min={} "
+        "draw_shader_lookup={:.2f}us/{} draw_target_lookup={:.2f}us/{}\n",
         EnvEnabled("KYTY_DS_PERF") ? "DS_PERF" : "UFC6_PERF",
         seconds, ms(Site::Pm4), ms(Site::GpuQueueBlocked),
         ms(Site::VkQueueSubmit), calls(Site::VkQueueSubmit), ms(Site::SubmitDrain),
@@ -182,6 +183,8 @@ void ReportMaybe() {
         draw_us(Site::DrawPrimitive), counts[static_cast<size_t>(Site::DrawPrimitive)],
         draw_us(Site::DrawPrepare), counts[static_cast<size_t>(Site::DrawPrepare)],
         draw_us(Site::DrawExecute), counts[static_cast<size_t>(Site::DrawExecute)], sampled_opcodes,
-        ms(Site::Pm4ThreadCpu), idle, SubmitStats::IdleMinWork()));
+        ms(Site::Pm4ThreadCpu), idle, SubmitStats::IdleMinWork(),
+        draw_us(Site::DrawShaderLookup), counts[static_cast<size_t>(Site::DrawShaderLookup)],
+        draw_us(Site::DrawTargetLookup), counts[static_cast<size_t>(Site::DrawTargetLookup)]));
 }
 } // namespace Libs::Graphics::UfcPerf

@@ -2,6 +2,10 @@
 
 > **Diretriz vigente — confirmação explícita do usuário, 27/11/2026:** P8/P(8) foi descartado como modelo de investigação. O único método operacional é V4, por contratos causais locais. Não há obrigação de decidir uma divisão global nem reportar seu intervalo ou status. A documentação histórica abaixo conserva evidências e decisões anteriores, mas seus roteiros, prioridades e estados globais antigos não são instruções vigentes. Os identificadores P8_USE são apenas marcadores técnicos de captura.
 
+## #777 — CPU hot path e retenção de texturas
+
+Captura 30/11-083707, 9745e89. Últimos 25 relatórios: 26.527 work/s, 863 submits/s (775: 24.876 e 1.499); mediana CPU PM4 863,5 ms/s; 87,6% submits oportunistas. RAM disponível final 1375 vs 684 MiB, mas VMA live 6178 vs 6035 MiB, cenas não pareadas; usuário confirmou melhora de RAM, FPS ainda ruim. Descartes 1,7–2,4 GiB/10s; preparação draw domina amostras. Reutilização de metadados do backing sob lock/geração, registro de shaders por epoch, publicação de imagem one-page sem lista intermediária, memo exato CB, retenção adaptativa (1/3/8 ticks) e amostragem de subfases. Nenhuma alteração de conteúdo GPU, spawn, shader ou sincronização; GPU busy não medido, desempenho real pendente. [Contrato e métricas](DEMONS_777_PERFORMANCE_HOTPATH.md).
+
 ## #775 — pressão de RAM e custo PM4 em gameplay normal
 
 Captura 30/11-081713, db8465e, modo 0 sem capturas pesadas. VMA live até 6038 MiB, sampled 3231 MiB, RAM disponível mínima 555 MiB; orçamento soft 4608 MiB. Coletor antecipado específico de texturas limpas e antigas, sem alterar idade de dados GPU; limiar de flush oportunista 32, batching de fila já disponível e preferência prime sem excluir guest. Telemetria leve separa CPU real de wall e conta idle submits. Ganhos e efeito gráfico ainda aguardam execução. Nenhum novo corte causal de spawn. [Evidência, escopo e critérios](DEMONS_775_PERFORMANCE_PRESSURE.md).
