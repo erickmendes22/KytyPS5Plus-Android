@@ -4,7 +4,7 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## Próximo APK — contrato local de materialização
+## Build #802 — contrato local de materialização
 
 A entrada é o mesmo ResourcePlan e a mesma sequência de valores atuais
 fornecidos pelos leitores. O programa aritmético conserva os slots de memo,
@@ -17,15 +17,16 @@ não repete o prefixo; imagens limpas não autorizam prova negativa; limites
 de reentrada escolhem o caminho original antes dos operandos. O ajuste de
 CFG verifica separadamente enumeração limitada e fallback BDA.
 
-Nenhum novo ramo visual eliminado. Integração nativa, auditoria do novo APK
-e validação no aparelho continuam pendentes. Se os contratos locais
-passarem, a decisão seguinte será o tempo total por flip e equivalência
-visual; contagens de uso isoladas não provam ganho. Uma divergência local
+Nenhum novo ramo visual eliminado. A [build #802](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46535218939)
+passou o fast gate, a suíte nativa e o job do APK. O arquivo com core
+`8862100` e versionCode `902` foi assinado, baixado, auditado e disponibilizado.
+A decisão seguinte considera custo agregado, tempo total por flip e
+equivalência visual; contagens de uso isoladas não provam ganho. Uma divergência local
 exige reparar a primeira operação diferente antes de ampliar o escopo.
 
 [Implementação e evidência local](DEMONS_SERIAL_EVALUATION_REVIEW.md).
 
-## Build #801 — contrato ativo de desempenho
+## Build #801 — contrato do lote anterior de desempenho
 
 A recuperação visual e os certificados anteriores permanecem inalterados
 em seu escopo, documentado na versão histórica fixada abaixo. Este lote
@@ -46,7 +47,7 @@ verificado no core `251e6ea`; fast gate e job do APK aprovados. O conjunto
 nativo adicional passou `resource_materialization` e `demons_souls_idle_arm64`,
 mas falhou em `shader_cfg` na recusa do limite inclusivo de indução.
 [Build e testes](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46524518528).
-O próximo resultado local necessário é corrigir o oráculo de CFG: a
+O resultado local encaminhado à #802 foi corrigir o oráculo de CFG: a
 reprodução confirma recusa do plano limitado e uso do fallback BDA
 quando autorizado. O matcher não precisa de alteração; o teste deve
 verificar ambos os modos explicitamente. As novas operações seriais devem preservar

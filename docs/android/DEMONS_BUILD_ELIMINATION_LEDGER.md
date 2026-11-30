@@ -4,7 +4,7 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## Próximo APK — programa SRT e provas de intervalo
+## Build #802 — programa SRT e provas de intervalo
 
 - Base: core `251e6ea`, APK #801. Continuidade publicada em `e4f3c63`, `77d98fa` e `005de6a`, sem builds intermediárias.
 - Contrato ativo: materialização serial preservando resultados, especialização, memo e ordem dos callbacks; provas negativas de geometria vinculadas à mesma geração.
@@ -12,17 +12,19 @@ Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 - Coerência: 640.000 comparações contra oracle por byte e casos determinísticos de aliases/efeitos; controles negativos rejeitam imagem limpa como ausência e epoch posterior à consulta.
 - CFG: a falha da #801 veio de um oracle antigo que não distinguia o fallback BDA válido. A correção conserva o negativo e acrescenta o positivo; não modifica produção.
 - Nenhum novo ramo visual foi eliminado. Os certificados visuais históricos mantêm seus limites originais.
-- A integração nativa final, auditoria do novo APK e captura no aparelho ainda estão pendentes neste registro de preparação.
+- Integração `8862100`: [build #802](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46535218939) concluída com sucesso. Fast gate, 11 CTests de áudio/metadados/memória, quatro CTests de shader e 707 casos compile-only em cada um de dois modos passaram.
+- APK 802 compilado, assinado, baixado e auditado no core `8862100`, versionCode `902`. A assinatura V2 e a revisão nativa foram verificadas; arquivo disponibilizado ao usuário.
+- As provas host e a auditoria de integridade não estabelecem ganho de desempenho nem equivalência visual no aparelho.
 
-Próxima decisão: a integração deve preservar todos os testes aplicáveis e
-a identidade do core. No aparelho, comparar tempo por flip e equivalência
-visual com o mesmo save/câmera/driver. O cache tem custo de miss documentado;
+Próxima decisão: escolher o lote seguinte pelo custo agregado e cobertura
+das operações. Comparar tempo por flip e equivalência visual com o mesmo
+save/câmera/driver. O cache tem custo de miss documentado;
 se o balanço observado for desfavorável, revisar essa operação sem atribuir
 a ela um ganho derivado apenas do benchmark sintético.
 
 [Provas de implementação e limites](DEMONS_SERIAL_EVALUATION_REVIEW.md).
 
-## Build #801 — registro atual do lote serial
+## Build #801 — registro do lote serial anterior
 
 Revisão pública de base: `aabb78e`; a otimização de prontidão foi publicada
 em `029c9b0`. O lote acrescenta a eliminação da cópia temporária da chave
@@ -37,7 +39,7 @@ no memo exato da SRT, preservando o caminho serial.
 - Fast gate e job do APK: aprovados. No conjunto nativo adicional, `resource_materialization` e `demons_souls_idle_arm64` passaram; `shader_cfg` falhou na recusa de limite inclusivo de indução. Os testes compile-only subsequentes não executaram.
 - [Execução da build e testes](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46524518528).
 
-Próxima decisão: corrigir o oráculo antigo de `shader_cfg`, distinguindo
+Decisão encaminhada à #802: corrigir o oráculo antigo de `shader_cfg`, distinguindo
 a recusa do plano limitado e o fallback BDA válido. O matcher rejeita
 corretamente o limite inclusivo; a reprodução nos dois modos não exige
 mudar produção. A continuidade de desempenho exige

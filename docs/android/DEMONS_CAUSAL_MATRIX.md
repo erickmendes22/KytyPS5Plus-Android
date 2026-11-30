@@ -4,17 +4,20 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## Próximo APK — equivalência da materialização serial
+## Build #802 — equivalência da materialização serial
 
 Revisões individuais: `e4f3c63` (oráculo CFG), `77d98fa` (programa SRT) e
 `005de6a` (provas de ausência de imagens). Os três pushes usaram `[skip ci]`
-e não iniciaram workflows. A integração final acrescenta os testes ao CI.
+e não iniciaram workflows. A integração `8862100` acrescentou os testes ao
+CI e gerou somente a [build #802](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46535218939).
+Fast gate, regressões nativas e APK passaram. APK assinado, baixado e
+auditado no core `8862100`, versionCode `902`.
 
 | Operação | Contrato | Prova local | Pendente |
 |---|---|---|---|
-| Programa aritmético SRT | Mesmos valores, memo, specialization e sequência de leitores | Comparação com evaluator original, leitores stateful, falhas, unknown epochs, máscaras e reentrada limitada | Integração nativa e custo no aparelho |
+| Programa aritmético SRT | Mesmos valores, memo, specialization e sequência de leitores | Comparação com evaluator original, leitores stateful, falhas, unknown epochs, máscaras e reentrada limitada; testes integrados da #802 aprovados | Cobertura e custo agregado no aparelho |
 | Intervalo sem imagem | Uma prova negativa exige ausência de qualquer imagem registrada na mesma geração | 640.000 comparações por byte, limites, aliases, efeitos de publicação e dois controles negativos | Cobertura real e balanço de hits/misses no aparelho |
-| Oráculo CFG | Rejeitar enumeração inclusiva sem impedir fallback BDA autorizado | Modos BDA=0/1 isolados; flags de ownership e ausência de enumeração conferidas | Compilação/validação SPIR-V e suíte CFG no CI |
+| Oráculo CFG | Rejeitar enumeração inclusiva sem impedir fallback BDA autorizado | Modos BDA=0/1 isolados; ownership, ausência de enumeração e SPIR-V conferidos; shader_cfg aprovado na #802 | Nenhuma pendência local desse teste; gameplay tem escopo separado |
 
 Contrato ativo: conservar a materialização com os mesmos leitores e dados
 atuais. Os resultados são certificados host das operações exercitadas;
@@ -45,7 +48,7 @@ adicional falhou em `shader_cfg` na recusa do limite inclusivo de indução;
 `resource_materialization` e `demons_souls_idle_arm64` passaram.
 [Build e testes](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46524518528).
 
-Próxima decisão: atualizar a regressão de CFG para distinguir a recusa
+Decisão encaminhada à #802: atualizar a regressão de CFG para distinguir a recusa
 do plano limitado e o fallback BDA válido. A reprodução nos dois modos
 confirmou que o matcher de limites permanece correto. A próxima
 otimização serial precisa conservar resultados e sequência de leitores.

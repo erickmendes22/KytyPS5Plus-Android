@@ -109,3 +109,12 @@ O lote seguinte está documentado em
 As revisões individuais `e4f3c63`, `77d98fa` e `005de6a` preservam builds
 apenas na integração final. O ganho de cada operação no aparelho permanece
 separado de sua prova host e do resultado de compilação.
+
+A integração `8862100` gerou a
+[build #802](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46535218939),
+concluída com sucesso no fast gate, na suíte nativa adicional e no job do APK.
+O caso de CFG passou com recusa de enumeração inclusiva e fallback BDA
+verificados separadamente, incluindo SPIR-V. O APK foi assinado, baixado e
+auditado no core completo `886210088950725f4a21d782559660bf167a45c2`,
+versionCode `902`. Esse resultado certifica a integração e a integridade;
+o custo agregado e a equivalência no aparelho orientam o lote seguinte.

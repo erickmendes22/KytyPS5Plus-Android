@@ -41,10 +41,11 @@ especialização, ordem e conteúdo dos callbacks, prefixo de falha, unknown
 epochs, memo compartilhado, reentrada, máscaras, bitfields e limites. Uma
 cadeia com 12 fronteiras exercita o orçamento de quatro programas.
 
-O teste focado passou com o limitador final. A suíte existente
-`ResourceMaterializationTests` passou antes da adição desse limitador; o teste
-focado cobre o comportamento acrescentado. A validação nativa integrada da
-revisão final e a execução no aparelho permanecem etapas separadas.
+O teste focado passou com o limitador final. A revisão integrada da build
+#802 também passou `shader_cfg`, `resource_materialization`,
+`srt_arithmetic_program` e `demons_souls_idle_arm64`. Os dois comandos
+compile-only executaram 707 casos cada, em defaults e fast paths.
+A execução no aparelho permanece uma etapa separada dessas provas host.
 
 Benchmark host GCC 14.2, `-O2`: medianas de sete rodadas alternadas, com
 120.000 materializações por rodada, tabelas rotativas e callback sintético.
@@ -132,3 +133,28 @@ que exige rejeição e acrescenta outro com BDA=1 que verifica ausência de
 enumeração, gravação indireta, flags de ownership, materialização e SPIR-V.
 O matcher de produção não foi alterado. Os modos ficam isolados nos filhos,
 preservando o ambiente dos demais testes.
+
+## Integração e entrega da #802
+
+As revisões `e4f3c63` (teste CFG), `77d98fa` (programa SRT) e `005de6a`
+(intervalos sem imagem) foram publicadas separadamente com `[skip ci]`.
+Nenhuma iniciou workflow. A integração `8862100` iniciou somente a
+[build #802](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46535218939),
+que terminou com sucesso nos três jobs: fast gate, regressões nativas e APK.
+Além dos quatro CTests de shader acima, os 11 CTests de áudio, metadados e
+memória passaram. O fast gate incluiu o teste de intervalos com contadores
+Android compilados no host.
+
+O APK foi compilado, assinado, baixado e auditado. O core empacotado é
+`886210088950725f4a21d782559660bf167a45c2`, pacote `com.kytyps5.plus`,
+versão `0.1.0`, versionCode `902`, ABI `arm64-v8a`.
+A assinatura V2 foi verificada com ApkVerifier oficial e o certificado
+esperado do projeto. O arquivo de 18.679.718 bytes tem SHA256
+`09a374cfa5155786d738689dc042c18e61a0570cce2e14db0ba3229defac0215`,
+coincidente com o registrado pelo job do APK. A auditoria distingue os
+hashes do estágio nativo anterior ao strip das bibliotecas finais e confere
+a transformação com o log real dessa build.
+
+Compilação, testes e assinatura não certificam ganho de desempenho nem
+equivalência visual. O próximo lote deve ser escolhido pelo custo agregado
+das operações e sua cobertura observada, conservando os contratos locais.
