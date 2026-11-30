@@ -1633,8 +1633,70 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 	if (m_program.control_flow.empty()) {
 		active.clear();
 		flat.resize(m_program.srt_reads.size());
-		for (uint32_t slot = 0; slot < m_program.srt_reads.size(); ++slot) {
-			if (!refresh(slot)) return false;
+		// Batch immutable-address scalar rows only when the owner certifies
+		// the entire span as CPU-backed and mapped. All other rows retain
+		// the original ordered callbacks, including GPU-owned or sparse data.
+		const bool batch_clean = m_runtime.read_clean_memory != nullptr &&
+		    m_runtime.mapped != nullptr && !SrtThreadReaderActive() &&
+		    m_clean_evaluator == nullptr && !m_program.capture_specialization_reads &&
+		    m_program.source_reads.empty() && m_runtime.indirect_args_address == 0 &&
+		    m_program.srt_direct_reads.size() == m_program.srt_reads.size();
+		const auto group = [&](uint32_t slot) -> uint32_t {
+			if (!batch_clean) return 0;
+			const auto& first = m_program.srt_direct_reads[slot];
+			const auto fixed = [](Value v) {
+				v = v.Resolve();
+				const auto* inst = v.TryInstruction();
+				return v.IsImmediate() || (inst != nullptr && inst->GetOpcode() == ValueOpcode::GetUserData);
+			};
+			if (!first.inst || !fixed(first.low) || !fixed(first.high)) return 0;
+			std::array<uint32_t, 16> indices {};
+			m_context.values.resize(m_program.evaluation_value_count);
+			uint32_t count = 0;
+			for (; count < indices.size() && slot + count < m_program.srt_reads.size(); ++count) {
+				const auto& d = m_program.srt_direct_reads[slot + count];
+				const auto& read = m_program.srt_reads[slot + count];
+				if (!d.inst || d.low != first.low || d.high != first.high ||
+				    d.relative != first.relative + static_cast<int64_t>(count) * 4 ||
+				    read.flat_offset >= flat.size() ||
+				    (m_program.srt_clean_slots.size() == m_program.srt_reads.size() &&
+				     m_program.srt_clean_slots[slot + count] != 0)) break;
+				const auto index = d.inst->EvaluationIndex(m_program.evaluation_value_count);
+				if (index >= m_context.values.size() ||
+				    (m_context.values[index].generation & ~uint64_t{3}) == m_context.generation ||
+				    std::find(indices.begin(), indices.begin() + count, index) != indices.begin() + count) break;
+				indices[count] = index;
+			}
+			if (count < 2) return 0;
+			uint64_t low = 0, high = 0, address = 0;
+			if (!EvaluateWide(first.low, low) || !EvaluateWide(first.high, high)) return 0;
+			const uint64_t base = ((high << 32u) | static_cast<uint32_t>(low)) & AddressMask;
+			if (!AddSignedAddress(base & ~uint64_t{3}, first.relative, address) ||
+			    address < GUEST_MEMORY_MIN || address > AddressMask - (count * 4u - 1u) ||
+			    address % 4096u + count * 4u > 4096u) return 0;
+			const auto mapped = t_read_source && m_runtime.mapped == LoggedMapped
+			    ? t_read_source->mapped : m_runtime.mapped;
+			std::array<uint32_t, 16> words {};
+			if (!mapped(address, count * 4u) ||
+			    !m_runtime.read_clean_memory(m_runtime.userdata, address, std::span(words).first(count))) return 0;
+			// Record precisely the bytes actually consumed. A clean batch does
+			// not go through LoggedOrdinaryRead; the read log must still see it.
+			LogAccess(SrtReadLog::Kind::Mapped, address, nullptr, count * 4u, true);
+			LogAccess(SrtReadLog::Kind::Ordinary, address, words.data(), count * 4u, true);
+			for (uint32_t i = 0; i < count; ++i) {
+				flat[m_program.srt_reads[slot + i].flat_offset] = words[i];
+				m_context.values[indices[i]].value = words[i];
+				m_context.values[indices[i]].generation = m_context.generation;
+			}
+			return count;
+		};
+		for (uint32_t slot = 0; slot < m_program.srt_reads.size();) {
+			const auto batched = group(slot);
+			if (batched != 0) slot += batched;
+			else {
+				if (!refresh(slot)) return false;
+				++slot;
+			}
 		}
 		return true;
 	}

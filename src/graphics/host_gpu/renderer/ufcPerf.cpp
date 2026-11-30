@@ -20,6 +20,8 @@ std::atomic<uint64_t> g_batches{0}, g_batch_buffers{0};
 std::atomic<uint64_t> g_fan_on{0}, g_fan_off{0};
 std::atomic<uint64_t> g_pipeline_on{0}, g_pipeline_off{0};
 std::atomic<uint64_t> g_pending_deferred{0}, g_idle_submits{0};
+std::array<std::atomic<uint64_t>, static_cast<size_t>(SpecResult::Count)> g_spec{};
+std::atomic<uint64_t> g_bind_issued{0}, g_bind_skipped{0};
 // Only sampled PM4 handler time, not guest waits or GPU execution time.
 std::array<std::atomic<uint64_t>, 256> g_pm4_opcode_ns {};
 std::array<std::atomic<uint64_t>, 256> g_pm4_opcode_samples {};
@@ -180,6 +182,12 @@ void NotePipeline(bool on) {
     if (!Enabled()) return;
     (on ? g_pipeline_on : g_pipeline_off).fetch_add(1, std::memory_order_relaxed);
 }
+void NoteSpeculative(SpecResult result) {
+    if (DsCostsEnabled()) g_spec[static_cast<size_t>(result)].fetch_add(1, std::memory_order_relaxed);
+}
+void NoteStateBind(bool skipped) {
+    if (DsCostsEnabled()) (skipped ? g_bind_skipped : g_bind_issued).fetch_add(1, std::memory_order_relaxed);
+}
 void ReportMaybe() {
     if (!Enabled()) return;
     const auto now = NowNs();
@@ -211,6 +219,12 @@ void ReportMaybe() {
     const auto pipeoff = g_pipeline_off.exchange(0, std::memory_order_relaxed);
     const auto deferred = g_pending_deferred.exchange(0, std::memory_order_relaxed);
     const auto idle = g_idle_submits.exchange(0, std::memory_order_relaxed);
+    if (DsCostsEnabled()) {
+        const auto take = [](SpecResult r) { return g_spec[static_cast<size_t>(r)].exchange(0, std::memory_order_relaxed); };
+        Log::WriteToConsoleAndLog(fmt::format("[DS_PARALLEL] submitted={} used={} late={} rejected={} binds_issued={} binds_skipped={}\n",
+            take(SpecResult::Submitted), take(SpecResult::Used), take(SpecResult::Late), take(SpecResult::Rejected),
+            g_bind_issued.exchange(0, std::memory_order_relaxed), g_bind_skipped.exchange(0, std::memory_order_relaxed)));
+    }
     // Top opcode handler samples are a direct CPU-work attribution, unlike
     // queue-submit time which is on another thread. Show the sample count
     // to distinguish a genuine hot opcode from one rare, expensive call.

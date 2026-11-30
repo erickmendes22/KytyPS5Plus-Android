@@ -324,6 +324,10 @@ class LaunchArgsTest {
         val normal = DemonsSoulsDiagnosticArgs.append(base, fullPixelTrace = false, perFaceBias = false)
         assertEquals(1, normal.count { it == "KYTY_SRT_MEMO=1" })
         assertEquals(1, normal.count { it == "KYTY_DS_SRT_EXACT=1" })
+        assertEquals(1, normal.count { it == "KYTY_DS_SRT_PARALLEL=1" })
+        assertEquals(1, normal.count { it == "KYTY_GPU_FAN_WORKERS=3" })
+        assertEquals(1, normal.count { it == "KYTY_DS_PIPE_STATE=1" })
+        assertEquals(1, normal.count { it == "KYTY_DS_PENDING_NOWAIT=1" })
         assertEquals(1, normal.count { it == "KYTY_GPU_FAN=0" })
         assertEquals(false, normal.any { it.startsWith("KYTY_GPU_PIPELINE=") })
         val normalEnv = normal.indices.filter { normal[it] == "--env" }.map { normal[it + 1] }

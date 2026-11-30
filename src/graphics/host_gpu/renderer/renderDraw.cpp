@@ -5004,7 +5004,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		}
 	}
 
-	vk_buffer.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline.pipeline);
+	buffer.BindGraphicsPipeline(pipeline.pipeline);
 	if (!draw.IsIndexed()) {
 		SetDrawDebugPhase(buffer, submit_id, draw, 0x500u);
 	}
@@ -5073,7 +5073,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 			vk_buffer.setDepthTestEnable(false);
 			vk_buffer.setStencilTestEnable(false);
 			for (uint32_t i=0; i<geometry_replay.size(); ++i) {
-				vk_buffer.bindPipeline(vk::PipelineBindPoint::eGraphics,geometry_replay[i]);
+				buffer.BindGraphicsPipeline(geometry_replay[i]);
 				if (ds_per_face_bias) vk_buffer.setCullMode(i == 2 ? vk::CullModeFlags {} : base_cull);
 				vk_buffer.beginQuery(geometry.pool,geometry_replay_first+i,vk::QueryControlFlagBits::ePrecise);
 				issue_draw();
@@ -5082,7 +5082,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 			if (ds_per_face_bias) vk_buffer.setCullMode(base_cull);
             // Same keep-discard module, with independent late tests, never
             // modifying depth, stencil or color. Restore all dynamic state.
-            vk_buffer.bindPipeline(vk::PipelineBindPoint::eGraphics,geometry_replay[1]);
+            buffer.BindGraphicsPipeline(geometry_replay[1]);
             vk_buffer.setStencilWriteMask(vk::StencilFaceFlagBits::eFrontAndBack,0);
             for(uint32_t q=3;q<9;++q){
                 vk_buffer.setDepthTestEnable((q==3 || q==5 || q>=6) && state.depth_info.depth_test_enable);
@@ -5098,11 +5098,11 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 			vk_buffer.setDepthWriteEnable(state.depth_info.depth_write_enable);
 			vk_buffer.setDepthTestEnable(state.depth_info.depth_test_enable);
 			vk_buffer.setStencilTestEnable(state.depth_info.stencil_test_enable);
-			vk_buffer.bindPipeline(vk::PipelineBindPoint::eGraphics,pipeline.pipeline);
+			buffer.BindGraphicsPipeline(pipeline.pipeline);
 		}
 		if (material_query_pool) {
 			const auto measure = [&](uint32_t query, vk::Pipeline replay, vk::CompareOp compare) {
-				vk_buffer.bindPipeline(vk::PipelineBindPoint::eGraphics, replay);
+				buffer.BindGraphicsPipeline(replay);
 				vk_buffer.setDepthCompareOp(compare);
 				vk_buffer.beginQuery(material_query_pool, query, vk::QueryControlFlagBits::ePrecise);
 				issue_draw();
@@ -5119,7 +5119,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 			                              dynamic_state.stencil_front_write_mask);
 			vk_buffer.setStencilWriteMask(vk::StencilFaceFlagBits::eBack,
 			                              dynamic_state.stencil_back_write_mask);
-			vk_buffer.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline.pipeline);
+			buffer.BindGraphicsPipeline(pipeline.pipeline);
 		}
 		// With no face culling, a single VkPipeline cannot assign independent
 		// polygon offset to each face. Split only depth-only draws without

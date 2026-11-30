@@ -791,6 +791,10 @@ static void PollSrtMemo() {
 	              static_cast<unsigned long long>(stats.rebased), static_cast<unsigned long long>(stats.rebase_fail));
 	if (ds_perf) Log::WriteToConsoleAndLog(std::string(line) + "\n");
 	else Common::PerfStats::EmitLine(line);
+	if (ds_perf) {
+		std::snprintf(line, sizeof(line), "[DS_MEMO] prepared=%llu budget_bytes=%llu budget_refused=%llu", static_cast<unsigned long long>(stats.prepared), static_cast<unsigned long long>(stats.budget_bytes), static_cast<unsigned long long>(stats.budget_refused));
+		Log::WriteToConsoleAndLog(std::string(line) + "\n");
+	}
 	if (stats.rebase_fail != 0) {
 		const auto why = ShaderRecompiler::IR::TakeRebaseFailures();
 		std::snprintf(line, sizeof(line),

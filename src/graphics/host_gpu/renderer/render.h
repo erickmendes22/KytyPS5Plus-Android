@@ -180,6 +180,7 @@ public:
 	// The secondary command buffer of the open render pass; valid only between BeginRendering
 	// and the next EndRendering.
 	[[nodiscard]] vk::CommandBuffer PassHandle() const;
+	void BindGraphicsPipeline(vk::Pipeline pipeline) const;
 	[[nodiscard]] GraphicContext&   GetGraphics() const noexcept { return m_graphics; }
 	[[nodiscard]] RenderContext&    GetContext() const noexcept { return m_context; }
 	// KYTY_GPU_PIPELINE: a record-thread job reads the registers of its item's snapshot, never the
@@ -235,6 +236,7 @@ private:
 	mutable uint32_t    m_pass_draws   = 0;
 	mutable uint64_t    m_pass_indices = 0;
 	mutable uint64_t    m_pass_serial  = 0;
+	mutable vk::Pipeline m_pass_pipeline = nullptr;
 	bool                m_hoist_barriers = false;
 	GpuTimer&           m_timer;
 	HW::Context*        m_registers   = nullptr;

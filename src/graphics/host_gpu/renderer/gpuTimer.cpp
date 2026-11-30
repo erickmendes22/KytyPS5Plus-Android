@@ -128,6 +128,8 @@ uint32_t ParseCrumbKinds(const char* spec) {
 
 GpuTimer::GpuTimer(GraphicContext& graphics, MasterSemaphore& master)
     : m_graphics(graphics), m_master(master) {
+	// Upstream tarek369/KytyPS5-Android 5859e35: optional zero-timestamp A/B run.
+	if (EnvLong("KYTY_GPU_TIMER", 1) == 0) return;
 	m_light = !Common::PerfStats::Enabled() && UfcPerf::DsCostsEnabled();
 	if ((!Common::PerfStats::Enabled() && !m_light) || graphics.queue_family == static_cast<uint32_t>(-1)) {
 		return;

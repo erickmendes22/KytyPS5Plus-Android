@@ -21,6 +21,7 @@
 #include <bit>
 #include <cstring>
 #include <cstdlib>
+#include "graphics/host_gpu/renderer/ufcPerf.h"
 namespace Libs::Graphics {
 
 CommandBuffer::CommandBuffer(CommandScheduler& scheduler)
@@ -77,7 +78,21 @@ bool CommandBuffer::DefersRenderPasses() const {
 	return deferred;
 }
 
+// Inspired by upstream tarek369/KytyPS5-Android 3f5c464 (Jetsku state shadow).
+// Track only graphics pipeline state within the current pass command buffer.
+void CommandBuffer::BindGraphicsPipeline(vk::Pipeline pipeline) const {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_DS_PIPE_STATE");
+		return value && value[0] == '1' && value[1] == '\0';
+	}();
+	const bool skip = enabled && m_pass_pipeline == pipeline;
+	if (!skip) PassHandle().bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
+	m_pass_pipeline = pipeline;
+	if (enabled) UfcPerf::NoteStateBind(skip);
+}
+
 void CommandBuffer::Begin() {
+	m_pass_pipeline = nullptr;
 	EXIT_IF(m_rendering || IsInvalid());
 	auto buffer = Handle();
 
@@ -140,6 +155,7 @@ void CommandBuffer::BeginRendering(const RenderState& state) const {
 	m_render_state = state;
 	m_rendering    = true;
 	m_pass_serial++;
+	m_pass_pipeline = nullptr;
 }
 
 void CommandBuffer::BeginPassBuffer(const RenderState& state) const {
@@ -286,6 +302,7 @@ void CommandBuffer::EndRendering(PassEnd reason) const {
 	m_pass_shader  = 0;
 	m_pass_draws   = 0;
 	m_pass_indices = 0;
+	m_pass_pipeline = nullptr;
 	m_rendering    = false;
 	m_render_state = {};
 	OrderPassBeforeLaterWork();

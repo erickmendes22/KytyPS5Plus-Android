@@ -2597,9 +2597,25 @@ bool TextureCache::HasCachedImageOverlap(uint64_t address, uint64_t size) {
 	std::scoped_lock lock {m_lock};
 	constexpr uint64_t Page = 4096;
 	const auto page = address / Page;
-	const auto& empty = m_empty_image_pages[(page ^ (page >> 10u)) & 1023u];
-	if (size <= 64 && address % Page + size <= Page &&
-	    empty.page == page && empty.epoch == m_image_registration_epoch) return false;
+	auto& empty = m_empty_image_pages[(page ^ (page >> 10u)) & 1023u];
+	if (size <= 64 && address % Page + size <= Page) {
+		if (empty.page == page && empty.epoch == m_image_registration_epoch) return false;
+		ImagePageTable::PageRange pages{};
+		if (ImagePageTable::TryGetPageRange(page * Page, Page, pages) &&
+		    pages.last_exclusive - pages.first == 1) {
+			bool occupied = false;
+			if (const auto* owners = m_image_page_table.Find(pages.first)) {
+				for (const auto id: *owners) {
+					const auto* owner = m_slot_images.try_get(id);
+					if (!owner || !owner->registered) continue;
+					if (owner->Overlaps(address, size, false)) return true;
+					occupied |= owner->Overlaps(page * Page, Page, false);
+				}
+			}
+			if (!occupied) empty = {page, m_image_registration_epoch};
+			return false;
+		}
+	}
 	for (const auto id: FindImagesInRegion(address, size, false)) {
 		const auto* owner = m_slot_images.try_get(id);
 		if (owner != nullptr && owner->registered) return true;

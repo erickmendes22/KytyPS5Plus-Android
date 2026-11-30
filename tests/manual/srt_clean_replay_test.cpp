@@ -32,7 +32,10 @@ int main() {
     };
     auto mapped = [&](uint64_t, uint64_t) { ++probes; return is_mapped; };
     assert(MatchCleanSrtLog(log, read, mapped));
-    assert(copies == 1 && probes == 16);
+    assert(copies == 1 && probes == 1);
+    // A mapped union can fail on a mapping boundary even when all scalars map.
+    auto scalar_mapped = [&](uint64_t, uint64_t size) { return size == 4; };
+    assert(MatchCleanSrtLog(log, read, scalar_mapped));
     backing[7] ^= 1;
     assert(!MatchCleanSrtLog(log, read, mapped));
     backing[7] ^= 1;

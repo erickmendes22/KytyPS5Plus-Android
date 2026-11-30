@@ -2,6 +2,19 @@
 
 > **Diretriz vigente — confirmação explícita do usuário, 27/11/2026:** P8/P(8) foi descartado como modelo de investigação. O único método operacional é V4, por contratos causais locais. Não há obrigação de decidir uma divisão global nem reportar seu intervalo ou status. A documentação histórica abaixo conserva evidências e decisões anteriores, mas seus roteiros, prioridades e estados globais antigos não são instruções vigentes. Os identificadores P8_USE são apenas marcadores técnicos de captura.
 
+## Pós-789 — seis frentes, prioridade ao SRT/coerência/paralelismo
+
+Captura 30/11-142910, build 789: 3,272 flips/s vs 3,063 na 787 (+6,8%, janelas de alta carga não pareadas); CPU PM4 234,5 ms/flip, timeline 55,4 ms/flip, SRT 73,6, coherent_read 66,4, other PM4 68,5, buffers 26,8. Memo: 1.011.552 hits, 755.178 misses, 45.310 stale, 828.774 uncached, 703.283 evictions. mesh_ring=0 em todos os 10 relatórios de memória. VMA final 6131 MiB; RAM disponível 1125 MiB. Não equivale ao FPS do HUD; GPU busy não medido.
+
+- P1: preparação especulativa de vertex/tessellation em até três workers enquanto o owner prepara pixel. Sem esperar pelo worker; validar plano, entrada e log exato no owner, incluindo propriedade nativa, ou usar materialização original. Fan-out front/back antigo permanece desligado.
+- P2: chave exata baseada na união de SGPRs consumidos (crescimento invalida entradas), até 32 entradas por fonte e orçamento global estimado de 48 MiB de payload; hits preservados durante cooldown. Não rebasear.
+- P3: agrupar leitura/mapeamento contíguos de até 64 B, página única, sem ownership nativo; fallback original. Memo geométrico de imagens somente sob lock/epoch.
+- P4: shadow apenas de bind graphics pipeline no mesmo passe, com reset no início/fim; inclui draws de replay. Não altera dispatch indireto ou conteúdo de argumentos.
+- P5: não bloquear PopDrawOperations por cleanup regular atrás de callback prioritário; Finish/Wait/drain preservados. Opt-out de timestamps para A/B, amostra leve mantida por padrão.
+- P6: orçamento memo + lookup de overlap de imagens. Sem evicção agressiva de imagens escritas pela GPU.
+
+Referências: tarek369/KytyPS5-Android 77c5a50 (30/11), 73853cad (três workers), 3f5c464 (shadow, ideia Jetsku/int22), 5859e35 (timestamps). Mesh merge de93ec8/8491cd4 reservado para cargas com mesh ativo; CapyPS5 37067b2 e 780831b (ResourceTracking) revisados, sem transplante indiscriminado; framegen não é aumento de FPS real. Novos contadores DS_PARALLEL/DS_MEMO; conferir flips, CPU/flip, hit rate, rejeições, memória e estabilidade. Sem novo corte causal de spawn; escopo desempenho. Meta 10 FPS não impede entrega de APK.
+
 ## Pós-787 — reutilização exata de SRT coerente
 
 Captura 30/11-133807, build 787: 141 flips/46,038 s em 9 janelas de alta carga (3,063/s); #786 140/51,135 s (2,738/s). SRT 77,8 e coherent_read 75,4 ms/flip. Comparação não pareada, flips não equivalem necessariamente ao FPS do HUD. GPU busy não medido. O memo original não registra callbacks ordinários, portanto não reaproveita essas materializações. Novo replay exato específico para DS: chave de user data integral, base e dispatch, sem rebase, acessos originais registrados, validação de mapeamentos e bytes atuais e ausência de ownership nativo; caso contrário, caminho coerente original. Agrupa apenas leituras contíguas limpas da mesma classe, até 64 bytes e mesma página. Limites: 8 entradas por fonte, 4 KiB de valores, 1024 registros, pausa adaptativa para fontes voláteis. Fan-out existente não certifica ownership de imagem, portanto permanece desativado para DS. Sem mudanças em iluminação, save ou resolução. Nenhum novo corte causal de spawn: escopo é desempenho. Ganho em gameplay a medir após entrega, não condição de entrega.

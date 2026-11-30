@@ -32,6 +32,9 @@ void NoteIdleSubmit();
 // and command emission in the UFC6 gameplay's hot DRAW_INDEX_2 handler.
 [[nodiscard]] bool SampleDrawPath();
 void NotePm4Handler(uint32_t opcode, uint64_t duration_ns);
+enum class SpecResult : uint8_t { Submitted, Used, Late, Rejected, Count };
+void NoteSpeculative(SpecResult result);
+void NoteStateBind(bool skipped);
 void ReportMaybe();
 enum class Stage : uint8_t { Other, Pipeline, Materialize, SrtWalk, Variant, CoherentRead,
                              Buffers, Images, Descriptors, IndirectFixup, Flush, Wait, Count };

@@ -77,6 +77,10 @@ struct WalkJob {
 	uint64_t                               indirect_args_address = 0;
 	IR::SrtAddressProbe                    mapped                = nullptr; // thread-safe probe
 	std::shared_ptr<const WalkReader::View> view; // the GPU-modified bytes as of submission
+	// DS same-draw speculation: explicit backing context and exact replay log.
+	// The recorder verifies every consumed byte and current ownership before use.
+	const WalkContext* speculative_context = nullptr;
+	IR::SrtReadLog exact_log;
 
 	// Outputs (the walking thread; read after TakeOrWait()).
 	IR::ResourceSnapshot       resources;
@@ -222,6 +226,8 @@ public:
 	WalkPool& operator=(const WalkPool&) = delete;
 
 	void Submit(std::shared_ptr<WalkJob> job);
+	// No unbounded queue or owner-thread wait for speculative work.
+	bool TrySubmitSpeculative(std::shared_ptr<WalkJob> job);
 	// One lock and one wake-up for an item's jobs.
 	void SubmitBatch(std::vector<std::shared_ptr<WalkJob>>& jobs);
 	// Keeps `workers` threads (1..kMaxWorkers); call between items.

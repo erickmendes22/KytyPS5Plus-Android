@@ -30,11 +30,23 @@ public:
 		uint64_t evicted  = 0; // entries replaced by a new key (slots full)
 		uint64_t rebased  = 0; // hits whose base addresses were patched (ResourceMemoRebase.h)
 		uint64_t rebase_fail = 0; // hits that could not be rebased: walked
+		uint64_t prepared = 0, budget_bytes = 0, budget_refused = 0;
 	};
 
-	// Same contract as MaterializeResources.
+	ResourceMemo() = default;
+	~ResourceMemo();
+	ResourceMemo(const ResourceMemo&) = delete;
+	ResourceMemo& operator=(const ResourceMemo&) = delete;
+	// A speculative result can only be consumed on a cache miss. Its callback
+	// runs on the owner thread and must verify the complete read log first.
+	struct Prepared {
+		void* context = nullptr;
+		bool (*take)(void*, SrtReadLog&, ResourceSnapshot&, ResourceSpecialization&) = nullptr;
+	};
 	bool Materialize(const ResourcePlan& plan, const SrtRuntime& runtime, ResourceSnapshot& snapshot,
-	                 ResourceSpecialization& specialization);
+	                 ResourceSpecialization& specialization, const Prepared* prepared = nullptr);
+	// Owner-thread hint: a cached key is cheaper to validate than scheduling another walk.
+	bool HasExactKey(const SrtRuntime& runtime);
 
 	[[nodiscard]] size_t Size() const { return m_entries.size(); }
 
@@ -62,6 +74,7 @@ private:
 		ResourceSnapshot       snapshot;
 		ResourceSpecialization specialization;
 		bool                   referenced = false; // hit since the clock hand last passed
+		size_t                 exact_charge = 0;
 		std::vector<DescriptorValue> value_raw;    // raw values of the value sources
 		std::vector<uint8_t>         value_active; // active sources of the walk (empty = all)
 	};
@@ -76,6 +89,7 @@ private:
 	// A free slot: a new one below the limit, else the clock's choice (unindexed first).
 	uint32_t Victim();
 	void     Forget(uint32_t index);
+	void     ClearEntries();
 
 	// Union of the user-data words the walks of this source read; keys hold these words only.
 	std::vector<uint64_t>  m_user_data_words;
