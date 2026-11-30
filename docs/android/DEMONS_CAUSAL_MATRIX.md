@@ -2,6 +2,10 @@
 
 > **Diretriz vigente — confirmação explícita do usuário, 27/11/2026:** P8/P(8) foi descartado como modelo de investigação. O único método operacional é V4, por contratos causais locais. Não há obrigação de decidir uma divisão global nem reportar seu intervalo ou status. A documentação histórica abaixo conserva evidências e decisões anteriores, mas seus roteiros, prioridades e estados globais antigos não são instruções vigentes. Os identificadores P8_USE são apenas marcadores técnicos de captura.
 
+## #774 — posição incorreta presente no save real (R5)
+
+USR-DATA fornecido pelo usuário íntegro (CRC/FNV, 14.313 bytes), MAPUID 0x08000000, placed=1, XYZ=(20,10,-20), W=0. X invertido corresponde exatamente ao X/Z da queda. Metadado do ZIP 27/11 precede 774 de 29/11. Replay x86 nativo do caminho saved-position de 0x795350 com bytes reais: 4/4 original e 4/4 recuperação publicam vetores exatos. Cópia recuperada para usuário usa spawn do MSB e checksum válido, 23 bytes alterados apenas nos vetores/checksum; demais membros intactos. Serializer e três callers do setter identificados, incluindo histórico circular. Prova do operando salvo, não da origem histórica da posição nem de correção de gameplay. Sem nova build ou alteração automática de saves. [Auditoria R5](DEMONS_774_ACTUAL_SAVE_RECOVERY.md).
+
 ## #774 — queda acelerada e prioridade da posição salva
 
 53/53 comparações das seis palavras XYZ entre backing e GPU coincidem; 45/53 buffers inteiros iguais. Queda quadrática dos dois primeiros registros entre f331–349 (segunda diferença ≈ −0,098/frame²), inimigos permanecem próximos da altura original. Replay x86 nativo de 0x795350 com MSB real e containers sintéticos passou 20 controles, duas vezes. A leitura original de save em 0x27e84–0x28072 ativa +be0 e tem prioridade sobre o seletor do mapa; outras fontes continuam possíveis. Os 16 ZIPs não contêm USR-DATA e os flags runtime não foram registrados. Certificado local, não prova do produtor real nem correção de gameplay. [Auditoria de transição](DEMONS_774_TRANSITION_PRECEDENCE.md).
