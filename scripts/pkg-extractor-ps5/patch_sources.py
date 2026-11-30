@@ -235,3 +235,105 @@ assert 'renameTo(' not in s and 'Files.move(' not in s
 assert 'NativeBridge.extractPs5(path, dest)' not in s
 engine.write_text(s)
 print("PS4/PS5 direct per-game extraction installed: no shared app0, moves or copying.")
+
+# PS4 and PS5 have different top-level signatures. CNT is PS4; the
+# PS5 FIH image may contain CNT metadata at a nonzero embedded offset.
+# Test the actual Java classifier on the build host before compiling APK.
+import subprocess
+import tempfile
+
+engine = app/'app/src/main/java/com/example/pkgextractor/Engine.kt'
+s = engine.read_text()
+begin = s.index('    private fun isPs5(path: String): Boolean')
+end = s.index('    private fun safeGameFolder(', begin)
+s = s[:begin] + '    private fun isPs5(path: String): Boolean = PkgPlatform.isPs5(path)\n\n' + s[end:]
+assert s.count('        val ps5 = isPs5(path)\n') == 1
+s = s.replace('        val ps5 = isPs5(path)\n', '', 1)
+assert s.count('        val root = File(dest)\n') == 1
+# Reject invalid input before creating an output directory.
+s = s.replace('        val root = File(dest)\n',
+              '        val ps5 = isPs5(path)\n        val root = File(dest)\n', 1)
+s = s.replace('import java.io.FileInputStream\n', '', 1)
+engine.write_text(s)
+
+platform = engine.with_name('PkgPlatform.java')
+platform.write_text('''package com.example.pkgextractor;
+
+import java.io.DataInputStream;
+import java.io.EOFException;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+
+final class PkgPlatform {
+    private PkgPlatform() {}
+
+    static boolean isPs5(String path) throws IOException {
+        try (InputStream input = new FileInputStream(path)) {
+            return isPs5(input);
+        }
+    }
+
+    static boolean isPs5(InputStream input) throws IOException {
+        final int magic;
+        try {
+            magic = new DataInputStream(input).readInt();
+        } catch (EOFException e) {
+            throw new IOException("Incomplete PKG header", e);
+        }
+        if (magic == 0x7F464948) return true;  // FIH: PS5
+        if (magic == 0x7F434E54) return false; // CNT: PS4
+        throw new IOException(String.format("Unrecognized PKG magic: %08X", magic));
+    }
+}
+''')
+
+with tempfile.TemporaryDirectory(prefix='pkg-platform-test-') as tmp:
+    tmp = Path(tmp)
+    test = tmp/'PkgPlatformTest.java'
+    test.write_text('''package com.example.pkgextractor;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+public final class PkgPlatformTest {
+    private static void require(boolean condition) {
+        if (!condition) throw new AssertionError("Incorrect platform routing");
+    }
+
+    private static void reject(byte[] header) throws Exception {
+        try {
+            PkgPlatform.isPs5(new ByteArrayInputStream(header));
+            throw new AssertionError("Invalid header accepted");
+        } catch (IOException expected) {}
+    }
+
+    public static void main(String[] args) throws Exception {
+        byte[] ps4 = {0x7f, 'C', 'N', 'T'};
+        byte[] ps5 = {0x7f, 'F', 'I', 'H'};
+        require(!PkgPlatform.isPs5(new ByteArrayInputStream(ps4)));
+        require(PkgPlatform.isPs5(new ByteArrayInputStream(ps5)));
+        reject(new byte[] {0x7f, 'C', 'N'});
+        reject(new byte[] {0, 0, 0, 0});
+        reject(new byte[0]);
+        Path pkg = Files.createTempFile("header", ".pkg");
+        try {
+            Files.write(pkg, ps4);
+            require(!PkgPlatform.isPs5(pkg.toString()));
+            Files.write(pkg, ps5);
+            require(PkgPlatform.isPs5(pkg.toString()));
+        } finally {
+            Files.deleteIfExists(pkg);
+        }
+        System.out.println("PS4 CNT / PS5 FIH classification regression tests passed");
+    }
+}
+''')
+    subprocess.run(['javac', '-d', str(tmp), str(platform), str(test)], check=True)
+    subprocess.run(['java', '-cp', str(tmp), 'com.example.pkgextractor.PkgPlatformTest'], check=True)
+
+assert 'if (ps5) NativeBridge.extractPs5(path, gameRoot.absolutePath)' in s
+assert 'else NativeBridge.extract(path, gameRoot.absolutePath, progress)' in s
+print('PKG platform routing fixed: PS4 CNT -> native PS4; PS5 FIH -> Rust PS5.')
