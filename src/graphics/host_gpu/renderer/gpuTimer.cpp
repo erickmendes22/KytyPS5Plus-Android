@@ -1,3 +1,4 @@
+#include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/host_gpu/renderer/gpuTimer.h"
 
 #include "common/assert.h"
@@ -127,7 +128,8 @@ uint32_t ParseCrumbKinds(const char* spec) {
 
 GpuTimer::GpuTimer(GraphicContext& graphics, MasterSemaphore& master)
     : m_graphics(graphics), m_master(master) {
-	if (!Common::PerfStats::Enabled() || graphics.queue_family == static_cast<uint32_t>(-1)) {
+	m_light = !Common::PerfStats::Enabled() && UfcPerf::DsCostsEnabled();
+	if ((!Common::PerfStats::Enabled() && !m_light) || graphics.queue_family == static_cast<uint32_t>(-1)) {
 		return;
 	}
 	const auto families = graphics.physical_device.getQueueFamilyProperties();
@@ -143,6 +145,7 @@ GpuTimer::GpuTimer(GraphicContext& graphics, MasterSemaphore& master)
 	m_valid_mask   = valid_bits >= 64 ? ~uint64_t {0} : (uint64_t {1} << valid_bits) - 1;
 	m_period_ns    = static_cast<double>(period);
 	m_enabled      = true;
+	if (m_light) return;
 	m_last_dump_ns = Common::PerfStats::Detail::MonotonicNs();
 	m_start_ns     = m_last_dump_ns;
 	m_instance     = g_instances.fetch_add(1, std::memory_order_relaxed);
@@ -366,15 +369,16 @@ std::pair<vk::QueryPool, uint32_t> GpuTimer::AcquirePool() {
 		m_free_pools.pop_back();
 		return pool;
 	}
+	if (m_light && m_all_pools.size() >= 4) return {nullptr, 0};
 	vk::QueryPoolCreateInfo create {};
 	create.queryType  = vk::QueryType::eTimestamp;
-	create.queryCount = kQueriesPerBuffer;
+	create.queryCount = m_light ? 2u : kQueriesPerBuffer;
 	vk::QueryPool pool = nullptr;
 	if (m_graphics.device.createQueryPool(&create, nullptr, &pool) != vk::Result::eSuccess) {
 		return {nullptr, 0};
 	}
 	m_all_pools.push_back(pool);
-	return {pool, kQueriesPerBuffer};
+	return {pool, create.queryCount};
 }
 
 void GpuTimer::Begin(vk::CommandBuffer buffer) {
@@ -382,8 +386,14 @@ void GpuTimer::Begin(vk::CommandBuffer buffer) {
 		return;
 	}
 	EXIT_IF(m_recording);
+	if (m_light) {
+		m_sample_rng ^= m_sample_rng << 13;
+		m_sample_rng ^= m_sample_rng >> 17;
+		m_sample_rng ^= m_sample_rng << 5;
+		if ((m_sample_rng & 63u) != 0u) return;
+	}
 	Collect();
-	RecordProbe(buffer);
+	if (!m_light) RecordProbe(buffer);
 	m_current                = {};
 	const auto [pool, dirty] = AcquirePool();
 	if (pool == nullptr) {
@@ -393,8 +403,9 @@ void GpuTimer::Begin(vk::CommandBuffer buffer) {
 	buffer.resetQueryPool(pool, 0, dirty);
 	buffer.writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe, m_current.pool, 0);
 	m_current.count = 1;
-	m_current.labels.push_back({});
+	if (!m_light) m_current.labels.push_back({});
 	m_recording = true;
+	if (m_light) return;
 	m_current.crumb_slot = m_crumb_serial++ % kCrumbSlots;
 	WriteBreadcrumb(buffer, 0, CrumbKind("begin"));
 }
@@ -402,7 +413,7 @@ void GpuTimer::Begin(vk::CommandBuffer buffer) {
 void GpuTimer::Mark(vk::CommandBuffer buffer, const char* kind, uint64_t hash,
                     const GpuPassInfo& pass) {
 	// Keep the last query for End().
-	if (!m_recording || m_current.count + 1 >= kQueriesPerBuffer) {
+	if (!m_recording || m_light || m_current.count + 1 >= kQueriesPerBuffer) {
 		return;
 	}
 	buffer.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, m_current.pool,
@@ -420,7 +431,7 @@ void GpuTimer::End(vk::CommandBuffer buffer) {
 	}
 	buffer.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, m_current.pool,
 	                      m_current.count++);
-	m_current.labels.push_back({"other", 0});
+	if (!m_light) m_current.labels.push_back({"other", 0});
 }
 
 void GpuTimer::Submitted(uint64_t tick) {
@@ -447,21 +458,29 @@ void GpuTimer::Collect() {
 	// Only the GPU progress the renderer already observed: querying the timeline here would
 	// perturb what is being measured (it is a kernel call on some drivers).
 	std::vector<uint64_t> stamps;
-	while (!m_pending.empty() && m_master.IsFree(m_pending.front().tick)) {
+	while (!m_pending.empty() && (m_light ? m_pending.front().tick <= m_master.KnownGpuTick()
+	                                     : m_master.IsFree(m_pending.front().tick))) {
 		auto& recording = m_pending.front();
 		stamps.resize(recording.count);
 		const auto result = m_graphics.device.getQueryPoolResults(
 		    recording.pool, 0, recording.count, stamps.size() * sizeof(uint64_t), stamps.data(),
 		    sizeof(uint64_t), vk::QueryResultFlagBits::e64);
 		if (result == vk::Result::eSuccess) {
-			Account(recording, stamps);
+			if (m_light) {
+				const auto ticks = (stamps[1] - stamps[0]) & m_valid_mask;
+				UfcPerf::NoteGpuSample(static_cast<uint64_t>(static_cast<double>(ticks) * m_period_ns));
+			} else {
+				Account(recording, stamps);
+			}
 		}
 		m_free_pools.emplace_back(recording.pool, recording.count);
 		const std::lock_guard lock(m_pending_mutex);
 		m_pending.pop_front();
 	}
-	CollectProbes();
-	MaybeDump();
+	if (!m_light) {
+		CollectProbes();
+		MaybeDump();
+	}
 }
 
 void GpuTimer::DumpInFlight(vk::Result result) {

@@ -1,3 +1,4 @@
+#include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "kernel/memory.h"
 
 #include "common/assert.h"
@@ -1223,6 +1224,7 @@ static void ReadGuestForSrt(uint64_t vaddr, void* data, size_t size) {
 // do not silently replace the image with an arbitrary competing backing.
 bool TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,
                                   bool image_sync) {
+	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::CoherentRead);
 	vaddr = Kernel::AddressFold::Fold(vaddr);
 	bool image_publication_attempted = false;
 	bool image_published = false;

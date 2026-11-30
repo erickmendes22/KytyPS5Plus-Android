@@ -231,6 +231,7 @@ void CommandScheduler::Finish() {
 }
 
 void CommandScheduler::Wait(uint64_t tick) {
+	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Wait);
 	const UfcPerf::Scoped measured(UfcPerf::Site::TimelineWait);
 	EXIT_IF(tick > CurrentTick());
 	if (tick == CurrentTick()) {
@@ -401,6 +402,7 @@ void CommandScheduler::DrainPriorityOperations() {
 }
 
 void CommandScheduler::WaitPriorityOperations(uint64_t tick) {
+	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Wait);
 	EXIT_IF(g_deferred_callback_scheduler == this);
 	const Common::PerfStats::ScopedWait timing(Common::PerfStats::Wait::GpuPriority);
 	std::unique_lock lock(m_operation_mutex);
@@ -449,6 +451,7 @@ CommandBuffer& CommandScheduler::BeginCommand() {
 }
 
 uint64_t CommandScheduler::Submit(SubmitInfo submit) {
+	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Flush);
 	EXIT_IF(m_command.IsInvalid());
 	EXIT_IF(submit.num_wait_semaphores > SubmitInfo::MaxSemaphores ||
 	        submit.num_signal_semaphores >= SubmitInfo::MaxSemaphores);

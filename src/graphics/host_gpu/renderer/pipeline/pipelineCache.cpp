@@ -1,3 +1,4 @@
+#include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
 #include "graphics/host_gpu/renderer/pipeline/demonsMaterialScalarPolicy.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
@@ -519,6 +520,7 @@ struct PipelineCache::ProgramCache {
 		// The installed permutation for the current resources/specialization, if any.
 		template <bool HasCalls>
 		Permutation* MatchPermutation(uint32_t push_data_cursor) {
+			const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Variant);
 			const auto matches = [&](const Permutation& candidate) {
 				const auto& layout = candidate.program.bindings;
 				if (layout.push_data_start_dword != ShaderRecompiler::IR::PushData::StartFor(
@@ -2261,6 +2263,7 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 ShaderProgram PipelineCache::GetComputeProgram(const HW::ComputeShaderInfo& regs,
                                                const HW::ShaderRegisters&   sh,
                                                ShaderComputeInputInfo&      input_info) {
+	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Pipeline);
 	input_info.host_subgroup_size = m_graphics.SupportsComputeWave64() ? 64u : 32u;
 	const auto        params      = PrepareProgram(regs, sh, input_info);
 	input_info.lds_storage = input_info.lds_size_dwords * 4u >
@@ -2314,6 +2317,7 @@ PipelineCache::Pipeline* PipelineCache::GetGraphicsPipeline(
     const ShaderPixelInputInfo* ps_input_info, vk::PrimitiveTopology topology,
     bool primitive_restart_enable, const GraphicsPrograms& programs, bool coverage_replay,
     bool coverage_no_cull) {
+	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Pipeline);
 	const auto& vs_input_info  = vertex_info.front();
 	const auto& vertex_program = programs.vertex[0];
 	const auto& pixel_program  = programs.pixel;
@@ -2540,6 +2544,7 @@ PipelineCache::Pipeline* PipelineCache::GetGraphicsPipeline(
 PipelineCache::Pipeline&
 PipelineCache::GetComputePipeline(const ShaderComputeInputInfo& input_info,
                                   const ShaderProgram&          compute_program) {
+	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Pipeline);
 	KYTY_PROFILER_BLOCK("PipelineCache::CreatePipeline(Compute)", profiler::colors::RedA100);
 
 	EXIT_IF(!compute_program);

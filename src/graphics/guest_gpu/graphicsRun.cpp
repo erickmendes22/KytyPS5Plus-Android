@@ -1281,8 +1281,11 @@ void CommandProcessor::ProcessPm4(Pm4Execution& execution) {
         const bool pm4_sample = UfcPerf::SamplePm4Handler();
 		const auto pm4_start = pm4_sample ? std::chrono::steady_clock::now()
 		                                  : std::chrono::steady_clock::time_point {};
-		const auto packet_dw =
-		    handler(*this, packet_header & ~1u, packet + 1, remaining_dw, total_dw) + 1;
+		const auto run_packet = [&] { return handler(*this, packet_header & ~1u, packet + 1, remaining_dw, total_dw) + 1; };
+		const auto packet_dw = pm4_sample ? [&] {
+			const UfcPerf::PacketSample sample;
+			return run_packet();
+		}() : run_packet();
 		if (pm4_sample) {
 			const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
 			    std::chrono::steady_clock::now() - pm4_start).count();

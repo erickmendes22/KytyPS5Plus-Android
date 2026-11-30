@@ -1,3 +1,4 @@
+#include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMaterialization.h"
 #include "graphics/shader/recompiler/ir/passes/WalkCost.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
@@ -1635,6 +1636,7 @@ bool MaterializeResources(const ResourcePlan& program, const SrtRuntime& runtime
 bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& scratch,
                           const SrtRuntime& incoming_runtime, ResourceSnapshot& snapshot,
                           ResourceSpecialization& specialization) {
+	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Materialize);
 	const bool diagnostic = DemonsCausalMatrix::Mode()==DemonsCausalMatrix::Trace;
 	SrtReadLog diagnostic_log;
 	std::optional<ScopedSrtReadLog> diagnostic_scope;

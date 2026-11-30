@@ -38,6 +38,79 @@ bool Enabled() {
     static const bool on = EnvEnabled("KYTY_UFC6_PERF") || EnvEnabled("KYTY_DS_PERF");
     return on;
 }
+bool DsCostsEnabled() {
+    static const bool enabled = EnvEnabled("KYTY_DS_PERF") &&
+        !(std::getenv("KYTY_DS_COSTS") && std::strcmp(std::getenv("KYTY_DS_COSTS"), "0") == 0);
+    return enabled;
+}
+
+namespace {
+constexpr size_t StageCount = static_cast<size_t>(Stage::Count);
+struct SampleState {
+    Stage stage = Stage::Other;
+    int64_t entered = 0;
+    uint64_t cpu_start = 0;
+    std::array<uint64_t, StageCount> elapsed {};
+};
+thread_local SampleState sample;
+std::array<std::atomic<uint64_t>, StageCount> stage_totals {};
+std::atomic<uint64_t> sampled_packets{}, sampled_cpu{}, gpu_samples{}, gpu_ns{}, flips{};
+}
+
+Stage SwitchStage(Stage next) {
+    const auto now = NowNs();
+    const Stage previous = sample.stage;
+    sample.elapsed[static_cast<size_t>(previous)] += now - sample.entered;
+    sample.entered = now;
+    sample.stage = next;
+    return previous;
+}
+PacketSample::PacketSample() : owner(DsCostsEnabled() && !sampling_stages) {
+    if (!owner) return;
+    sample.elapsed.fill(0);
+    sample.stage = Stage::Other;
+    sample.cpu_start = ThreadCpuNs();
+    sample.entered = NowNs();
+    sampling_stages = true;
+}
+PacketSample::~PacketSample() {
+    if (!owner) return;
+    SwitchStage(Stage::Other);
+    sampling_stages = false;
+    const auto cpu = ThreadCpuNs();
+    if (sample.cpu_start && cpu >= sample.cpu_start)
+        sampled_cpu.fetch_add(cpu - sample.cpu_start, std::memory_order_relaxed);
+    for (size_t i = 0; i < StageCount; ++i)
+        if (sample.elapsed[i]) stage_totals[i].fetch_add(sample.elapsed[i], std::memory_order_relaxed);
+    sampled_packets.fetch_add(1, std::memory_order_relaxed);
+}
+void NoteGpuSample(uint64_t ns) {
+    gpu_ns.fetch_add(ns, std::memory_order_relaxed);
+    gpu_samples.fetch_add(1, std::memory_order_relaxed);
+}
+void NoteFlipCompletion() {
+    if (DsCostsEnabled()) flips.fetch_add(1, std::memory_order_relaxed);
+}
+static void ReportDsCosts(int64_t now) {
+    // ReportMaybe may be called by different threads. Elect one reporter per window.
+    static std::atomic<int64_t> last{0};
+    auto prior = last.load(std::memory_order_relaxed);
+    if (!prior) { last.compare_exchange_strong(prior, now); return; }
+    if (now - prior < 5000000000ll || !last.compare_exchange_strong(prior, now)) return;
+    constexpr std::array names{"other", "pipeline", "materialize", "srt_walk", "variant",
+        "coherent_read", "buffers", "images", "descriptors", "indirect_fixup", "flush", "wait"};
+    static_assert(names.size() == StageCount);
+    std::string stages;
+    for (size_t i = 0; i < StageCount; ++i)
+        stages += fmt::format(" {}={:.3f}", names[i], stage_totals[i].exchange(0) * 1e-6);
+    const auto gpu_count = gpu_samples.exchange(0);
+    const double gpu_ms = gpu_ns.exchange(0) * 1e-6;
+    Log::WriteToConsoleAndLog(fmt::format(
+        "[DS_COST] dt_s={:.3f} flip_completions={} sampled_packets={} p=1/128 packet_cpu_sample_ms={:.3f} "
+        "gpu_cb_samples={} gpu_cb_elapsed_sum_ms={:.3f} exclusive_packet_wall_sample_ms{}\n",
+        (now-prior)*1e-9, flips.exchange(0), sampled_packets.exchange(0), sampled_cpu.exchange(0)*1e-6,
+        gpu_count, gpu_ms, stages));
+}
 void Add(Site site, uint64_t ns) {
     if (!Enabled()) return;
     const auto i = static_cast<size_t>(site);
@@ -117,6 +190,7 @@ void ReportMaybe() {
     }
     if (now - old < 1'000'000'000ll ||
         !g_last.compare_exchange_strong(old, now, std::memory_order_relaxed)) return;
+    if (DsCostsEnabled()) ReportDsCosts(now);
     const double seconds = static_cast<double>(now - old) * 1e-9;
     std::array<uint64_t, N> counts{}, total{};
     for (size_t i = 0; i < N; i++) {

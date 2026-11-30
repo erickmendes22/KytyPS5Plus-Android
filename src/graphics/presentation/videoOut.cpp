@@ -1,3 +1,4 @@
+#include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/presentation/videoOut.h"
 #include "graphics/presentation/videoOutResolutionPolicy.h"
 
@@ -1735,6 +1736,7 @@ void VideoOutDriver::PrepareFlip(uint64_t request_id, Graphics::CommandBuffer& b
 
 void VideoOutDriver::CompleteFlip(uint64_t request_id) {
 	m_impl->GetFlipQueue().Complete(request_id);
+	if (request_id) ::Libs::Graphics::UfcPerf::NoteFlipCompletion();
 }
 
 void VideoOutDriver::WaitForSubmitSlot(int handle) {

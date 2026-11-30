@@ -764,6 +764,7 @@ static TextureDescEntry ComputeTextureDesc(const ShaderRecompiler::IR::ImageReso
 TextureBinding RenderExecutor::ResolveTexture(const ShaderRecompiler::IR::ImageResource&   resource,
                                               const ShaderRecompiler::IR::DescriptorValue& value,
                                               TextureDescMemo::Slot*                      slot) {
+	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Images);
 	// A null comparison mask must never leak into another image or game.
 	struct ResetNullDepthCompare {
 		~ResetNullDepthCompare() { SetNullCompareFuncs(0u); }
@@ -1108,6 +1109,7 @@ void RenderExecutor::PrepareBindlessHeaps(const ShaderStageRuntime& runtime,
 
 void RenderExecutor::PrepareBindings(const ShaderStageRuntime& runtime,
                                      PreparedBindings& prepared) {
+	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Descriptors);
 	KYTY_PROFILER_FUNCTION();
 	EXIT_IF(!runtime);
 	const auto& program  = *runtime.program;
@@ -1154,6 +1156,7 @@ void RenderExecutor::PrepareBindings(const ShaderStageRuntime& runtime,
 }
 
 void RenderExecutor::FindBuffers(std::span<PreparedBindings* const> stages) {
+	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Buffers);
 	KYTY_PROFILER_FUNCTION();
 	auto& cache = m_context.GetBufferCache();
 	for (auto* stage: stages) {
@@ -1260,6 +1263,7 @@ void RenderExecutor::FindBuffers(std::span<PreparedBindings* const> stages) {
 }
 
 void RenderExecutor::RebindBuffers(PreparedBindings& prepared) {
+	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Buffers);
 	KYTY_PROFILER_FUNCTION();
 	prepared.write_preparation_tick = BufferCache::ShaderWriteRetickEnabled()
 	    ? m_context.GetCommandScheduler().CurrentTick() : UINT64_MAX;
@@ -1379,6 +1383,7 @@ void RenderExecutor::RebindBuffers(PreparedBindings& prepared) {
 }
 
 void RenderExecutor::RebindImages(PreparedBindings& prepared) {
+	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Images);
 	KYTY_PROFILER_FUNCTION();
 	EXIT_IF(prepared.runtime == nullptr || !*prepared.runtime);
 	const auto& program  = *prepared.runtime->program;
@@ -1671,6 +1676,7 @@ void RenderExecutor::PrepareBindingWrites(CommandBuffer&                     buf
                                           vk::PipelineBindPoint              pipeline_bind_point,
                                           const PipelineCache::Pipeline&     pipeline,
                                           std::span<PreparedBindings* const> prepared_bindings) {
+	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Descriptors);
 	KYTY_PROFILER_FUNCTION();
 	const UfcPerf::Scoped descriptor_prep(UfcPerf::Site::DescriptorPrepare);
 	static const bool trace_probe_rays = [] {
@@ -2138,6 +2144,7 @@ void RenderExecutor::WriteRescalePushData(std::span<PreparedBindings* const> pre
 void RenderExecutor::RecordBindings(vk::CommandBuffer              target,
                                     vk::PipelineBindPoint          pipeline_bind_point,
                                     const PipelineCache::Pipeline& pipeline) {
+	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Descriptors);
 	if (m_pending_push) {
 		target.pushConstants(pipeline.pipeline_layout, m_pending_push_stages, 0,
 		                     sizeof(m_pending_push_data), m_pending_push_data.dwords.data());

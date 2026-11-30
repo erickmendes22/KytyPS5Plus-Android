@@ -33,6 +33,34 @@ void NoteIdleSubmit();
 [[nodiscard]] bool SampleDrawPath();
 void NotePm4Handler(uint32_t opcode, uint64_t duration_ns);
 void ReportMaybe();
+enum class Stage : uint8_t { Other, Pipeline, Materialize, SrtWalk, Variant, CoherentRead,
+                             Buffers, Images, Descriptors, IndirectFixup, Flush, Wait, Count };
+bool DsCostsEnabled();
+inline thread_local bool sampling_stages = false;
+Stage SwitchStage(Stage next);
+class StageScope {
+public:
+    #if defined(__ANDROID__)
+    explicit StageScope(Stage next) : active(sampling_stages) { if (active) previous = SwitchStage(next); }
+    ~StageScope() { if (active) SwitchStage(previous); }
+    #else
+    explicit StageScope(Stage) {}
+#endif
+    StageScope(const StageScope&) = delete;
+private:
+    bool active;
+    Stage previous = Stage::Other;
+};
+class PacketSample {
+public:
+    PacketSample();
+    ~PacketSample();
+    PacketSample(const PacketSample&) = delete;
+private:
+    bool owner;
+};
+void NoteGpuSample(uint64_t ns);
+void NoteFlipCompletion();
 
 class Scoped {
 public:

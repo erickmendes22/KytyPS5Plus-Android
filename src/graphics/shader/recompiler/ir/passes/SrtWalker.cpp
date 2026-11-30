@@ -1,3 +1,4 @@
+#include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
 
 #include "common/abi.h"
@@ -1530,6 +1531,7 @@ bool SrtWalker::EvaluateDescriptor(uint32_t source, DescriptorValue& result) {
 }
 
 bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
+	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::SrtWalk);
 	if (!m_program.srt_plan_complete) return false;
 	// The x86 code walker reads memory itself, past a thread reader (ScopedSrtThreadReader).
 	if (m_program.srt_code && m_runtime.read_memory == nullptr && (!KYTY_HOST_X86 || t_thread_reader == nullptr)) {

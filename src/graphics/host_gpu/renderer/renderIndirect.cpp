@@ -1,3 +1,4 @@
+#include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/host_gpu/renderer/demonsDominantGeometry.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
 #include "graphics/host_gpu/renderer/demonsPrelightTrace.h"
@@ -178,6 +179,7 @@ IndirectDrawFixup::Sources IndirectDrawFixup::AcquireSources(const IndirectDrawA
 
 IndirectDrawFixup::Output IndirectDrawFixup::Dispatch(CommandBuffer& buffer, uint64_t output_bytes,
                                                       void* params, uint32_t groups) {
+	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::IndirectFixup);
 	auto&      ring      = m_context.GetBufferCache().GetIndirectDrawRing();
 	const auto output    = ring.Reserve(output_bytes);
 	auto&      scheduler = m_context.GetCommandScheduler();
