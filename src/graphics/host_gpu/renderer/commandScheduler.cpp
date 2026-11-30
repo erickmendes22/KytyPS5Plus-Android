@@ -343,6 +343,7 @@ void CommandScheduler::QueueOperation(Common::UniqueFunction<void>&& operation, 
 	if (m_operation_state == OperationState::Open) {
 		auto& queue = priority ? m_priority_operations : m_pending_operations;
 		queue.push({std::move(operation), CurrentTick()});
+		if (priority) m_priority_outstanding.fetch_add(1, std::memory_order_release);
 		lock.unlock();
 		if (priority) {
 			m_operation_available.notify_one();
@@ -389,6 +390,7 @@ void CommandScheduler::PriorityOperationsThread(std::stop_token stop) {
 			std::lock_guard lock(m_operation_mutex);
 			m_priority_active      = false;
 			m_priority_active_tick = 0;
+			m_priority_outstanding.fetch_sub(1, std::memory_order_release);
 		}
 		m_operation_available.notify_all();
 	}
@@ -404,6 +406,7 @@ void CommandScheduler::DrainPriorityOperations() {
 void CommandScheduler::WaitPriorityOperations(uint64_t tick) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Wait);
 	EXIT_IF(g_deferred_callback_scheduler == this);
+	if (m_priority_outstanding.load(std::memory_order_acquire) == 0) return;
 	const Common::PerfStats::ScopedWait timing(Common::PerfStats::Wait::GpuPriority);
 	std::unique_lock lock(m_operation_mutex);
 	m_operation_available.wait(lock, [this, tick] {

@@ -9,6 +9,7 @@
 #include "graphics/host_gpu/renderer/render.h"
 
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <queue>
@@ -146,6 +147,8 @@ private:
 	std::queue<PendingOperation> m_priority_operations;
 	std::mutex                   m_operation_mutex;
 	std::condition_variable      m_operation_available;
+	// Counts queued and active priority callbacks until their publication completes.
+	std::atomic<uint64_t>        m_priority_outstanding {0};
 	std::jthread                 m_priority_thread;
 	std::queue<PendingSubmit>    m_submit_queue;
 	std::mutex                   m_submit_mutex;
