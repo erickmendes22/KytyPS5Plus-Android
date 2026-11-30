@@ -24,6 +24,7 @@
 #include "graphics/host_gpu/renderer/image/imageView.h"
 #include "graphics/host_gpu/renderer/image/renderScale.h"
 #include "graphics/host_gpu/renderer/image/textureCommon.h"
+#include "graphics/host_gpu/renderer/image/textureMipViewPolicy.h"
 #include "graphics/host_gpu/renderer/liveKnobs.h"
 #include "graphics/host_gpu/renderer/pipeline/bindMemo.h"
 #include "graphics/host_gpu/renderer/pipeline/demonsLightingMemoryPolicy.h"
@@ -605,6 +606,14 @@ static bool ResolveTextureMipView(ImageInfo& info, uint32_t physical_levels, boo
 
 // The descriptor -> ImageDesc half of ResolveTexture: a pure function of the image resource and
 // its descriptor value (TextureDescMemo, bind-memo bit TextureDesc, caches it by exactly those).
+static bool YoteiTextureCompatibility() {
+    static const bool enabled=[] {
+        const char* v=std::getenv("KYTY_YOTEI_COMPAT");
+        return v && v[0]=='1' && v[1]=='\0';
+    }();
+    return enabled;
+}
+
 static TextureDescEntry ComputeTextureDesc(const ShaderRecompiler::IR::ImageResource& resource,
                                            const ShaderTextureResource&               descriptor) {
 	const bool storage = resource.written;
@@ -620,7 +629,7 @@ static TextureDescEntry ComputeTextureDesc(const ShaderRecompiler::IR::ImageReso
 	// IMAGE_STORE addresses BASE_LEVEL; only IMAGE_STORE_MIP selects other view mips.
 	const bool single_storage_mip =
 	    storage && resource.mip_mode != ShaderRecompiler::IR::ImageMipMode::Dynamic;
-	const auto view_levels = multisampled || single_storage_mip
+	auto view_levels = multisampled || single_storage_mip
 	                             ? 1u
 	                             : static_cast<uint32_t>(last_level - base_level) + 1u;
 	auto levels =
@@ -665,7 +674,10 @@ static TextureDescEntry ComputeTextureDesc(const ShaderRecompiler::IR::ImageReso
 	const bool    layered      = type == Prospero::ImageType::kColor1DArray ||
 	                             type == Prospero::ImageType::kColor2DArray ||
 	                             type == Prospero::ImageType::kColor2DMsaaArray;
-	const auto    image_layers = layered ? depth : 1u;
+	auto          image_layers = layered ? depth : 1u;
+    // A sampled cube has six faces even when DEPTH names fewer (PC policy).
+    if(YoteiTextureCompatibility() && !storage && descriptor.Type()==Prospero::ImageType::kCube)
+        image_layers=std::max(image_layers,6u);
 	auto          view_base    = static_cast<uint32_t>(base_level);
 	auto pixel_format = surface_format.vk_format;
 	// OpImageSampleDref requires a sampled *depth* format, not a color
@@ -709,14 +721,38 @@ static TextureDescEntry ComputeTextureDesc(const ShaderRecompiler::IR::ImageReso
 	if (meta_compress && tile != Prospero::TileMode::kDepth) {
 		desc.info.metadata.kind = ImageMetadataKind::Dcc;
 	}
+    bool clamped_stored_view=false;
 	if (levels > physical_levels) {
+        // The layout probe mutates ImageInfo. Rebuild a failed remap from
+        // the original description, not the expanded chain's stale size.
+        const auto original=desc.info;
 		if (!ResolveTextureMipView(desc.info, physical_levels,
 		                           meta_compress, view_levels,
 		                           view_base)) {
-			EXIT("unsupported texture mip view changes physical layout: base=%u last=%u max=%u "
-			     "extent=%ux%ux%u tile=%u\n",
-			     base_level, last_level, max_mip, width, height, depth,
-			     static_cast<uint32_t>(tile));
+            const auto stored=YoteiTextureCompatibility()
+                ? TextureMipViewPolicy::ClampStoredReadView(base_level,last_level,max_mip,storage,multisampled)
+                : TextureMipViewPolicy::StoredView{};
+            if(!stored) {
+			    EXIT("unsupported texture mip view changes physical layout: base=%u last=%u max=%u "
+			         "extent=%ux%ux%u tile=%u\n",
+			         base_level, last_level, max_mip, width, height, depth,
+			         static_cast<uint32_t>(tile));
+            }
+            desc.info=original;
+            levels=stored.levels;
+            desc.info.resources.levels=stored.levels;
+            view_base=stored.base;
+            view_levels=stored.count;
+            desc.info.UpdateSize();
+            clamped_stored_view=true;
+            static std::atomic_uint32_t reports{0};
+            if(reports.fetch_add(1,std::memory_order_relaxed)<32)
+                Log::WriteToConsoleAndLog(fmt::format(
+                    "[YOTEI_STORED_MIP_VIEW] addr=0x{:x} extent={}x{}x{} tile={} format={} "
+                    "base={} last={} max={} stored={} view_base={} view_count={} bytes={} bindless={}\n",
+                    address,width,height,depth,static_cast<uint32_t>(tile),static_cast<uint32_t>(format),
+                    base_level,last_level,max_mip,levels,view_base,view_levels,desc.info.data.size,
+                    resource.bindless));
 		}
 	} else {
 		desc.info.UpdateSize();
@@ -756,6 +792,8 @@ static TextureDescEntry ComputeTextureDesc(const ShaderRecompiler::IR::ImageReso
 	desc.view_info = TextureViewInfo(resource, descriptor, view_format, surface_format, storage,
 	                                 view_levels, desc.info.resources.layers);
 	desc.view_info.base_level = view_base;
+    if(clamped_stored_view)
+        desc.view_info.min_lod=TextureMipViewPolicy::ClampRelativeMinLod(desc.view_info.min_lod,view_levels);
 	desc.type = storage ? TextureCache::BindingType::Storage : TextureCache::BindingType::Texture;
 	return {.desc = std::move(desc), .shader_conversion = shader_conversion,
 	        .pixel_format = pixel_format, .view_format = view_format};
@@ -927,7 +965,7 @@ static bool BindlessCompatible(const ShaderTextureResource& descriptor, uint32_t
 
 // PC Yotei Torii crash: non-T# data reached the image allocator. Reject
 // structurally impossible records before ResolveTexture can allocate/detile.
-static bool BindlessTsharpShapeValid(const ShaderTextureResource& descriptor) {
+static bool BindlessTsharpShapeValid(const ShaderTextureResource& descriptor, bool r128) {
 	const auto type=descriptor.Type();
 	const auto w=static_cast<uint32_t>(descriptor.Width5())+1u;
 	const auto h=static_cast<uint32_t>(descriptor.Height5())+1u;
@@ -939,7 +977,19 @@ static bool BindlessTsharpShapeValid(const ShaderTextureResource& descriptor) {
 	if(volume && (w>2048u || h>2048u || depth>2048u)) return false;
 	if(layered && descriptor.BaseArray5()>=depth) return false;
 	if(type==Prospero::ImageType::kCube && w!=h) return false;
-	return descriptor.LastLevel()<std::bit_width(std::max({w,h,volume?depth:1u}));
+    const auto max_levels=std::bit_width(std::max({w,h,volume?depth:1u}));
+    if(descriptor.LastLevel()>=max_levels ||
+       (!r128 && descriptor.MaxMip()>=max_levels) ||
+       descriptor.MinLod()>descriptor.LastLevel()*256u ||
+       !TextureHasSurfaceFormat(descriptor.Format())) return false;
+    // PC encountered malformed GPU-selected T# records with tile 31.
+    // Ask the actual Android tiler whether this pair is representable,
+    // without requiring all sparse pages to be resident.
+    TileTextureElementLayout element{};
+    if(!TileGetTextureElementLayout(descriptor.Format(),element)) return false;
+    if(descriptor.TileMode()==Prospero::TileMode::kLinear) return true;
+    TileTextureBlockLayout block{};
+    return TileGetTextureBlockLayout(descriptor.Format(),descriptor.TileMode(),volume,block);
 }
 
 // Read only the descriptor selected by the proven GPU key. Keep the old
@@ -977,7 +1027,7 @@ bool RenderExecutor::ResolveBindlessKey(BindlessTable::Heap& heap, uint32_t key)
 		return v && v[0]=='1' && v[1]=='\0';
 	}();
 	if (!BindlessCompatible(descriptor, heap.binding) ||
-	    (yotei && !BindlessTsharpShapeValid(descriptor))) {
+	    (yotei && !BindlessTsharpShapeValid(descriptor,heap.resource.r128))) {
 		table.SetTranslation(heap, key, 0u);
 		return false;
 	}

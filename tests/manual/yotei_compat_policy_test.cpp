@@ -1,6 +1,7 @@
 #include "graphics/shader/recompiler/backend/spirv/sampleOffsetPolicy.h"
 #include "graphics/host_gpu/renderer/pipeline/bindlessFeedbackPolicy.h"
 #include "graphics/shader/recompiler/ir/BindlessRecordLayout.h"
+#include "graphics/host_gpu/renderer/image/textureMipViewPolicy.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -32,7 +33,28 @@ static void CheckMaterialRecordGeometry() {
     constexpr BindlessRecordLayout invalid{.stride=4,.descriptor_bytes=32};
     static_assert(!invalid.Valid());
 }
+static void CheckStoredMipViews() {
+    using namespace TextureMipViewPolicy;
+    constexpr auto witness=ClampStoredReadView(0,6,0,false,false);
+    static_assert(witness && witness.levels==1 && witness.base==0 && witness.count==1);
+    constexpr auto pc=ClampStoredReadView(1,9,2,false,false);
+    static_assert(pc && pc.levels==3 && pc.base==1 && pc.count==2);
+    static_assert(!ClampStoredReadView(0,6,0,true,false));
+    static_assert(!ClampStoredReadView(0,6,0,false,true));
+    static_assert(!ClampStoredReadView(1,6,0,false,false));
+    static_assert(!ClampStoredReadView(0,6,6,false,false));
+    static_assert(!ClampStoredReadView(6,0,0,false,false));
+    static_assert(ClampRelativeMinLod(1536,1)==0);
+    static_assert(ClampRelativeMinLod(512,2)==256);
+    static_assert(ClampRelativeMinLod(128,2)==128);
+    for(uint32_t max=0;max<15;++max)for(uint32_t base=0;base<=max;++base)
+        for(uint32_t last=max+1;last<16;++last) {
+            const auto view=ClampStoredReadView(base,last,max,false,false);
+            assert(view && view.base+view.count==view.levels && view.levels==max+1);
+        }
+}
 int main(){
+    CheckStoredMipViews();
     CheckMaterialRecordGeometry();
     for(unsigned axis=0;axis<3;++axis)for(int offset=-32;offset<32;++offset) {
         const uint32_t bits=(static_cast<uint32_t>(offset)&63u)<<(8u*axis);
@@ -61,5 +83,5 @@ int main(){
     assert(BindlessInitialEntries(8,true)==16);
     assert(BindlessInitialEntries(8192,true)==8192);
     assert(BindlessInitialEntries(8,false)==16384);
-    std::puts("Yotei signed sample offsets, bindless snapshot bounds and material record geometry passed");
+    std::puts("Yotei signed sample offsets, bindless bounds, material records and stored mip views passed");
 }
