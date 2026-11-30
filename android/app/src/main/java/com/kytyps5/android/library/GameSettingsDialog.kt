@@ -94,7 +94,7 @@ class GameSettingsDialog(
             isChecked = current.demonsSouls1080p
         }
         val dsMatrix = spinner(listOf(
-            "A — Referência (sem captura pesada)",
+            "Normal — Gameplay (sem captura pesada)",
             "B1 — Culling de índices: caminho original sem culling",
             "B2 — Culling de índices de sombra: desligado",
             "C1 — Coerência: leituras CP de argumentos",
@@ -198,9 +198,9 @@ class GameSettingsDialog(
                 addView(idleBackoff)
                 addView(ds1080p)
                 addView(label("Controls the game\u0027s own PS5 renderconfig files, not just the window. Originals are preserved alongside each file. Does not fix black geometry by itself.", secondary = true))
-                addView(label("Matriz causal — uma variável por execução", bold = true))
+                addView(label("Diagnóstico avançado (opcional)", bold = true))
                 addView(dsMatrix)
-                addView(label("A primeiro; mesmo save/câmera; um ZIP por modo. E/F ativam capturas GPU. Os experimentos antigos depth/MRT/DPP/sync não são combinados com a matriz.", secondary = true))
+                addView(label("Use Normal para jogar. E/F ativam capturas GPU pesadas; selecione apenas para um teste solicitado.", secondary = true))
             }
             if (presetSwitches.isNotEmpty()) {
                 addView(label("Game presets", bold = true))

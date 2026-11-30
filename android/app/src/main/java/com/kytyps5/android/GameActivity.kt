@@ -55,11 +55,7 @@ class GameActivity : SDLActivity() {
         val captureGranTurismo = launchArgs.contains(LaunchArgs.FLAG_TESSELLATION) &&
             (intent?.getStringExtra(LaunchArgs.EXTRA_GAME_PATH)
                 ?: LaunchArgs.gamePath(launchArgs))?.contains("PPSA24156", ignoreCase = true) == true
-        val gamePath = intent?.getStringExtra(LaunchArgs.EXTRA_GAME_PATH)
-            ?: LaunchArgs.gamePath(launchArgs)
-        val matrixArg = launchArgs.lastOrNull { it.startsWith("KYTY_DS_MATRIX=") }
-        val captureDemonsLighting = matrixArg == "KYTY_DS_MATRIX=7" || matrixArg == "KYTY_DS_MATRIX=8" ||
-            (matrixArg == null && gamePath?.contains("PPSA01341", ignoreCase = true) == true)
+        val captureDemonsLighting = DemonsSoulsDiagnosticArgs.shouldDumpShaders(launchArgs)
         val diagnosticArgs = when {
             captureGranTurismo ->
                 arrayOf("--dump-shaders", java.io.File(filesDir, "gt-pipeline-dumps").absolutePath)

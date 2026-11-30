@@ -15,7 +15,8 @@ class GameSettingsTest {
             val s = GameSettings(demonsSoulsMatrix = mode)
             assertEquals(s, GameSettings.fromJson(s.toJson()))
         }
-        assertEquals(8, GameSettings.fromJson("""{"demonsSoulsMatrix":999}""").demonsSoulsMatrix)
+        assertEquals(0, GameSettings.fromJson("""{"demonsSoulsMatrix":8}""").demonsSoulsMatrix)
+        assertEquals(8, GameSettings.fromJson("""{"demonsSoulsCaptureModeV4":999}""").demonsSoulsMatrix)
     }
     @Test
     fun nexusRouteIsOffByDefaultAndCanBeRestored() {

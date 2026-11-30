@@ -39,6 +39,7 @@ import com.kytyps5.android.library.DemonsSoulsGeometryFlow
 import com.kytyps5.android.library.DemonsSoulsDisplayMode
 import com.kytyps5.android.library.DemonsSoulsFogFlow
 import com.kytyps5.android.library.DemonsSoulsFirstBootPatch
+import com.kytyps5.android.library.DemonsSoulsSpawnRecovery
 import com.kytyps5.android.presets.GamePresets
 import java.io.File
 import java.util.concurrent.ExecutorService
@@ -691,11 +692,8 @@ class MainActivity : Activity() {
             shadowScale = options.shadowScale,
         )
         if (game.titleId.equals("PPSA01341", ignoreCase = true)) {
-            // Enable very low-rate per-5-second vblank/guest-flip diagnostics even
-            // if the ordering experiment is disabled. Only this title gets it.
-            // A false full-probe toggle must not cancel LaunchArgs' bounded
-            // compositor pixel samples. Keep override behavior in the tested
-            // helper rather than adding duplicate --env keys here.
+            // Normal gameplay no longer inherits the old heavy capture setting.
+            // Evidence capture is an explicit, newly selected diagnostic mode.
             val matrix = perGame.demonsSoulsMatrix.coerceIn(0, 8)
             args = DemonsSoulsDiagnosticArgs.append(args, matrix >= 7, false, false)
             args += arrayOf("--env", "KYTY_DS_MATRIX=$matrix", "--env", "KYTY_DS_DEPTH_EQUAL_RELAX=0",
@@ -728,6 +726,19 @@ class MainActivity : Activity() {
                 args += arrayOf("--game-patch", patchPath.absolutePath)
                 Log.i("KytyDSBoot", "First-boot patch validated: " +
                     (prepared.verifiedMapping ?: "(no mapping details)") + " " + patchPath.absolutePath)
+            }
+        }
+        if (game.titleId.equals("PPSA01341", ignoreCase = true)) {
+            // Before starting the guest; only the checksum-valid, exact bad saved
+            // position established by #774 can be recovered. All other saves stay intact.
+            val result = DemonsSoulsSpawnRecovery.recover(File(game.path), filesDir)
+            result.warnings.forEach { Log.w("KytyDSSpawn", it) }
+            if (result.recovered > 0) {
+                val note = "Demon's Souls: invalid tutorial spawn recovered; original backed up in spawn-recovery."
+                Log.i("KytyDSSpawn", note)
+                android.widget.Toast.makeText(this, note, android.widget.Toast.LENGTH_LONG).show()
+            } else if (result.warnings.isNotEmpty()) {
+                android.widget.Toast.makeText(this, result.warnings.first(), android.widget.Toast.LENGTH_LONG).show()
             }
         }
         startActivity(

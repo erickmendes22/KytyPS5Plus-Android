@@ -236,10 +236,13 @@ object LaunchArgs {
                     // Diagnostics are opt-in: avoid GPU readbacks during gameplay.
                     "--env", "KYTY_DS_COLOR_PROBE=0",
                     "--env", "KYTY_DS_COLOR_PROBE_TARGETED=0",
-                    // Lightweight CPU-only scene-chain accounting. Explicitly disabled
-                    // GPU pixel capture above (COLOR_PROBE=0) to avoid synchronous
-                    // readbacks and the previous instrumented-build regressions.
-                    "--env", "KYTY_DS_FRAME_TRACE=1",
+                    // Gameplay baseline: no scene-chain tracing or synchronous evidence capture.
+                    "--env", "KYTY_DS_FRAME_TRACE=0",
+                    // Same bounded 32-MiB upload windows as #774 (half of the ring).
+                    // Reduce the fixed 128-MiB Android staging allocation to 64 MiB.
+                    "--env", "KYTY_STAGING_MIB=64",
+                    // Reuse the existing low-overhead PM4/submit/GC timing counters.
+                    "--env", "KYTY_DS_PERF=1",
                     "--env", "KYTY_DS_CB_MASK_PREPARE=1",
                     "--env", "KYTY_DS_STABLE_IMAGE_BINDINGS=1",
                     // Source-derived view placement: different guest G-buffer
@@ -308,13 +311,29 @@ object DemonsSoulsDiagnosticArgs {
         }.toTypedArray() else base
         val bias = arrayOf("--env", if (perFaceBias) "KYTY_DS_PER_FACE_BIAS=1"
                                else "KYTY_DS_PER_FACE_BIAS=0")
-        return attachmentArgs + bias + (if (fullPixelTrace) {
-            arrayOf("--env", "KYTY_DS_FRAME_TRACE=1",
-                    // The compositor reads the scene image and overlay. Capture
-                    // both at composition time (incl. late gameplay), not random clears.
-                    "--env", "KYTY_DS_COLOR_PROBE_TARGETED=1",
-                    "--env", "KYTY_DS_COLOR_PROBE=1")
-        } else emptyArray())
+        // Override the three known defaults in-place; no conflicting environment keys.
+        val value = if (fullPixelTrace) "1" else "0"
+        val captureKeys = setOf("KYTY_DS_FRAME_TRACE", "KYTY_DS_COLOR_PROBE_TARGETED", "KYTY_DS_COLOR_PROBE")
+        val filtered = mutableListOf<String>()
+        var i = 0
+        while (i < attachmentArgs.size) {
+            if (attachmentArgs[i] == "--env" && i + 1 < attachmentArgs.size &&
+                attachmentArgs[i + 1].substringBefore('=') in captureKeys) {
+                i += 2
+                continue
+            }
+            filtered.add(attachmentArgs[i++])
+        }
+        return filtered.toTypedArray() + bias + arrayOf(
+            "--env", "KYTY_DS_FRAME_TRACE=$value",
+            "--env", "KYTY_DS_COLOR_PROBE_TARGETED=$value",
+            "--env", "KYTY_DS_COLOR_PROBE=$value")
+    }
+
+    /** An extracted folder name alone must never activate the shader dump. */
+    fun shouldDumpShaders(args: Array<String>): Boolean {
+        val mode = args.lastOrNull { it.startsWith("KYTY_DS_MATRIX=") }
+        return mode == "KYTY_DS_MATRIX=7" || mode == "KYTY_DS_MATRIX=8"
     }
 }
 

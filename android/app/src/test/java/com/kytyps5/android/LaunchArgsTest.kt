@@ -283,7 +283,9 @@ class LaunchArgsTest {
             assertEquals(0, env.count { it == "KYTY_DS_GUEST_COLOR_TARGETS=0" })
             assertEquals(1, env.count { it == "KYTY_DS_COLOR_PROBE=0" })
             assertEquals(1, env.count { it == "KYTY_DS_COLOR_PROBE_TARGETED=0" })
-            assertEquals(1, env.count { it == "KYTY_DS_FRAME_TRACE=1" })
+            assertEquals(1, env.count { it == "KYTY_DS_FRAME_TRACE=0" })
+            assertEquals(1, env.count { it == "KYTY_STAGING_MIB=64" })
+            assertEquals(1, env.count { it == "KYTY_DS_PERF=1" })
             assertEquals(1, env.count { it == "KYTY_DS_SHADER_BUFFER_IMAGE_ALIAS=1" })
             assertEquals(1, env.count { it == "KYTY_DS_GPU_LDS_GROUPS=1" })
             assertEquals(1, env.count { it == "KYTY_DS_GPU_DRAW_ARGS=1" })
@@ -309,7 +311,10 @@ class LaunchArgsTest {
         assertEquals("KYTY_DS_COLOR_PROBE=0", normalEnv.last { it.startsWith("KYTY_DS_COLOR_PROBE=") })
         assertEquals("KYTY_DS_COLOR_PROBE_TARGETED=0",
             normalEnv.last { it.startsWith("KYTY_DS_COLOR_PROBE_TARGETED=") })
-        assertEquals("KYTY_DS_FRAME_TRACE=1", normalEnv.last { it.startsWith("KYTY_DS_FRAME_TRACE=") })
+        assertEquals("KYTY_DS_FRAME_TRACE=0", normalEnv.single { it.startsWith("KYTY_DS_FRAME_TRACE=") })
+        assertEquals(false, DemonsSoulsDiagnosticArgs.shouldDumpShaders(base))
+        assertEquals(false, DemonsSoulsDiagnosticArgs.shouldDumpShaders(base + arrayOf("--env", "KYTY_DS_MATRIX=0")))
+        assertEquals(true, DemonsSoulsDiagnosticArgs.shouldDumpShaders(base + arrayOf("--env", "KYTY_DS_MATRIX=8")))
         val pc = DemonsSoulsDiagnosticArgs.append(base, fullPixelTrace = false, perFaceBias = false, pcMrt = true)
         val pcEnv = pc.indices.filter { pc[it] == "--env" }.map { pc[it + 1] }
         assertEquals(1, normalEnv.count { it == "KYTY_DS_GUEST_COLOR_TARGETS=1" })
@@ -322,7 +327,9 @@ class LaunchArgsTest {
         // gameplay; the default launch above must never enable GPU readbacks.
         assertEquals("KYTY_DS_COLOR_PROBE_TARGETED=1",
             env.last { it.startsWith("KYTY_DS_COLOR_PROBE_TARGETED=") })
-        assertEquals("KYTY_DS_FRAME_TRACE=1", env.last { it.startsWith("KYTY_DS_FRAME_TRACE=") })
+        assertEquals("KYTY_DS_FRAME_TRACE=1", env.single { it.startsWith("KYTY_DS_FRAME_TRACE=") })
+        assertEquals(1, env.count { it.startsWith("KYTY_DS_COLOR_PROBE=") })
+        assertEquals(1, env.count { it.startsWith("KYTY_DS_COLOR_PROBE_TARGETED=") })
         assertEquals(1, env.count { it == "KYTY_DS_PER_FACE_BIAS=1" })
     }
 

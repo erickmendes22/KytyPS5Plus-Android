@@ -28,11 +28,12 @@ int64_t NowNs() {
 }
 } // namespace
 
+static bool EnvEnabled(const char* name) {
+    const char* v = std::getenv(name);
+    return v != nullptr && std::strcmp(v, "1") == 0;
+}
 bool Enabled() {
-    static const bool on = [] {
-        const char* v = std::getenv("KYTY_UFC6_PERF");
-        return v != nullptr && std::strcmp(v, "1") == 0;
-    }();
+    static const bool on = EnvEnabled("KYTY_UFC6_PERF") || EnvEnabled("KYTY_DS_PERF");
     return on;
 }
 void Add(Site site, uint64_t ns) {
@@ -148,7 +149,7 @@ void ReportMaybe() {
         return counts[index] ? static_cast<double>(total[index]) / counts[index] / 1000.0 : 0.0;
     };
     Log::WriteToConsoleAndLog(fmt::format(
-        "[UFC6_PERF] dt={:.2f}s pm4_cpu={:.1f}ms/s blocked={:.1f}ms/s "
+        "[{}] dt={:.2f}s pm4_cpu={:.1f}ms/s blocked={:.1f}ms/s "
         "submit_driver={:.1f}ms/s({:.1f}/s) submit_drain={:.1f}ms/s "
         "timeline_wait={:.1f}ms/s finish={:.1f}ms/s descriptor_prepare={:.1f}ms/s "
         "descriptor_update={:.1f}ms/s gc={:.1f}ms/s sets_reused={} sets_written={} "
@@ -156,6 +157,7 @@ void ReportMaybe() {
         "pipe_on={} pipe_off={} pending_deferred={} draw_restart={:.2f}us/{} "
         "draw_prepare={:.2f}us/{} draw_emit={:.2f}us/{} "
         "pm4_top_samples={} gpu_busy=not_measured\n",
+        EnvEnabled("KYTY_DS_PERF") ? "DS_PERF" : "UFC6_PERF",
         seconds, ms(Site::Pm4), ms(Site::GpuQueueBlocked),
         ms(Site::VkQueueSubmit), calls(Site::VkQueueSubmit), ms(Site::SubmitDrain),
         ms(Site::TimelineWait), ms(Site::Finish), ms(Site::DescriptorPrepare),

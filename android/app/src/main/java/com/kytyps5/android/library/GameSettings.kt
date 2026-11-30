@@ -63,7 +63,7 @@ data class GameSettings(
         .put("demonsSoulsPcDpp", demonsSoulsPcDpp)
         .put("demonsSoulsPcMrt", demonsSoulsPcMrt)
         .put("demonsSoulsIsolateDepthOccluders", demonsSoulsIsolateDepthOccluders)
-        .put("demonsSoulsMatrix", demonsSoulsMatrix.coerceIn(0, 8))
+        .put("demonsSoulsCaptureModeV4", demonsSoulsMatrix.coerceIn(0, 8))
         .put("demonsSoulsDepthEqualRelax", demonsSoulsDepthEqualRelax.coerceIn(0, 3))
         .toString()
 
@@ -97,7 +97,9 @@ data class GameSettings(
                     demonsSoulsPcDpp = obj.optBoolean("demonsSoulsPcDpp", false),
                     demonsSoulsPcMrt = obj.optBoolean("demonsSoulsPcMrt", false),
                     demonsSoulsIsolateDepthOccluders = obj.optBoolean("demonsSoulsIsolateDepthOccluders", false),
-                    demonsSoulsMatrix = obj.optInt("demonsSoulsMatrix", 0).coerceIn(0, 8),
+                    // Reset persisted experimental modes on upgrade. Selecting a mode again
+                    // is explicit opt-in; never carry the old 7/8 heavy capture into gameplay.
+                    demonsSoulsMatrix = obj.optInt("demonsSoulsCaptureModeV4", 0).coerceIn(0, 8),
                     demonsSoulsDepthEqualRelax = obj.optInt("demonsSoulsDepthEqualRelax", 0).coerceIn(0, 3),
                 )
             } catch (e: JSONException) {
