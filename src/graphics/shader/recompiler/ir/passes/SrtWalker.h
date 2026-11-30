@@ -247,6 +247,9 @@ private:
 	bool EvaluateExtract(const Inst& inst, uint64_t& result);
 	bool EvaluateRawRead(const Inst& inst, uint64_t& result);
 	bool EvaluateInst(const Inst& inst, uint64_t& result);
+	template<class ReadOperand>
+	bool EvaluateInstWithOperands(const Inst& inst, uint64_t& result, ReadOperand&& arg);
+	bool EvaluateArithmetic(uint16_t root, uint64_t& result);
 
 	const ResourcePlan&              m_program;
 	ResourcePlan::Scratch&           m_scratch;
@@ -257,6 +260,11 @@ private:
 	const SrtWalker*                m_session;
 	uint8_t                         m_read_policy;
 	ResourcePlan::EvaluationContext& m_context;
+	const SrtArithmeticProgram* m_arithmetic = nullptr;
+	// Nested EXEC walkers and the explicit clean evaluator share one stack
+	// budget while retaining their separate value/unknown memo contexts.
+	uint8_t m_arithmetic_depth = 0;
+	uint8_t* m_arithmetic_budget = &m_arithmetic_depth;
 };
 
 } // namespace Libs::Graphics::ShaderRecompiler::IR

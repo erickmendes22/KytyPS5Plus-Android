@@ -1,7 +1,9 @@
 #ifndef KYTY_RENDERER_UFC_PERF_H_
 #define KYTY_RENDERER_UFC_PERF_H_
 
+#include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 
 namespace Libs::Graphics::UfcPerf {
@@ -40,6 +42,19 @@ enum class Stage : uint8_t { Other, Pipeline, Materialize, SrtWalk, Variant, Coh
                              Buffers, Images, Descriptors, IndirectFixup, Flush, Wait, Count };
 bool DsCostsEnabled();
 inline thread_local bool sampling_stages = false;
+// Counts from the same sampled packets as DS_COST, not lifetime totals or
+// per-plan timings. TLS increments avoid an atomic or timer on each lookup.
+enum class FastPath : uint8_t {
+    SrtGeneric, SrtProgram, ImageEmptyPage, ImageEmptyRange, ImageSearch, Count
+};
+inline thread_local std::array<uint64_t, static_cast<size_t>(FastPath::Count)> sampled_fast_paths {};
+inline void NoteFastPath(FastPath path) {
+#if defined(__ANDROID__)
+    if (sampling_stages) ++sampled_fast_paths[static_cast<size_t>(path)];
+#else
+    (void)path;
+#endif
+}
 Stage SwitchStage(Stage next);
 class StageScope {
 public:

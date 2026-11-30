@@ -714,6 +714,141 @@ bool RunSrtWalkProgram(const SrtWalkProgram& walk, const uint32_t* user_data, ui
 } // namespace
 #endif
 
+namespace {
+
+uint8_t ArithmeticArity(ValueOpcode opcode) {
+	// Every operand of these operations is evaluated left-to-right, exactly once.
+	// LogicalAnd/Or and ULessThan[Equal] deliberately stay outside: the Android
+	// evaluator short-circuits them, sometimes in a different operand order.
+	switch (opcode) {
+		case ValueOpcode::BitCastU32F32:
+		case ValueOpcode::BitCastF32U32:
+		case ValueOpcode::BitwiseNot32:
+		case ValueOpcode::LogicalNot:
+		case ValueOpcode::ConditionRef: return 1;
+		case ValueOpcode::CompositeConstructU64:
+		case ValueOpcode::IAdd32:
+		case ValueOpcode::IAdd64:
+		case ValueOpcode::ISub32:
+		case ValueOpcode::ISub64:
+		case ValueOpcode::IMul32:
+		case ValueOpcode::IMul64:
+		case ValueOpcode::UMulHi:
+		case ValueOpcode::UMin32:
+		case ValueOpcode::UMax32:
+		case ValueOpcode::BitwiseAnd32:
+		case ValueOpcode::BitwiseAnd64:
+		case ValueOpcode::BitwiseOr32:
+		case ValueOpcode::BitwiseXor32:
+		case ValueOpcode::ShiftLeftLogical32:
+		case ValueOpcode::ShiftLeftLogical64:
+		case ValueOpcode::ShiftRightLogical32:
+		case ValueOpcode::ShiftRightLogical64:
+		case ValueOpcode::ShiftRightArithmetic32:
+		case ValueOpcode::ShiftRightArithmetic64:
+		case ValueOpcode::IEqual32:
+		case ValueOpcode::IEqual64:
+		case ValueOpcode::INotEqual32:
+		case ValueOpcode::INotEqual64:
+		case ValueOpcode::UGreaterThan32:
+		case ValueOpcode::SGreaterThanEqual32:
+		case ValueOpcode::LogicalXor: return 2;
+		case ValueOpcode::BitFieldUExtract:
+		case ValueOpcode::BitFieldSExtract: return 3;
+		case ValueOpcode::BitFieldInsert: return 4;
+		default: return 0;
+	}
+}
+
+} // namespace
+
+void CompileSrtArithmeticProgram(ResourcePlan& program) {
+	using Arithmetic = SrtArithmeticProgram;
+	program.srt_arithmetic = {};
+	if (program.evaluation_value_count > Arithmetic::MaxSlots ||
+	    program.value_storage.size() > Arithmetic::MaxSlots) return;
+	size_t count = 0;
+	for (const auto& inst: program.value_storage)
+		if (ArithmeticArity(inst.GetOpcode()) == inst.NumArgs() && inst.NumArgs() != 0) ++count;
+	if (count < 2 || count > Arithmetic::MaxNodes) return;
+	Arithmetic compiled;
+	compiled.nodes.reserve(count);
+	std::vector<uint16_t> indices(program.evaluation_value_count, Arithmetic::NoNode);
+	std::unordered_map<const Inst*, uint32_t> owned;
+	owned.reserve(program.value_storage.size());
+	for (const auto& inst: program.value_storage) {
+		const auto slot = inst.EvaluationIndex(program.evaluation_value_count);
+		// Extraction seals every index before compiling; an unsealed caller gets
+		// the original evaluator instead of a partial program.
+		if (slot >= indices.size()) return;
+		owned.emplace(&inst, slot);
+		const auto arity = ArithmeticArity(inst.GetOpcode());
+		if (arity == 0 || arity != inst.NumArgs()) continue;
+		indices[slot] = static_cast<uint16_t>(compiled.nodes.size());
+		auto& node = compiled.nodes.emplace_back();
+		node.instruction = &inst;
+		node.memo = slot;
+		node.arity = arity;
+	}
+	for (auto& node: compiled.nodes) {
+		for (uint8_t i = 0; i < node.arity; ++i) {
+			const auto value = node.instruction->Arg(i).Resolve();
+			auto& operand = node.operands[i];
+			if (value.IsImmediate()) {
+				switch (value.GetType()) {
+					case Type::U1: operand.immediate = value.U1(); break;
+					case Type::U8: operand.immediate = value.U8(); break;
+					case Type::U16: operand.immediate = value.U16(); break;
+					case Type::U32: operand.immediate = value.U32(); break;
+					case Type::U64: operand.immediate = value.U64(); break;
+					case Type::F32: operand.immediate = std::bit_cast<uint32_t>(value.F32Value()); break;
+					default: node.arity = 0; break;
+				}
+			} else {
+				const auto* inst = value.TryInstruction();
+				const auto found = owned.find(inst);
+				if (found == owned.end()) { node.arity = 0; break; }
+				operand.instruction = inst;
+				operand.node = indices[found->second] != Arithmetic::NoNode
+				    ? indices[found->second] : Arithmetic::Boundary;
+			}
+		}
+	}
+	std::vector<uint8_t> states(compiled.nodes.size());
+	const auto depth = [&](auto&& self, uint16_t index) -> uint8_t {
+		auto& node = compiled.nodes[index];
+		if (states[index] == 1) return Arithmetic::MaxDepth + 1;
+		if (states[index] == 2) return node.depth;
+		states[index] = 1;
+		uint8_t result = node.arity != 0 ? 1 : 0;
+		for (uint8_t i = 0; i < node.arity; ++i) {
+			const auto child = node.operands[i].node;
+			if (child >= compiled.nodes.size()) continue;
+			const auto child_depth = self(self, child);
+			result = std::max<uint8_t>(result, std::min<unsigned>(Arithmetic::MaxDepth + 1, child_depth + 1));
+		}
+		states[index] = 2;
+		return node.depth = result;
+	};
+	for (uint16_t i = 0; i < compiled.nodes.size(); ++i) (void)depth(depth, i);
+	compiled.roots.assign(indices.size(), Arithmetic::NoNode);
+	bool any = false;
+	for (uint16_t i = 0; i < compiled.nodes.size(); ++i) {
+		auto& node = compiled.nodes[i];
+		for (auto& operand: node.operands) {
+			if (operand.node < compiled.nodes.size()) {
+				const auto& child = compiled.nodes[operand.node];
+				if (child.depth == 0 || child.depth > Arithmetic::MaxDepth) operand.node = Arithmetic::Boundary;
+			}
+		}
+		if (node.depth >= 2 && node.depth <= Arithmetic::MaxDepth) {
+			compiled.roots[node.memo] = i;
+			any = true;
+		}
+	}
+	if (any) program.srt_arithmetic = std::move(compiled);
+}
+
 void CompileSrtWalker(ResourcePlan& program) {
 	// Decode immutable operands once. Unlike the native host-only walk below,
 	// this also works with a coherent callback and preserves SRT slot order.
@@ -906,11 +1041,18 @@ SrtWalker::SrtWalker(const ResourcePlan& program, const SrtRuntime& runtime,
                      SrtWalker* clean_evaluator)
     : SrtWalker(program, program.scratch, runtime, clean_evaluator) {}
 
+// The renderer installs read_clean_memory for the exact coherent DS path in
+// control mode on the GPU thread. It scopes this optimization; it does not make
+// the other readers pure. Every reader remains an original-evaluator boundary.
 SrtWalker::SrtWalker(const ResourcePlan& program, ResourcePlan::Scratch& scratch, const SrtRuntime& runtime,
                      SrtWalker* clean_evaluator)
     : m_program(program), m_scratch(scratch), m_runtime(runtime), m_clean_evaluator(clean_evaluator),
       m_session(this),
-      m_read_policy(clean_evaluator != nullptr ? 2u : 0u), m_context(AcquireContext()) {}
+      m_read_policy(clean_evaluator != nullptr ? 2u : 0u), m_context(AcquireContext()),
+      m_arithmetic(runtime.read_clean_memory != nullptr && !program.srt_arithmetic.nodes.empty()
+                       ? &program.srt_arithmetic : nullptr),
+      m_arithmetic_budget(clean_evaluator != nullptr ? clean_evaluator->m_arithmetic_budget
+                                                   : &m_arithmetic_depth) {}
 
 SrtWalker::SrtWalker(SrtWalker& parent, Value active_mask, bool clean,
                      SrtWalker* clean_evaluator)
@@ -919,7 +1061,9 @@ SrtWalker::SrtWalker(SrtWalker& parent, Value active_mask, bool clean,
       m_clean_evaluator(clean_evaluator), m_active_mask(active_mask.Resolve()),
       m_reachable_blocks(parent.m_reachable_blocks), m_session(parent.m_session),
       m_read_policy((parent.m_read_policy & 1u) | (clean ? 1u : 0u) |
-                    (clean_evaluator != nullptr ? 2u : 0u)), m_context(AcquireContext()) {}
+                    (clean_evaluator != nullptr ? 2u : 0u)), m_context(AcquireContext()),
+      m_arithmetic(m_active_mask.IsEmpty() ? parent.m_arithmetic : nullptr),
+      m_arithmetic_budget(parent.m_arithmetic_budget) {}
 
 SrtWalker::~SrtWalker() {
 	if (m_session != this) return;
@@ -1012,8 +1156,14 @@ bool SrtWalker::EvaluateWide(Value value, uint64_t& result,
 	}
 	m_context.values[index].generation = m_context.generation | 1u;
 	uint64_t out = 0;
+	// Decide before executing any operand. Crossing the stack budget uses the
+	// original evaluator with the same memo; no completed prefix is restarted.
+	const auto arithmetic = m_arithmetic != nullptr && *m_arithmetic_budget < SrtArithmeticProgram::MaxReentry
+	    ? m_arithmetic->Root(index) : SrtArithmeticProgram::NoNode;
 	const bool evaluated = direct != nullptr && direct->inst == inst && m_active_mask.IsEmpty()
-	    ? EvaluateDirectAddress(*direct, out) : EvaluateInst(*inst, out);
+	    ? EvaluateDirectAddress(*direct, out)
+	    : arithmetic != SrtArithmeticProgram::NoNode ? EvaluateArithmetic(arithmetic, out)
+	                                                : EvaluateInst(*inst, out);
 	// Recursive evaluation may grow the dense memo vector.
 	auto& memo = m_context.values[index];
 	if (!evaluated) {
@@ -1216,13 +1366,14 @@ bool SrtWalker::ReadRawAddress(uint64_t base, uint64_t address, bool vector, uin
 	return true;
 }
 
-bool SrtWalker::EvaluateInst(const Inst& inst, uint64_t& result) {
+template<class ReadOperand>
+bool SrtWalker::EvaluateInstWithOperands(const Inst& inst, uint64_t& result, ReadOperand&& arg) {
 	uint64_t   a       = 0;
 	uint64_t   b       = 0;
 	uint64_t   c       = 0;
-	const auto binary  = [&]() { return Arg(inst, 0, a) && Arg(inst, 1, b); };
+	const auto binary  = [&]() { return arg(0, a) && arg(1, b); };
 	const auto ternary = [&]() {
-		return Arg(inst, 0, a) && Arg(inst, 1, b) && Arg(inst, 2, c);
+		return arg(0, a) && arg(1, b) && arg(2, c);
 	};
 	switch (inst.GetOpcode()) {
 		case ValueOpcode::GetUserData: {
@@ -1246,7 +1397,7 @@ bool SrtWalker::EvaluateInst(const Inst& inst, uint64_t& result) {
 			return active.EvaluateWide(inst.Arg(0), result);
 		}
 		case ValueOpcode::BitCastU32F32:
-		case ValueOpcode::BitCastF32U32: return Arg(inst, 0, result);
+		case ValueOpcode::BitCastF32U32: return arg(0, result);
 		case ValueOpcode::CompositeExtractU64:
 		case ValueOpcode::CompositeExtractU32x2: return EvaluateExtract(inst, result);
 		case ValueOpcode::CompositeConstructU64:
@@ -1321,13 +1472,13 @@ bool SrtWalker::EvaluateInst(const Inst& inst, uint64_t& result) {
 			}
 			return false;
 		case ValueOpcode::ConvertF32U32:
-			if (Arg(inst, 0, a)) {
+			if (arg(0, a)) {
 				result = std::bit_cast<uint32_t>(static_cast<float>(static_cast<uint32_t>(a)));
 				return true;
 			}
 			return false;
 		case ValueOpcode::ConvertU32F32:
-			if (Arg(inst, 0, a)) {
+			if (arg(0, a)) {
 				const auto value = Float32(a);
 				if (!std::isfinite(value) || value < 0.0f ||
 				    static_cast<double>(value) > UINT32_MAX) {
@@ -1344,13 +1495,13 @@ bool SrtWalker::EvaluateInst(const Inst& inst, uint64_t& result) {
 			}
 			return false;
 		case ValueOpcode::FPTrunc32:
-			if (Arg(inst, 0, a)) {
+			if (arg(0, a)) {
 				result = std::bit_cast<uint32_t>(std::trunc(Float32(a)));
 				return true;
 			}
 			return false;
 		case ValueOpcode::FPRecipIFlag32:
-			if (Arg(inst, 0, a)) {
+			if (arg(0, a)) {
 				const auto exponent = (a >> 23u) & 0xffu;
 				// Normal positive powers of two have exact normal reciprocals in every FP mode.
 				if ((a & 0x807fffffu) != 0u || exponent == 0u || exponent >= 254u) return false;
@@ -1359,7 +1510,7 @@ bool SrtWalker::EvaluateInst(const Inst& inst, uint64_t& result) {
 			}
 			return false;
 		case ValueOpcode::FPIsNan32:
-			if (Arg(inst, 0, a)) {
+			if (arg(0, a)) {
 				result = std::isnan(Float32(a));
 				return true;
 			}
@@ -1405,7 +1556,7 @@ bool SrtWalker::EvaluateInst(const Inst& inst, uint64_t& result) {
 			}
 			return false;
 		case ValueOpcode::BitwiseNot32:
-			if (Arg(inst, 0, a)) {
+			if (arg(0, a)) {
 				result = ~static_cast<uint32_t>(a);
 				return true;
 			}
@@ -1483,7 +1634,7 @@ bool SrtWalker::EvaluateInst(const Inst& inst, uint64_t& result) {
 			return false;
 		case ValueOpcode::BitFieldInsert: {
 			uint64_t d = 0;
-			if (!ternary() || !Arg(inst, 3, d)) {
+			if (!ternary() || !arg(3, d)) {
 				return false;
 			}
 			const auto offset = static_cast<uint32_t>(c);
@@ -1506,7 +1657,7 @@ bool SrtWalker::EvaluateInst(const Inst& inst, uint64_t& result) {
 		case ValueOpcode::SelectF32: {
 			auto& predicate = m_clean_evaluator != nullptr ? *m_clean_evaluator : *this;
 			if (predicate.EvaluateWide(inst.Arg(0), a)) {
-				return Arg(inst, a != 0u ? 1u : 2u, result);
+				return arg(a != 0u ? 1u : 2u, result);
 			}
 			return false;
 		}
@@ -1529,24 +1680,24 @@ bool SrtWalker::EvaluateInst(const Inst& inst, uint64_t& result) {
 			return true;
 		case ValueOpcode::ULessThan32:
 			// No U32 is below zero, including an unknown loop-carried value.
-			if (!Arg(inst, 1, b)) return false;
+			if (!arg(1, b)) return false;
 			if (static_cast<uint32_t>(b) == 0u) {
 				result = 0u;
 				return true;
 			}
-			if (Arg(inst, 0, a)) {
+			if (arg(0, a)) {
 				result = static_cast<uint32_t>(a) < static_cast<uint32_t>(b);
 				return true;
 			}
 			return false;
 		case ValueOpcode::ULessThanEqual32:
 			// A zero lower bound accepts every U32, including a varying lane value.
-			if (!Arg(inst, 0, a)) return false;
+			if (!arg(0, a)) return false;
 			if (a == 0u) {
 				result = 1u;
 				return true;
 			}
-			if (Arg(inst, 1, b)) {
+			if (arg(1, b)) {
 				result = static_cast<uint32_t>(a) <= static_cast<uint32_t>(b);
 				return true;
 			}
@@ -1565,12 +1716,12 @@ bool SrtWalker::EvaluateInst(const Inst& inst, uint64_t& result) {
 			}
 			return false;
 		case ValueOpcode::LogicalAnd: {
-			const bool left = Arg(inst, 0, a);
+			const bool left = arg(0, a);
 			if (left && a == 0u) {
 				result = 0u;
 				return true;
 			}
-			if (Arg(inst, 1, b) && (b == 0u || left)) {
+			if (arg(1, b) && (b == 0u || left)) {
 				result = b != 0u;
 				return true;
 			}
@@ -1587,12 +1738,12 @@ bool SrtWalker::EvaluateInst(const Inst& inst, uint64_t& result) {
 			return false;
 		}
 		case ValueOpcode::LogicalOr: {
-			const bool left = Arg(inst, 0, a);
+			const bool left = arg(0, a);
 			if (left && a != 0u) {
 				result = 1u;
 				return true;
 			}
-			if (!Arg(inst, 1, b) || (b == 0u && !left)) return false;
+			if (!arg(1, b) || (b == 0u && !left)) return false;
 			result = b != 0u;
 			return true;
 		}
@@ -1602,9 +1753,9 @@ bool SrtWalker::EvaluateInst(const Inst& inst, uint64_t& result) {
 				return true;
 			}
 			return false;
-		case ValueOpcode::ConditionRef: return Arg(inst, 0, result);
+		case ValueOpcode::ConditionRef: return arg(0, result);
 		case ValueOpcode::LogicalNot:
-			if (Arg(inst, 0, a)) {
+			if (arg(0, a)) {
 				result = a == 0u;
 				return true;
 			}
@@ -1618,6 +1769,94 @@ bool SrtWalker::EvaluateInst(const Inst& inst, uint64_t& result) {
 	}
 	return false;
 }
+
+bool SrtWalker::EvaluateInst(const Inst& inst, uint64_t& result) {
+	::Libs::Graphics::UfcPerf::NoteFastPath(::Libs::Graphics::UfcPerf::FastPath::SrtGeneric);
+	return EvaluateInstWithOperands(inst, result, [&](size_t index, uint64_t& value) {
+		return Arg(inst, index, value);
+	});
+}
+
+bool SrtWalker::EvaluateArithmetic(uint16_t root, uint64_t& result) {
+	::Libs::Graphics::UfcPerf::NoteFastPath(::Libs::Graphics::UfcPerf::FastPath::SrtProgram);
+	using Arithmetic = SrtArithmeticProgram;
+	struct DepthScope {
+		uint8_t& depth;
+		uint8_t previous;
+		~DepthScope() { depth = previous; }
+	} stack_budget {*m_arithmetic_budget, *m_arithmetic_budget};
+	++*m_arithmetic_budget;
+	struct Frame {
+		const Arithmetic::Node* node;
+		std::array<uint64_t, 4> operands;
+		uint8_t next;
+	};
+	// Each invocation owns its stack: a boundary may reenter through a select,
+	// raw-read address or clean walker. No scratch/vector reference spans it.
+	std::array<Frame, Arithmetic::MaxDepth> frames;
+	uint32_t depth = 1;
+	frames[0].node = &m_arithmetic->nodes[root];
+	frames[0].next = 0;
+	const auto fail = [&] {
+		// Keep the already completed prefix, including all reader results. The
+		// remaining ancestors become unknown exactly as recursive unwinding does.
+		for (uint32_t i = 0; i < depth; ++i) {
+			auto& memo = m_context.values[frames[i].node->memo];
+			memo.value = m_context.unknown_epoch;
+			memo.generation = m_context.generation | 2u;
+		}
+		return false;
+	};
+	for (;;) {
+		auto& frame = frames[depth - 1];
+		const auto& node = *frame.node;
+		if (frame.next == node.arity) {
+			uint64_t value = 0;
+			if (!EvaluateInstWithOperands(*node.instruction, value,
+			        [&](size_t index, uint64_t& out) {
+				        out = frame.operands[index];
+				        return true;
+			        })) return fail();
+			// EvaluateWide owns the root's visiting/completion transition.
+			if (depth == 1) { result = value; return true; }
+			auto& memo = m_context.values[node.memo];
+			memo.value = value;
+			memo.generation = m_context.generation;
+			--depth;
+			auto& parent = frames[depth - 1];
+			parent.operands[parent.next++] = value;
+			continue;
+		}
+		const auto& operand = node.operands[frame.next];
+		if (operand.node == Arithmetic::Immediate) {
+			frame.operands[frame.next++] = operand.immediate;
+			continue;
+		}
+		if (operand.node == Arithmetic::Boundary) {
+			uint64_t value = 0;
+			if (!EvaluateWide(Value(const_cast<Inst*>(operand.instruction)), value)) return fail();
+			frame.operands[frame.next++] = value;
+			continue;
+		}
+		const auto& child = m_arithmetic->nodes[operand.node];
+		auto& memo = m_context.values[child.memo];
+		if (memo.generation == m_context.generation) {
+			// A shared/warm node skips its entire subtree, including callbacks.
+			frame.operands[frame.next++] = memo.value;
+			continue;
+		}
+		if (memo.generation == (m_context.generation | 1u) ||
+		    (memo.generation == (m_context.generation | 2u) && memo.value == m_context.unknown_epoch))
+			return fail();
+		memo.generation = m_context.generation | 1u;
+		// Compilation proved this entire pure region fits MaxDepth before any
+		// callback can run. Unsupported/deeper children are ordinary boundaries.
+		frames[depth].node = &child;
+		frames[depth].next = 0;
+		++depth;
+	}
+}
+
 bool SrtWalker::EvaluateDescriptor(uint32_t source, DescriptorValue& result) {
 	if (source >= m_program.descriptor_sources.size()) {
 		return false;

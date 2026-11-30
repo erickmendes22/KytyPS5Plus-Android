@@ -15,6 +15,7 @@
 #include <bit>
 #include <cinttypes>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fmt/format.h>
 #include <functional>
@@ -1635,6 +1636,14 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 	CompileSrtWalker(plan);
 	// Every memo slot now, so walks only read the indices (they may run concurrently).
 	for (const auto& inst: plan.value_storage) (void)inst.EvaluationIndex(plan.evaluation_value_count);
+	// Match the renderer's exact-SRT policy at preparation time too: other
+	// runtimes keep empty vectors rather than retaining programs they never use.
+	static const bool exact_srt = [] {
+		const char* value = std::getenv("KYTY_DS_SRT_EXACT");
+		return value != nullptr && value[0] == '1' && value[1] == '\0';
+	}();
+	if (exact_srt && DemonsCausalMatrix::Mode() == DemonsCausalMatrix::Control)
+		CompileSrtArithmeticProgram(plan);
 	return plan;
 }
 

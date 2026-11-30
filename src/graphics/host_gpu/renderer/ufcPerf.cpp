@@ -56,6 +56,7 @@ struct SampleState {
 };
 thread_local SampleState sample;
 std::array<std::atomic<uint64_t>, StageCount> stage_totals {};
+std::array<std::atomic<uint64_t>, static_cast<size_t>(FastPath::Count)> fast_path_totals {};
 std::atomic<uint64_t> sampled_packets{}, sampled_cpu{}, gpu_samples{}, gpu_ns{}, flips{};
 }
 
@@ -70,6 +71,7 @@ Stage SwitchStage(Stage next) {
 PacketSample::PacketSample() : owner(DsCostsEnabled() && !sampling_stages) {
     if (!owner) return;
     sample.elapsed.fill(0);
+    sampled_fast_paths.fill(0);
     sample.stage = Stage::Other;
     sample.cpu_start = ThreadCpuNs();
     sample.entered = NowNs();
@@ -84,6 +86,8 @@ PacketSample::~PacketSample() {
         sampled_cpu.fetch_add(cpu - sample.cpu_start, std::memory_order_relaxed);
     for (size_t i = 0; i < StageCount; ++i)
         if (sample.elapsed[i]) stage_totals[i].fetch_add(sample.elapsed[i], std::memory_order_relaxed);
+    for (size_t i = 0; i < sampled_fast_paths.size(); ++i)
+        if (sampled_fast_paths[i]) fast_path_totals[i].fetch_add(sampled_fast_paths[i], std::memory_order_relaxed);
     sampled_packets.fetch_add(1, std::memory_order_relaxed);
 }
 void NoteGpuSample(uint64_t ns) {
@@ -105,13 +109,19 @@ static void ReportDsCosts(int64_t now) {
     std::string stages;
     for (size_t i = 0; i < StageCount; ++i)
         stages += fmt::format(" {}={:.3f}", names[i], stage_totals[i].exchange(0) * 1e-6);
+    constexpr std::array fast_names{"srt_generic_calls", "srt_program_calls",
+        "image_page_hits", "image_range_hits", "image_searches"};
+    static_assert(fast_names.size() == static_cast<size_t>(FastPath::Count));
+    std::string fast_paths;
+    for (size_t i = 0; i < fast_names.size(); ++i)
+        fast_paths += fmt::format(" {}={}", fast_names[i], fast_path_totals[i].exchange(0, std::memory_order_relaxed));
     const auto gpu_count = gpu_samples.exchange(0);
     const double gpu_ms = gpu_ns.exchange(0) * 1e-6;
     Log::WriteToConsoleAndLog(fmt::format(
         "[DS_COST] dt_s={:.3f} flip_completions={} sampled_packets={} p=1/128 packet_cpu_sample_ms={:.3f} "
-        "gpu_cb_samples={} gpu_cb_elapsed_sum_ms={:.3f} exclusive_packet_wall_sample_ms{}\n",
+        "gpu_cb_samples={} gpu_cb_elapsed_sum_ms={:.3f} exclusive_packet_wall_sample_ms{} fast_path_calls_sampled{}\n",
         (now-prior)*1e-9, flips.exchange(0), sampled_packets.exchange(0), sampled_cpu.exchange(0)*1e-6,
-        gpu_count, gpu_ms, stages));
+        gpu_count, gpu_ms, stages, fast_paths));
 }
 void Add(Site site, uint64_t ns) {
     if (!Enabled()) return;

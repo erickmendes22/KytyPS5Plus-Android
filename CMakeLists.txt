@@ -672,6 +672,16 @@ add_executable(resource_materialization_tests EXCLUDE_FROM_ALL
 target_link_libraries(resource_materialization_tests fmt::fmt xbyak::xbyak)
 target_include_directories(resource_materialization_tests PRIVATE ${inc_headers})
 
+add_executable(srt_arithmetic_program_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/SrtArithmeticProgramTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/guest_gpu/gpu_format.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/host_gpu/hostMemory.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/passes/ResourceMaterialization.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/passes/SrtWalker.cpp"
+)
+target_link_libraries(srt_arithmetic_program_tests fmt::fmt xbyak::xbyak)
+target_include_directories(srt_arithmetic_program_tests PRIVATE ${inc_headers})
+
 add_executable(walk_fan_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/WalkFanTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/guest_gpu/gpu_format.cpp"
@@ -901,6 +911,7 @@ if(BUILD_TESTING)
 	add_test(NAME guest_abi COMMAND $<TARGET_FILE:guest_abi_tests>)
 	add_test(NAME shader_vertex_metadata COMMAND $<TARGET_FILE:shader_vertex_metadata_tests>)
 	add_test(NAME resource_materialization COMMAND $<TARGET_FILE:resource_materialization_tests>)
+	add_test(NAME srt_arithmetic_program COMMAND $<TARGET_FILE:srt_arithmetic_program_tests>)
 	add_test(NAME demons_souls_idle_arm64 COMMAND $<TARGET_FILE:demons_souls_idle_arm64_tests>)
 	add_test(NAME resource_tracking COMMAND $<TARGET_FILE:resource_tracking_tests>)
 	add_test(NAME event_queue_lifetime COMMAND $<TARGET_FILE:event_queue_lifetime_tests>)
@@ -995,6 +1006,7 @@ if(BUILD_TESTING)
 		guest_abi_tests
 		shader_vertex_metadata_tests
 		resource_materialization_tests
+		srt_arithmetic_program_tests
 		resource_tracking_tests
 		event_queue_lifetime_tests
 		kernel_file_system_tests
