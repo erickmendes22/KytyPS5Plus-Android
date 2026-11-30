@@ -224,7 +224,28 @@ void TestYoteiHostBank() {
 	namespace Bank = Kernel::YoteiHostBank;
 	constexpr uint64_t first = 0x9000000000ull, second = 0x8000000000ull, low = 0x1000000000ull;
 	constexpr uint64_t span = Bank::RequiredSpan(first, 0x20000);
-	static_assert(span == 65 * Bank::GiB);
+	static_assert(span == 209 * Bank::GiB);
+	static_assert(Bank::RequiredSpan(0xb426a00000ull,0x100000)==span);
+	static_assert(Bank::RequiredSpan(0xa5c44e0000ull,0x20000)==span);
+	static_assert(Bank::RequiredSpan(0xb38bc00000ull,0x20000)==span);
+	// Reproduce the old bank: it admitted the first batches but could not
+	// fit the later stream. The larger initial plan must reject it.
+	constexpr uint64_t old_shift=0x3000000000ull;
+	static_assert(old_shift+span>Bank::HostEnd);
+	const auto streamed=Bank::SelectStreaming(span,[](uint64_t start,uint64_t bytes){
+		return start>=0x1800000000ull && start+bytes<=Bank::HostEnd ? uint64_t{1}:uint64_t{0};
+	});
+	Check(streamed.shift!=0 && streamed.span==Bank::PreferredSpan,
+	      "Yotei preselects room for late streaming before FEX freeze");
+	Check(streamed.shift+0xb426a00000ull-Bank::GuestBase+0x100000<=Bank::HostEnd,
+	      "late AMPR destination remains within the same bank");
+	const auto exact=Bank::SelectStreaming(span,[](uint64_t start,uint64_t bytes){
+		return start>=0x2a00000000ull && start+bytes<=Bank::HostEnd ? uint64_t{1}:uint64_t{0};
+	});
+	Check(exact.shift!=0 && exact.span==span,"use observed minimum only if preferred does not fit");
+	Check(Bank::SelectStreaming(span,[](uint64_t start,uint64_t bytes){
+		return start>=old_shift && start+bytes<=Bank::HostEnd ? uint64_t{1}:uint64_t{0};
+	}).shift==0,"never publish undersized streaming bank");
 	static_assert(Bank::RequiredSpan(second, 0x200000) == span);
 	static_assert(Bank::RequiredSpan(Bank::GuestEnd - 1, 2) == 0);
 	static_assert(Bank::RequiredSpan(low, 0x20000) == 0);

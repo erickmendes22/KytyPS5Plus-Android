@@ -4,6 +4,7 @@
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
 
 #include "common/assert.h"
+#include "common/logging/log.h"
 #include "graphics/guest_gpu/gpu_format.h"
 #include "graphics/shader/recompiler/BufferFormat.h"
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
@@ -568,33 +569,78 @@ bool ResolveSelectorKeys(const DescriptorSource::IndirectDescriptor& indirect,
 
 // Deferred GPU-indexed guest texture heap (Wolverine PC parity). Never
 // enumerate all material candidates into one Vulkan descriptor-set layout.
-bool MaterializeBindlessImage(const DescriptorSource::IndirectDescriptor& indirect,
-                              uint32_t index, SrtWalker& walker, ResourceSnapshot& snapshot,
+bool MaterializeBindlessImage(const ResourcePlan& program,
+                              const DescriptorSource::IndirectDescriptor& indirect,
+                              uint32_t index, const SrtRuntime& runtime,
+                              SrtWalker& walker, ResourceSnapshot& snapshot,
                               ResourceSpecialization& specialization) {
     DescriptorValue table_value;
     if (!walker.EvaluateDescriptor(indirect.table_source, table_value)) return false;
-    ShaderBufferResource heap;
-    if (table_value.dword_count != 4u || !DecodeBufferDescriptor(table_value, heap) ||
-        heap.Type() != 0u) return SpecializationFail("bindless image heap has invalid table descriptor");
-    const uint64_t size = heap.GetSize();
-    if (size == 0 || indirect.table_offset > size) return SpecializationFail(
-        "bindless image heap is outside the guest descriptor table");
-
-    const auto offset = static_cast<uint32_t>(snapshot.flattened_srt.size());
-    snapshot.flattened_srt.resize(offset + 2u, 0u);
-    snapshot.images[index] = {.dword_count = 8u};
-    snapshot.bindless_heaps.push_back({
-        .base = heap.Base48(),
-        .size = size,
-        .table_offset = indirect.table_offset,
-        .image = index,
-        .mapping_offset = offset,
-    });
-    auto& image = specialization.images[index];
-    image.indirect_root = index;
-    image.indirect_mapping_offset = offset;
-    image.indirect_search_iterations = 0u;
-    image.bindless = true;
+    const auto& base_image=program.info.images[index];
+    BindlessRecordLayout geometry;
+    geometry.descriptor_bytes=base_image.r128?16u:32u;
+    geometry.stride=indirect.table_stride;
+    const uint64_t offset64=uint64_t{indirect.table_offset}+indirect.table_immediate;
+    if(offset64>UINT32_MAX) return SpecializationFail("bindless record offset overflow");
+    const auto table_offset=static_cast<uint32_t>(offset64);
+    uint64_t base=0,size=0,parent_limit=UINT64_MAX;
+    if(indirect.table_maximum) parent_limit=uint64_t{*indirect.table_maximum}+1u;
+    if(!indirect.key_count.IsEmpty()) {
+        uint32_t count=0;
+        if(!EvaluateIndirectCount(indirect,runtime,walker,count)) return false;
+        parent_limit=std::min(parent_limit,uint64_t{count});
+    }
+    if(indirect.pointer_table) {
+        const auto& child=*indirect.pointer_table;
+        geometry.pointer=true;
+        geometry.child_count=child.count;
+        geometry.child_stride=child.stride;
+        geometry.child_offset=child.offset;
+    }
+    const bool indexed=indirect.indexed ||
+        (indirect.pointer_table && indirect.pointer_table->indexed);
+    if(table_value.dword_count==4u) {
+        ShaderBufferResource heap;
+        if(!DecodeBufferDescriptor(table_value,heap) || heap.Type()!=0u)
+            return SpecializationFail("bindless invalid table descriptor");
+        base=heap.Base48();
+        size=heap.GetSize();
+        if(indexed) {
+            geometry.stride=heap.Stride();
+            if(heap.SwizzleEnabled() || heap.AddTid() || heap.OutOfBounds()!=0u ||
+                (base&3u)!=0u || uint64_t{table_offset}+geometry.ParentBytes()>geometry.stride)
+                return SpecializationFail("bindless invalid indexed table geometry");
+            parent_limit=std::min(parent_limit,uint64_t{heap.NumRecords()});
+        }
+    } else if(table_value.dword_count==2u && !indexed && !geometry.pointer &&
+              parent_limit!=UINT64_MAX && parent_limit<=(1u<<18u)) {
+        base=(uint64_t{table_value.dwords[1]}<<32u)|table_value.dwords[0];
+        size=parent_limit==0u?0u:uint64_t{table_offset}+
+            (parent_limit-1u)*geometry.stride+geometry.ParentBytes();
+    } else return SpecializationFail("bindless unbounded table address");
+    if(!geometry.Valid()) return SpecializationFail("bindless invalid record stride");
+    const auto parents=std::min(geometry.ParentCount(size,table_offset),parent_limit);
+    const uint32_t keys=geometry.KeyCount(size,table_offset,parent_limit);
+    if(parents!=0 && keys==0) return SpecializationFail("bindless key domain exceeds translation limit");
+    const auto mapping=static_cast<uint32_t>(snapshot.flattened_srt.size());
+    snapshot.flattened_srt.resize(mapping+2u,0u);
+    snapshot.images[index]={.dword_count=8u};
+    if(keys!=0 && base!=0) snapshot.bindless_heaps.push_back({
+        .base=base,.size=size,.table_offset=table_offset,.image=index,.mapping_offset=mapping,
+        .layout=geometry,.key_count=keys});
+    auto& image=specialization.images[index];
+    image.indirect_root=index;
+    image.indirect_mapping_offset=mapping;
+    image.indirect_search_iterations=0u;
+    image.bindless=true;
+    if(keys>=256u) {
+        static std::atomic_uint32_t reports{0};
+        if(reports.fetch_add(1,std::memory_order_relaxed)<32)
+            Log::WriteToConsoleAndLog(fmt::format(
+                "[BINDLESS_RECORD_HEAP] hash=0x{:016x} image={} keys={} stride={} pointer={} children={} bytes={}\n",
+                program.shader_hash,index,keys,geometry.stride,geometry.pointer,
+                geometry.child_count,geometry.descriptor_bytes));
+    }
     return true;
 }
 
@@ -1864,7 +1910,7 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 			}
 			const auto& indirect = *source->indirect_descriptor;
             if (indirect.bindless) {
-                if (!MaterializeBindlessImage(indirect, i, clean, snapshot, specialization))
+                if (!MaterializeBindlessImage(program, indirect, i, observed, clean, snapshot, specialization))
                     return resource_failed("bindless image", i, image.source, snapshot.images.size(), UINT32_MAX);
                 continue;
             }

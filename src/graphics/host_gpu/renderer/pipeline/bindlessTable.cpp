@@ -481,12 +481,14 @@ bool BindlessTable::AllocateRegion(Heap& heap, uint32_t entries) {
 
 BindlessTable::Heap* BindlessTable::FindOrCreateHeap(
     uint64_t base, uint32_t table_offset, uint32_t binding, uint32_t entries,
-    const ShaderRecompiler::IR::ImageResource& resource) {
-	if (entries == 0) {
+    const ShaderRecompiler::IR::ImageResource& resource,
+    const ShaderRecompiler::IR::BindlessRecordLayout& record_layout) {
+	if (entries == 0 || !record_layout.Valid()) {
 		return nullptr;
 	}
 	for (auto& heap: m_heaps) {
-		if (heap.base == base && heap.table_offset == table_offset && heap.binding == binding) {
+		if (heap.base == base && heap.table_offset == table_offset && heap.binding == binding &&
+		    heap.record_layout==record_layout && heap.resource.r128==resource.r128) {
 			if (entries > heap.entries && !AllocateRegion(heap, entries)) {
 				return nullptr;
 			}
@@ -498,6 +500,7 @@ BindlessTable::Heap* BindlessTable::FindOrCreateHeap(
 	heap.base         = base;
 	heap.table_offset = table_offset;
 	heap.binding      = binding;
+	heap.record_layout = record_layout;
 	heap.resource     = resource;
 	static const bool compact=[] {
 		const char* v=std::getenv("KYTY_YOTEI_COMPAT");

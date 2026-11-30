@@ -7,6 +7,7 @@
 #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
 #include "graphics/host_gpu/renderer/image/image.h"
 #include "graphics/shader/recompiler/ir/BindlessBindings.h"
+#include "graphics/shader/recompiler/ir/BindlessRecordLayout.h"
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
 
 #include <array>
@@ -72,6 +73,7 @@ public:
 		// its descriptor grows; each draw patches its own descriptor's entry count.
 		uint32_t                            entries      = 0;
 		BindlessFeedbackWindow              feedback;
+		ShaderRecompiler::IR::BindlessRecordLayout record_layout;
 		ShaderRecompiler::IR::ImageResource resource;
 		std::vector<uint32_t>               slots;    // per key; 0 = not resolved
 		std::vector<uint8_t>                settled;  // per key; resolved, or known placeholder
@@ -93,7 +95,8 @@ public:
 	// the translation buffer is full.
 	[[nodiscard]] Heap* FindOrCreateHeap(uint64_t base, uint32_t table_offset, uint32_t binding,
 	                                     uint32_t entries,
-	                                     const ShaderRecompiler::IR::ImageResource& resource);
+	                                     const ShaderRecompiler::IR::ImageResource& resource,
+	                                     const ShaderRecompiler::IR::BindlessRecordLayout& record_layout = {});
 	[[nodiscard]] std::deque<Heap>& Heaps() noexcept { return m_heaps; }
 	// 0 when the array is full. Slots of dropped images are reused once the GPU is past them.
 	[[nodiscard]] uint32_t AllocateSlot(uint32_t binding);

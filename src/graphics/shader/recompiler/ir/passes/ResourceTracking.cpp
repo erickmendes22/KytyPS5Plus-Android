@@ -1041,7 +1041,7 @@ private:
 				const auto& b = *descriptor.indirect_descriptor;
 				// An indexed image heap already covers every DWORD start, so its domain
 				// subsumes an affine scalar use of the same table and shares its snapshot.
-				shared_image_heap = descriptor.dword_count == 8u &&
+				shared_image_heap = descriptor.dword_count == 8u && !a.bindless && !b.bindless &&
 				    (a.table_record_bytes != 0u || b.table_record_bytes != 0u);
 				if (a.selector != b.selector || a.table_maximum != b.table_maximum ||
 				    a.pointer_table != b.pointer_table ||
@@ -2912,6 +2912,31 @@ private:
 		return true;
 	}
 
+	// The existing Android set-1 backend has float 2D/array/3D views.
+	// Do not force a storage, depth-comparison, MSAA or special gather
+	// through it. Keep those on the exact existing typed path.
+	bool CanUseYoteiBindless(const Inst& handle) const {
+		static const bool enabled=[]{
+			const char* value=std::getenv("KYTY_YOTEI_COMPAT");
+			return value && value[0]=='1' && value[1]=='\0';
+		}();
+		if (!enabled || !m_program.bindless_images ||
+		    handle.GetOpcode()!=ValueOpcode::GetImageResource || handle.Uses().empty()) return false;
+		return std::ranges::all_of(handle.Uses(),[&](const Use& use){
+			const auto& inst=*use.user;
+			const auto op=inst.GetOpcode();
+			if(use.operand!=0u || (op!=ValueOpcode::ImageSampleRaw && op!=ValueOpcode::ImageGatherRaw))
+				return false;
+			const auto& mem=m_program.memory_info[inst.Flags<MemoryFlags>().index];
+			if((mem.image_sample_flags & Decoder::ImageSampleFlagCompare)!=0u ||
+			   (op==ValueOpcode::ImageGatherRaw && (mem.image_sample_flags&Decoder::ImageSampleFlagLod)!=0u))
+				return false;
+			return mem.image_dimension==Decoder::ImageDimension::Dim2D ||
+			       mem.image_dimension==Decoder::ImageDimension::Dim2DArray ||
+			       mem.image_dimension==Decoder::ImageDimension::Dim3D;
+		});
+	}
+
 	bool TryMakeNestedDescriptor(Inst& handle, const DescriptorSource& descriptor,
 	                             IndirectDescriptorPlan& plan) {
 		if (handle.GetOpcode() != ValueOpcode::GetImageResource &&
@@ -3010,6 +3035,9 @@ private:
 		indirect.table_source = InternSource(table_source);
 		indirect.table_scalar = true;
 		indirect.pointer_table = child;
+		// Reuse the proven parent/child key and bounded pointer geometry
+		// instead of expanding thousands of distinct T# candidates.
+		indirect.bindless = CanUseYoteiBindless(handle);
 		DescriptorSource source;
 		source.dword_count = handle.NumArgs();
 		source.dwords.fill(Value(0u));
@@ -3054,16 +3082,36 @@ private:
             const auto& consumer = *use.user;
             return ImageOpcodeInfoOf(consumer.GetOpcode()).needs_sampler;
         });
-        if (m_program.bindless_images && sampled_only && !plan.table_indexed &&
-            !plan.split_offsets && table_source.dword_count == 4u &&
-            table_stride == 32u && (table_offset & 31u) == 0u &&
-            table_immediate == 0u) {
-            indirect.bindless = true;
+        const uint64_t record_offset=uint64_t{table_offset}+table_immediate;
+        const uint32_t descriptor_bytes=plan.read_dwords*4u;
+        const bool legacy=m_program.bindless_images && sampled_only && !plan.table_indexed &&
+            !plan.split_offsets && table_source.dword_count==4u && table_stride==32u &&
+            (table_offset&31u)==0u && table_immediate==0u;
+        const bool expanded=CanUseYoteiBindless(handle) && record_offset<=UINT32_MAX-descriptor_bytes &&
+            (record_offset&3u)==0u && (plan.table_indexed ?
+                table_source.dword_count==4u :
+                table_stride>=descriptor_bytes && (table_stride&3u)==0u);
+        // Scalar-address roots have no V# byte size. Accept only a
+        // statically proven bounded key domain, never an unbounded pointer.
+        DescriptorSource::IndirectDescriptor bounded=indirect;
+        bounded.table_stride=table_stride;
+        bounded.table_offset=static_cast<uint32_t>(record_offset);
+        const bool address_bound=expanded && table_source.dword_count==2u &&
+            SetExactTableMaximum(key,bounded,&handle) &&
+            bounded.table_maximum && *bounded.table_maximum<MaxIndirectDescriptorProbes;
+        if(legacy || (expanded && (table_source.dword_count==4u || address_bound))) {
+            if(address_bound) indirect=bounded;
+            indirect.bindless=true;
+            indirect.table_offset=static_cast<uint32_t>(record_offset);
+            indirect.table_immediate=0;
+            indirect.table_stride=table_stride;
+            indirect.indexed=plan.table_indexed;
+            if(plan.table_indexed) indirect.table_record_bytes=indirect.table_offset+descriptor_bytes;
             indirect.table_source = InternSource(table_source);
             DescriptorSource source;
             source.dword_count = 8u;
             source.dwords.fill(Value(0u));
-            std::copy_n(table_source.dwords.begin(), 4u, source.dwords.begin() + 4u);
+            std::copy_n(table_source.dwords.begin(), table_source.dword_count, source.dwords.begin() + 4u);
             source.indirect_descriptor = indirect;
             plan.handle = &handle;
             plan.source = InternSource(source);

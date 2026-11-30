@@ -704,6 +704,16 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
         ? graphics.bindless_capability.update_after_bind_sampled_limit : 0;
     graphics.bindless_max_samplers = graphics.bindless_capable
         ? graphics.bindless_capability.update_after_bind_sampler_limit : 0;
+    if(bindless_requested) Log::WriteToConsoleAndLog(fmt::format(
+        "[BINDLESS_DEVICE] requested=1 enabled={} runtime={} nonuniform={} partial={} update_after_bind={} "
+        "update_unused={} sampled={} samplers={} regular_stage_sampled={} regular_set_sampled={}\n",
+        graphics.bindless_enabled,graphics.bindless_capability.runtime_array,
+        graphics.bindless_capability.non_uniform_sampled_image_indexing,
+        graphics.bindless_capability.partially_bound,graphics.bindless_capability.sampled_image_update_after_bind,
+        graphics.bindless_capability.update_unused_while_pending,
+        graphics.bindless_max_sampled_images,graphics.bindless_max_samplers,
+        properties2.properties.limits.maxPerStageDescriptorSampledImages,
+        properties2.properties.limits.maxDescriptorSetSampledImages));
     LOGF("Vulkan bindless: hardware=%d sampled_limit=%u sampler_limit=%u "
          "(emulator backend disabled until full host+shader path)\\n",
          graphics.bindless_capable ? 1 : 0, graphics.bindless_max_sampled_images,

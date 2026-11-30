@@ -942,15 +942,31 @@ static bool BindlessTsharpShapeValid(const ShaderTextureResource& descriptor) {
 	return descriptor.LastLevel()<std::bit_width(std::max({w,h,volume?depth:1u}));
 }
 
+// Read only the descriptor selected by the proven GPU key. Keep the old
+// 32-byte contiguous fast path for ordinary tables and support the PC
+// material-record and nested-pointer layouts without host enumeration.
+static bool ReadBindlessDescriptor(const BindlessTable::Heap& heap,uint32_t key,
+                                   std::array<uint32_t,8>& words) {
+    words={};
+    uint64_t address=0;
+    if(!heap.record_layout.ParentAddress(heap.base,heap.table_offset,key,&address)) return false;
+    if(heap.record_layout.pointer) {
+        std::array<uint32_t,2> pointer{};
+        if(!Libs::LibKernel::Memory::TryReadBacking(address,pointer.data(),sizeof(pointer))) return false;
+        const uint64_t target=((uint64_t{pointer[1]}<<32u)|pointer[0])&0x0000ffffffffffffull;
+        if(!heap.record_layout.ChildAddress(target,key,&address)) return false;
+    }
+    return Libs::LibKernel::Memory::TryReadBacking(address,words.data(),heap.record_layout.descriptor_bytes);
+}
+
 bool RenderExecutor::ResolveBindlessKey(BindlessTable::Heap& heap, uint32_t key) {
 	if(key>=heap.feedback.LiveLimit(heap.region,heap.entries)) return false;
 	auto&                                 table = m_context.GetBindlessTable();
 	ShaderRecompiler::IR::DescriptorValue value {};
 	value.dword_count  = 8u;
-	const auto address = heap.base + heap.table_offset + static_cast<uint64_t>(key) * 32u;
 	heap.settled[key]  = 1;
 	heap.descriptors[key] = {};
-	if (!Libs::LibKernel::Memory::TryReadBacking(address, value.dwords.data(), 32u)) {
+	if (!ReadBindlessDescriptor(heap,key,value.dwords)) {
 		table.SetTranslation(heap, key, 0u);
 		return false;
 	}
@@ -1018,14 +1034,23 @@ uint32_t RenderExecutor::RevalidateBindlessKeys(uint32_t budget) {
 		}
 		const uint32_t begin = heap.revalidate_cursor < keys ? heap.revalidate_cursor : 0u;
 		const uint32_t count = std::min(Window, keys - begin);
+		const bool contiguous=!heap.record_layout.pointer && heap.record_layout.stride==32u &&
+		                      heap.record_layout.descriptor_bytes==32u;
 		m_bindless_window.resize(count);
-		const auto address  = heap.base + heap.table_offset + static_cast<uint64_t>(begin) * 32u;
-		const bool readable = Libs::LibKernel::Memory::TryReadBacking(
-		    address, m_bindless_window.data(), static_cast<uint64_t>(count) * 32u);
+		bool readable=false;
+		uint64_t address=0;
+		if(contiguous && heap.record_layout.ParentAddress(heap.base,heap.table_offset,begin,&address))
+			readable=Libs::LibKernel::Memory::TryReadBacking(
+			    address,m_bindless_window.data(),static_cast<uint64_t>(count)*32u);
 		uint32_t next = begin + count;
-		for (uint32_t i = 0; readable && i < count; i++) {
-			const auto key = begin + i;
-			if (heap.settled[key] == 0 || heap.descriptors[key] == m_bindless_window[i]) {
+		for (uint32_t i = 0; i < count; i++) {
+			const auto key=begin+i;
+			if(heap.settled[key]==0) continue;
+			if(!readable && !ReadBindlessDescriptor(heap,key,m_bindless_window[i])) {
+				// A previously bound table can be unmapped during streaming.
+				m_bindless_window[i]={};
+			}
+			if (heap.descriptors[key] == m_bindless_window[i]) {
 				continue;
 			}
 			if (resolved >= budget) {
@@ -1117,17 +1142,21 @@ void RenderExecutor::PrepareBindlessHeaps(const ShaderStageRuntime& runtime,
 			continue;
 		}
 		const auto& resource = program.info.images[use.image];
-		const uint64_t span  = use.size > use.table_offset ? use.size - use.table_offset : 0;
-		const auto entries   = static_cast<uint32_t>(std::min<uint64_t>(span / 32u, 1u << 18u));
-		auto* heap = table.FindOrCreateHeap(use.base, use.table_offset, BindlessBindingFor(resource),
-		                                    entries, resource);
+		const auto entries=use.key_count;
+		auto* heap=table.FindOrCreateHeap(use.base,use.table_offset,BindlessBindingFor(resource),
+		                                  entries,resource,use.layout);
 		if (heap == nullptr) {
 			continue; // region 0, count 0: every key samples the placeholder
 		}
 		// PC reference: rare Yotei volume dispatch cannot wait a frame for
 		// feedback. Scope eager resolution to the documented shader and type.
-		if(program.stage==ShaderType::Compute && program.shader_hash==0xef5181198aadd55dull &&
-		   heap->binding==ShaderRecompiler::IR::BindlessImages3D && entries<=8192u) {
+		static const bool yotei=[]{
+			const char* value=std::getenv("KYTY_YOTEI_COMPAT");
+			return value && value[0]=='1' && value[1]=='\0';
+		}();
+		if((yotei && entries<=16u) ||
+		   (program.stage==ShaderType::Compute && program.shader_hash==0xef5181198aadd55dull &&
+		    heap->binding==ShaderRecompiler::IR::BindlessImages3D && entries<=8192u)) {
 			for(uint32_t key=0; key<entries; ++key)
 				if(!heap->settled[key]) (void)ResolveBindlessKey(*heap,key);
 		}

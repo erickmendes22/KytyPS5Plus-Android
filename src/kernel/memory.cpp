@@ -976,23 +976,31 @@ static bool PrepareYoteiHostBank(uint64_t span) {
 		// Never move an active FEX bank: only extend into free host VA.
 		if (shift >= Bank::HostEnd || span > Bank::HostEnd - shift ||
 		    g_virtual_ranges->HasOverlap(shift + previous, span - previous) ||
-		    !g_guest_address_space->HostSpanFreeMargin(shift + previous, span - previous))
+		    !g_guest_address_space->HostSpanFreeMargin(shift + previous, span - previous)) {
+			static std::atomic_uint32_t reports{0};
+			if(reports.fetch_add(1,std::memory_order_relaxed)<8)
+				Log::WriteToConsoleAndLog(fmt::format(
+				    "[YOTEI_FOLD_BANK] extension_denied shift=0x{:x} reserved=0x{:x} requested=0x{:x}\n",
+				    shift,previous,span));
 			return false;
+		}
 		g_yotei_bank_span.store(span, std::memory_order_release);
 		return true;
 	}
 	if (Kernel::AddressFold::IsEnabled()) return false;
-	const auto selected = Bank::Select(span, [](uint64_t host, uint64_t bytes) {
+	const auto selected = Bank::SelectStreaming(span, [](uint64_t host, uint64_t bytes) {
 		if (g_virtual_ranges->HasOverlap(host, bytes)) return uint64_t {0};
 		return g_guest_address_space->HostSpanFreeMargin(host, bytes);
 	});
-	if (!selected) {
-		Log::WriteToConsoleAndLog(fmt::format("[YOTEI_FOLD_BANK] no free host window bytes=0x{:x}\n", span));
+	if (!selected.shift) {
+		Log::WriteToConsoleAndLog(fmt::format("[YOTEI_FOLD_BANK] no streaming host window minimum=0x{:x}\n", span));
 		return false;
 	}
-	g_yotei_bank_span.store(span, std::memory_order_release);
-	Kernel::AddressFold::SetHostShift(selected);
-	Log::WriteToConsoleAndLog(fmt::format("[YOTEI_FOLD_BANK] shift=0x{:x} span=0x{:x} frozen=1\n", selected, span));
+	g_yotei_bank_span.store(selected.span, std::memory_order_release);
+	Kernel::AddressFold::SetHostShift(selected.shift);
+	Log::WriteToConsoleAndLog(fmt::format(
+	    "[YOTEI_FOLD_BANK] shift=0x{:x} span=0x{:x} frozen=1 streaming_high=0x{:x}\n",
+	    selected.shift,selected.span,Bank::StreamingHigh));
 	return true;
 }
 #endif

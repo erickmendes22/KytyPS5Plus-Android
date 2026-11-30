@@ -87,6 +87,7 @@ vk::DescriptorSet DescriptorHeap::Commit(
     CreateDescriptorPoolExact(requirements);
     m_sets.clear();
     auto& exact_batch = m_sets[layout];
+    exact_batch.allocation=1; // this pool was created with maxSets=1
     if (!Allocate(layout, exact_batch)) {
         EXIT("descriptor allocation failed even on an exact-layout pool: "
              "layout=%p storage=%u uniform=%u sampled=%u storage_image=%u sampler=%u\\n",

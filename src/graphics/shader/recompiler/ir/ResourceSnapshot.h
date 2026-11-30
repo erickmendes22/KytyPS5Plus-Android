@@ -1,6 +1,7 @@
 #ifndef EMULATOR_INCLUDE_EMULATOR_GRAPHICS_SHADER_RECOMPILER_RESOURCESNAPSHOT_H_
 #define EMULATOR_INCLUDE_EMULATOR_GRAPHICS_SHADER_RECOMPILER_RESOURCESNAPSHOT_H_
 
+#include "graphics/shader/recompiler/ir/BindlessRecordLayout.h"
 #include <array>
 #include <cstdint>
 #include <utility>
@@ -38,6 +39,8 @@ struct BindlessHeapUse {
     uint32_t table_offset = 0;
     uint32_t image = 0;
     uint32_t mapping_offset = 0;
+    BindlessRecordLayout layout;
+    uint32_t key_count = 0;
     bool operator==(const BindlessHeapUse&) const = default;
 };
 
