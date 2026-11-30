@@ -3,7 +3,7 @@
 // Software binary64 for GPUs with shaderInt64 but without shaderFloat64.
 // Representation is the original IEEE-754 uint64 bit pattern. All arithmetic
 // and conversions use SPIR-V integer operations; no OpTypeFloat 64 is emitted.
-// Scoped by SpirvEmitter to PPSA24156 compute hash becd439e2fa1efd1.
+// Scoped by SpirvEmitter to observed PPSA24156/PPSA26344 compute hashes.
 #include "graphics/shader/recompiler/backend/spirv/spirvEmitterInternal.h"
 
 namespace Libs::Graphics::ShaderRecompiler::Spirv::Emitter::Soft64 {
@@ -84,6 +84,17 @@ inline uint32_t RoundPack(EmitterState& s,uint32_t sign,uint32_t sig,uint32_t ex
                          And(s,rounded,K(s,0x000fffffffffffffull)));
     const auto overflow=Cmp(s,spv::OpSGreaterThanEqual,exp,K(s,2047));
     return Sel(s,overflow,Or(s,sign,K(s,0x7ff0000000000000ull)),finite);
+}
+// All signed and unsigned 32-bit integers fit exactly in binary64.
+inline uint32_t FromInt32(EmitterState& s, uint32_t value, bool is_signed) {
+    const auto wide=Unary(s,spv::OpUConvert,TypeU64(s),value);
+    const auto negative=Ne(s,And(s,wide,K(s,is_signed ? 0x80000000ull : 0)),K(s,0));
+    const auto magnitude=Sel(s,negative,And(s,D(s,K(s,0),wide),K(s,0xffffffffull)),wide);
+    auto sig=magnitude, exp=K(s,1075);
+    Normalize(s,sig,exp,52);
+    const auto bits=Or(s,Sel(s,negative,K(s,1ull<<63),K(s,0)),
+        Or(s,Shl(s,exp,K32(s,52)),And(s,sig,K(s,0x000fffffffffffffull))));
+    return Sel(s,Eq(s,magnitude,K(s,0)),K(s,0),bits);
 }
 inline uint32_t FromFloat(EmitterState& s,uint32_t value) {
     const auto bits=Unary(s,spv::OpBitcast,TypeU32(s),value);
@@ -265,6 +276,109 @@ inline uint32_t Recip(EmitterState& s,uint32_t x) {
         Sel(s,special,sign,Sel(s,zero,
             Or(s,sign,K(s,0x7ff0000000000000ull)),rounded)));
 }
+// Two uint64 limbs preserve the 106-bit product and aligned addend.
+// Normalize to bit 126, preserve sticky bits, round only once.
+struct Wide { uint32_t lo, hi; };
+inline Wide WSel(EmitterState& s,uint32_t cond,Wide a,Wide b) {
+    return {Sel(s,cond,a.lo,b.lo),Sel(s,cond,a.hi,b.hi)};
+}
+inline uint32_t WZero(EmitterState& s,Wide x) {
+    return Eq(s,Or(s,x.lo,x.hi),K(s,0));
+}
+inline uint32_t WLt(EmitterState& s,Wide a,Wide b) {
+    return Bool(s,spv::OpLogicalOr,Lt(s,a.hi,b.hi),
+        Bool(s,spv::OpLogicalAnd,Eq(s,a.hi,b.hi),Lt(s,a.lo,b.lo)));
+}
+inline Wide WAdd(EmitterState& s,Wide a,Wide b) {
+    const auto lo=A(s,a.lo,b.lo);
+    return {lo,A(s,A(s,a.hi,b.hi),Sel(s,Lt(s,lo,a.lo),K(s,1),K(s,0)))};
+}
+inline Wide WSub(EmitterState& s,Wide a,Wide b) {
+    return {D(s,a.lo,b.lo),D(s,D(s,a.hi,b.hi),Sel(s,Lt(s,a.lo,b.lo),K(s,1),K(s,0)))};
+}
+inline Wide WShl(EmitterState& s,Wide x,uint32_t n) {
+    // n in [1,63]; never shift by the operand width.
+    return {Shl(s,x.lo,n),Or(s,Shl(s,x.hi,n),Shr(s,x.lo,D(s,K(s,64),n)))};
+}
+inline Wide WShrJam(EmitterState& s,Wide x,uint32_t count) {
+    const auto n=And(s,count,K(s,63));
+    const auto inv=And(s,D(s,K(s,64),n),K(s,63));
+    const auto zero=Eq(s,n,K(s,0));
+    const auto mask=D(s,Shl(s,K(s,1),n),K(s,1));
+    const auto carry=Sel(s,zero,K(s,0),Shl(s,x.hi,inv));
+    const auto sticky=Ne(s,And(s,x.lo,mask),K(s,0));
+    const Wide small{Or(s,Or(s,Shr(s,x.lo,n),carry),Sel(s,sticky,K(s,1),K(s,0))),
+                     Shr(s,x.hi,n)};
+    const auto large_sticky=Ne(s,Or(s,x.lo,And(s,x.hi,mask)),K(s,0));
+    const Wide large{Or(s,Shr(s,x.hi,n),Sel(s,large_sticky,K(s,1),K(s,0))),K(s,0)};
+    const Wide all{Sel(s,WZero(s,x),K(s,0),K(s,1)),K(s,0)};
+    return WSel(s,Gt(s,count,K(s,127)),all,WSel(s,Gt(s,count,K(s,63)),large,small));
+}
+inline void WNormalize(EmitterState& s,Wide& x,uint32_t& exp) {
+    const auto move64=Bool(s,spv::OpLogicalAnd,Eq(s,x.hi,K(s,0)),
+        Bool(s,spv::OpLogicalAnd,Ne(s,x.lo,K(s,0)),Lt(s,x.lo,K(s,1ull<<63))));
+    x=WSel(s,move64,{K(s,0),x.lo},x);
+    exp=Sel(s,move64,D(s,exp,K(s,64)),exp);
+    for(uint32_t n:{32u,16u,8u,4u,2u,1u}) {
+        const auto shift=Bool(s,spv::OpLogicalAnd,
+            Unary(s,spv::OpLogicalNot,TypeBool(s),WZero(s,x)),
+            Lt(s,x.hi,K(s,1ull<<(63u-n))));
+        x=WSel(s,shift,WShl(s,x,K(s,n)),x);
+        exp=Sel(s,shift,D(s,exp,K(s,n)),exp);
+    }
+}
+inline uint32_t Fma(EmitterState& s,uint32_t a,uint32_t b,uint32_t c) {
+    const auto sp=B(s,spv::OpBitwiseXor,Sign(s,a),Sign(s,b)),sc=Sign(s,c);
+    const auto ea=Exp(s,a),eb=Exp(s,b),ec=Exp(s,c);
+    const auto fa=Frac(s,a),fb=Frac(s,b),fc=Frac(s,c);
+    const auto ma=Or(s,fa,Sel(s,Ne(s,ea,K(s,0)),K(s,1ull<<52),K(s,0)));
+    const auto mb=Or(s,fb,Sel(s,Ne(s,eb,K(s,0)),K(s,1ull<<52),K(s,0)));
+    const auto mc=Or(s,fc,Sel(s,Ne(s,ec,K(s,0)),K(s,1ull<<52),K(s,0)));
+    auto aa=ma,bb=mb,cc=mc;
+    auto xa=Sel(s,Eq(s,ea,K(s,0)),K(s,1),ea);
+    auto xb=Sel(s,Eq(s,eb,K(s,0)),K(s,1),eb);
+    auto xc=Sel(s,Eq(s,ec,K(s,0)),K(s,1),ec);
+    Normalize(s,aa,xa,52); Normalize(s,bb,xb,52); Normalize(s,cc,xc,52);
+    const auto pair_type=s.builder.Type(spv::OpTypeStruct,TypeU64(s),TypeU64(s));
+    const auto extended=s.builder.AllocateId();
+    s.builder.AddFunction(spv::OpUMulExtended,pair_type,extended,aa,bb);
+    Wide product{s.builder.AllocateId(),s.builder.AllocateId()};
+    s.builder.AddFunction(spv::OpCompositeExtract,TypeU64(s),product.lo,extended,0);
+    s.builder.AddFunction(spv::OpCompositeExtract,TypeU64(s),product.hi,extended,1);
+    const auto high=Ne(s,And(s,product.hi,K(s,1ull<<41)),K(s,0));
+    product=WShl(s,product,Sel(s,high,K(s,21),K(s,22)));
+    const auto xp=A(s,D(s,A(s,xa,xb),K(s,1023)),Sel(s,high,K(s,1),K(s,0)));
+    const Wide addend{K(s,0),Shl(s,cc,K32(s,10))};
+    const auto p_big=Bool(s,spv::OpLogicalOr,Cmp(s,spv::OpSGreaterThan,xp,xc),
+        Bool(s,spv::OpLogicalAnd,Eq(s,xp,xc),
+            Unary(s,spv::OpLogicalNot,TypeBool(s),WLt(s,product,addend))));
+    auto exp=Sel(s,p_big,xp,xc);
+    const auto small_exp=Sel(s,p_big,xc,xp);
+    const auto big=WSel(s,p_big,product,addend);
+    const auto small=WShrJam(s,WSel(s,p_big,addend,product),D(s,exp,small_exp));
+    const auto same=Eq(s,sp,sc),sign=Sel(s,p_big,sp,sc);
+    auto sig=WSel(s,same,WAdd(s,big,small),WSub(s,big,small));
+    const auto exact_zero=WZero(s,sig);
+    const auto carry=Ne(s,And(s,sig.hi,K(s,1ull<<63)),K(s,0));
+    sig=WSel(s,carry,WShrJam(s,sig,K(s,1)),sig);
+    exp=A(s,exp,Sel(s,carry,K(s,1),K(s,0)));
+    WNormalize(s,sig,exp);
+    const auto rounded=RoundPack(s,sign,WShrJam(s,sig,K(s,71)).lo,exp);
+    const auto p_zero=Bool(s,spv::OpLogicalOr,Eq(s,ma,K(s,0)),Eq(s,mb,K(s,0)));
+    const auto c_zero=Eq(s,mc,K(s,0));
+    const auto zero_result=And(s,sp,sc);
+    const auto finite=Sel(s,p_zero,Sel(s,c_zero,zero_result,c),
+        Sel(s,c_zero,Mul(s,a,b),Sel(s,exact_zero,K(s,0),rounded)));
+    const auto nan=Bool(s,spv::OpLogicalOr,IsNan(s,ec,fc),
+        Bool(s,spv::OpLogicalOr,IsNan(s,ea,fa),IsNan(s,eb,fb)));
+    const auto p_inf=Bool(s,spv::OpLogicalOr,IsInf(s,ea,fa),IsInf(s,eb,fb));
+    const auto c_inf=IsInf(s,ec,fc);
+    const auto invalid=Bool(s,spv::OpLogicalAnd,p_inf,
+        Bool(s,spv::OpLogicalOr,p_zero,Bool(s,spv::OpLogicalAnd,c_inf,Ne(s,sp,sc))));
+    return Sel(s,Bool(s,spv::OpLogicalOr,nan,invalid),QuietNan(s),
+        Sel(s,p_inf,Or(s,sp,K(s,0x7ff0000000000000ull)),Sel(s,c_inf,c,finite)));
+}
+
 // Limited compatibility lowering; Mul and Add round separately, unlike FMA.
 // Use only on the known Gran Turismo shader while correctness is evaluated.
 inline uint32_t FmaApprox(EmitterState& s,uint32_t a,uint32_t b,uint32_t c) {

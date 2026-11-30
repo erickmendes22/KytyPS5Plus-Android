@@ -279,12 +279,13 @@ std::vector<uint32_t> EmitProgram(IR::Program& program, ShaderStageInputInfo inp
 	}
 	IR::ValidateProgram(program, true);
 	program.bindings = {.push_data_start_dword = push_data_start_dword};
-	// Two PPSA24156 compute shaders have measured FP64 opcode footprints.
-	// Preserve original binary64 bit patterns as uint64 while lowering its exact
-	// arithmetic to integer SPIR-V. Other shaders keep the strict capability gate.
+	// Measured PPSA24156 and PPSA26344 compute shaders. Retain binary64
+	// bits using integer SPIR-V on devices lacking native Float64.
+	const bool yotei_fp64 = program.shader_hash == 0xeb13469f5d56dd21ull;
 	const bool software_float64 = program.info.float64 && !device_features.shader_float64 &&
 	    (program.shader_hash == 0xbecd439e2fa1efd1ull ||
-	     program.shader_hash == 0xdaced64c72398e80ull) && program.stage == ShaderType::Compute &&
+	     program.shader_hash == 0xdaced64c72398e80ull || yotei_fp64) &&
+	    program.stage == ShaderType::Compute &&
 	    input_info.compute != nullptr && input_info.compute->float_mode == 0xc0;
 	if (software_float64) {
 		for (const auto* block: program.blocks) {
@@ -298,6 +299,8 @@ std::vector<uint32_t> EmitProgram(IR::Program& program, ShaderStageInputInfo inp
 					case IR::ValueOpcode::BitCastU64F64:
 					case IR::ValueOpcode::ConvertF32F64:
 					case IR::ValueOpcode::ConvertF64F32:
+					case IR::ValueOpcode::ConvertF64S32:
+					case IR::ValueOpcode::ConvertF64U32:
 					case IR::ValueOpcode::FPAdd64:
 					case IR::ValueOpcode::FPMul64:
 					case IR::ValueOpcode::FPFma64:
@@ -309,7 +312,10 @@ std::vector<uint32_t> EmitProgram(IR::Program& program, ShaderStageInputInfo inp
 				}
 			}
 		}
-		LOGF("Software FP64 enabled for Gran Turismo compute shader 0x%016" PRIx64 "\n",program.shader_hash);
+		if (yotei_fp64) Log::WriteToConsoleAndLog(fmt::format(
+		    "[YOTEI_SOFT_FP64] hash=0x{:016x} binary64 integer lowering, fused FMA\n",
+		    program.shader_hash));
+		else LOGF("Software FP64 enabled for Gran Turismo compute shader 0x%016" PRIx64 "\n",program.shader_hash);
 	}
 	if (program.info.float64 && !device_features.shader_float64 && !software_float64) {
 		// The failed PPSA24156 compute shader is a real device-capability mismatch.

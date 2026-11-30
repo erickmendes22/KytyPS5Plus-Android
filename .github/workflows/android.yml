@@ -450,6 +450,8 @@ jobs:
           PY
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Isrc tests/AddressFoldTests.cpp -o /tmp/address-fold-saros
           /tmp/address-fold-saros
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Isrc tests/manual/yotei_soft_fp64_test.cpp -o /tmp/yotei-soft-fp64
+          /tmp/yotei-soft-fp64
       - name: Validate launch policies, Vulkan batch and GPU-side dispatch evidence
         run: |
           python3 scripts/android/check_descriptor_pool_contract.py
