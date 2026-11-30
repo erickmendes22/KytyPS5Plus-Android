@@ -340,6 +340,13 @@ object DemonsSoulsDiagnosticArgs {
             }
             filtered.add(attachmentArgs[i++])
         }
+        // Keep eligible draw/dispatch recording on its own thread when cheap SRT walks go serial.
+        // Full frame capture uses the existing scheduler policy.
+        if (!fullPixelTrace && "KYTY_DS_PERF=1" in base &&
+            base.none { it.startsWith("KYTY_GPU_PIPELINE=") }) {
+            filtered.add("--env")
+            filtered.add("KYTY_GPU_PIPELINE=1")
+        }
         return filtered.toTypedArray() + bias + arrayOf(
             "--env", "KYTY_DS_FRAME_TRACE=$value",
             "--env", "KYTY_DS_COLOR_PROBE_TARGETED=$value",
