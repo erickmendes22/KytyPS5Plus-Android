@@ -4,6 +4,24 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Próximo APK — programa SRT e provas de intervalo
+
+- Base: core `251e6ea`, APK #801. Continuidade publicada em `e4f3c63`, `77d98fa` e `005de6a`, sem builds intermediárias.
+- Contrato ativo: materialização serial preservando resultados, especialização, memo e ordem dos callbacks; provas negativas de geometria vinculadas à mesma geração.
+- SRT: testes diferenciais com leituras stateful, tabelas rotativas, falhas, máscara ativa, ciclos, unknown epochs e reentrada. O benchmark host mostra menor custo nos dois modelos exercitados; não mede FPS Android.
+- Coerência: 640.000 comparações contra oracle por byte e casos determinísticos de aliases/efeitos; controles negativos rejeitam imagem limpa como ausência e epoch posterior à consulta.
+- CFG: a falha da #801 veio de um oracle antigo que não distinguia o fallback BDA válido. A correção conserva o negativo e acrescenta o positivo; não modifica produção.
+- Nenhum novo ramo visual foi eliminado. Os certificados visuais históricos mantêm seus limites originais.
+- A integração nativa final, auditoria do novo APK e captura no aparelho ainda estão pendentes neste registro de preparação.
+
+Próxima decisão: a integração deve preservar todos os testes aplicáveis e
+a identidade do core. No aparelho, comparar tempo por flip e equivalência
+visual com o mesmo save/câmera/driver. O cache tem custo de miss documentado;
+se o balanço observado for desfavorável, revisar essa operação sem atribuir
+a ela um ganho derivado apenas do benchmark sintético.
+
+[Provas de implementação e limites](DEMONS_SERIAL_EVALUATION_REVIEW.md).
+
 ## Build #801 — registro atual do lote serial
 
 Revisão pública de base: `aabb78e`; a otimização de prontidão foi publicada

@@ -101,3 +101,11 @@ verificar ambos os modos, preservando a recusa do plano limitado e as
 flags de escrita/ownership do caminho BDA. A aceitação de
 desempenho e equivalência visual exige comparação pareada no aparelho; os
 testes sintéticos e a auditoria do APK não a substituem.
+
+## Continuidade após a #801
+
+O lote seguinte está documentado em
+[avaliação serial de expressões e coerência](DEMONS_SERIAL_EVALUATION_REVIEW.md).
+As revisões individuais `e4f3c63`, `77d98fa` e `005de6a` preservam builds
+apenas na integração final. O ganho de cada operação no aparelho permanece
+separado de sua prova host e do resultado de compilação.

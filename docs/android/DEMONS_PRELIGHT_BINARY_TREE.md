@@ -4,6 +4,27 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Próximo APK — contrato local de materialização
+
+A entrada é o mesmo ResourcePlan e a mesma sequência de valores atuais
+fornecidos pelos leitores. O programa aritmético conserva os slots de memo,
+unknown epochs e saídas da avaliação. As consultas de coerência só pulam a
+busca quando há prova da ausência geométrica de imagens na mesma geração.
+As duas operações convergem para o mesmo snapshot e specialization.
+
+Os testes host comparam essas operações e seus efeitos. Falha em leitura
+não repete o prefixo; imagens limpas não autorizam prova negativa; limites
+de reentrada escolhem o caminho original antes dos operandos. O ajuste de
+CFG verifica separadamente enumeração limitada e fallback BDA.
+
+Nenhum novo ramo visual eliminado. Integração nativa, auditoria do novo APK
+e validação no aparelho continuam pendentes. Se os contratos locais
+passarem, a decisão seguinte será o tempo total por flip e equivalência
+visual; contagens de uso isoladas não provam ganho. Uma divergência local
+exige reparar a primeira operação diferente antes de ampliar o escopo.
+
+[Implementação e evidência local](DEMONS_SERIAL_EVALUATION_REVIEW.md).
+
 ## Build #801 — contrato ativo de desempenho
 
 A recuperação visual e os certificados anteriores permanecem inalterados

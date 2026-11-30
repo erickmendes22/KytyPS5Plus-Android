@@ -4,6 +4,27 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Próximo APK — equivalência da materialização serial
+
+Revisões individuais: `e4f3c63` (oráculo CFG), `77d98fa` (programa SRT) e
+`005de6a` (provas de ausência de imagens). Os três pushes usaram `[skip ci]`
+e não iniciaram workflows. A integração final acrescenta os testes ao CI.
+
+| Operação | Contrato | Prova local | Pendente |
+|---|---|---|---|
+| Programa aritmético SRT | Mesmos valores, memo, specialization e sequência de leitores | Comparação com evaluator original, leitores stateful, falhas, unknown epochs, máscaras e reentrada limitada | Integração nativa e custo no aparelho |
+| Intervalo sem imagem | Uma prova negativa exige ausência de qualquer imagem registrada na mesma geração | 640.000 comparações por byte, limites, aliases, efeitos de publicação e dois controles negativos | Cobertura real e balanço de hits/misses no aparelho |
+| Oráculo CFG | Rejeitar enumeração inclusiva sem impedir fallback BDA autorizado | Modos BDA=0/1 isolados; flags de ownership e ausência de enumeração conferidas | Compilação/validação SPIR-V e suíte CFG no CI |
+
+Contrato ativo: conservar a materialização com os mesmos leitores e dados
+atuais. Os resultados são certificados host das operações exercitadas;
+não eliminam um ramo visual. A aceitação de desempenho exige menor tempo
+total por flip com equivalência visual. Baixa cobertura ou regressão do
+cache de intervalos exige revisão independente dessa parte. O teste de CFG
+é corrigido sem alterar o matcher de produção.
+
+[Implementação, benchmarks e limites](DEMONS_SERIAL_EVALUATION_REVIEW.md).
+
 ## Build #801 — matriz local de validação
 
 A continuidade sobre `aabb78e` preserva a preparação serial e a coerência.
