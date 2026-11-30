@@ -221,57 +221,57 @@ void TestSarosRelocatedHighHostBank() {
 }
 
 void TestYoteiHostBank() {
-	namespace Bank = Kernel::YoteiHostBank;
-	constexpr uint64_t first = 0x9000000000ull, second = 0x8000000000ull, low = 0x1000000000ull;
-	constexpr uint64_t span = Bank::RequiredSpan(first, 0x20000);
-	static_assert(span == 209 * Bank::GiB);
-	static_assert(Bank::RequiredSpan(0xb426a00000ull,0x100000)==span);
-	static_assert(Bank::RequiredSpan(0xa5c44e0000ull,0x20000)==span);
-	static_assert(Bank::RequiredSpan(0xb38bc00000ull,0x20000)==span);
-	// Reproduce the old bank: it admitted the first batches but could not
-	// fit the later stream. The larger initial plan must reject it.
-	constexpr uint64_t old_shift=0x3000000000ull;
-	static_assert(old_shift+span>Bank::HostEnd);
-	const auto streamed=Bank::SelectStreaming(span,[](uint64_t start,uint64_t bytes){
-		return start>=0x1800000000ull && start+bytes<=Bank::HostEnd ? uint64_t{1}:uint64_t{0};
-	});
-	Check(streamed.shift!=0 && streamed.span==Bank::PreferredSpan,
-	      "Yotei preselects room for late streaming before FEX freeze");
-	Check(streamed.shift+0xb426a00000ull-Bank::GuestBase+0x100000<=Bank::HostEnd,
-	      "late AMPR destination remains within the same bank");
-	const auto exact=Bank::SelectStreaming(span,[](uint64_t start,uint64_t bytes){
-		return start>=0x2a00000000ull && start+bytes<=Bank::HostEnd ? uint64_t{1}:uint64_t{0};
-	});
-	Check(exact.shift!=0 && exact.span==span,"use observed minimum only if preferred does not fit");
-	Check(Bank::SelectStreaming(span,[](uint64_t start,uint64_t bytes){
-		return start>=old_shift && start+bytes<=Bank::HostEnd ? uint64_t{1}:uint64_t{0};
-	}).shift==0,"never publish undersized streaming bank");
-	static_assert(Bank::RequiredSpan(second, 0x200000) == span);
-	static_assert(Bank::RequiredSpan(Bank::GuestEnd - 1, 2) == 0);
-	static_assert(Bank::RequiredSpan(low, 0x20000) == 0);
-	SetHostShift(0);
-	uint64_t host = 0;
-	Check(!Libs::AprReadRange::Resolve(second, 0x200000, Bank::HostEnd, true, &host),
-	      "Yotei original null folded backing must be rejected");
-	const auto shift = Bank::Select(span, [](uint64_t start, uint64_t size) {
-		return start == Bank::HostBegin || size != span ? uint64_t {0} : uint64_t {1};
-	});
-	Check(shift == Bank::HostBegin + Bank::GiB, "Yotei selects separate free host bank");
-	Check(Bank::Select(span, [](uint64_t, uint64_t) { return uint64_t {0}; }) == 0,
-	      "Yotei refuses unavailable host window");
-	SetHostShift(shift);
-	Check(Fold(low) == low, "Yotei low mapping unchanged");
-	Check(Fold(first) == shift + 64 * Bank::GiB, "Yotei batch 800 upper address");
-	Check(Fold(second) == shift, "Yotei batch 3 upper address is not null");
-	Check(Libs::AprReadRange::Resolve(second, 0x200000, Bank::HostEnd, true, &host) &&
-	          host == shift, "Yotei APR uses the same nonzero backing");
-	Check(Bank::LowAllocatorSkipEnd(shift - 0x1000, 0x2000, shift, span) == shift + span,
-	      "new low allocation cannot cross into high bank");
-	Check(Bank::LowAllocatorSkipEnd(low, 0x20000, shift, span) == 0,
-	      "original low mapping not excluded");
-	Check(Bank::LowAllocatorSkipEnd(first, 0x20000, shift, span) == 0,
-	      "high guest addresses are not low allocations");
-	SetHostShift(0);
+    namespace Bank=Kernel::YoteiHostBank;
+    constexpr uint64_t first=0x9000000000ull,second=0x8000000000ull,low=0x1000000000ull;
+    constexpr uint64_t span=Bank::RequiredSpan(first,0x20000);
+    static_assert(span==65*Bank::GiB);
+    static_assert(Bank::RequiredSpan(second,0x200000)==span);
+    static_assert(Bank::RequiredSpan(0xb426a00000ull,0x100000)==209*Bank::GiB);
+    static_assert(Bank::RequiredSpan(Bank::GuestEnd-1,2)==0);
+    static_assert(Bank::RequiredSpan(low,0x20000)==0);
+    constexpr uint64_t old_shift=0x3000000000ull,better_shift=0x2000000000ull;
+    static_assert(!Bank::FitsHost(old_shift,0xb426a00000ull,0x16000));
+    static_assert(Bank::FitsHost(better_shift,0xb426a00000ull,0x16000));
+    // cc0e0e3 regression: no large contiguous span at all; the previously
+    // successful 65-GiB startup placement must remain a valid fallback.
+    const auto boot=Bank::SelectStreaming(span,[&](uint64_t start,uint64_t size){
+        return start==old_shift && size==span?uint64_t{1}:uint64_t{0};
+    });
+    Check(boot.shift==old_shift && boot.span==span && boot.bands==0,
+          "Yotei fragmented VA never vetoes boot due to missing later bands");
+    const auto sparse=Bank::SelectStreaming(span,[&](uint64_t start,uint64_t size){
+        if(size==span && (start==old_shift || start==better_shift)) return uint64_t{1};
+        // Free individual streaming bands separated by arbitrary holes.
+        for(const auto& band:Bank::StreamBands)
+            if(start==better_shift+band.begin-Bank::GuestBase && size==band.end-band.begin)
+                return uint64_t{1};
+        return uint64_t{0};
+    });
+    Check(sparse.shift==better_shift && sparse.bands==Bank::StreamBands.size(),
+          "Yotei prefers all sparse stream witnesses without requiring contiguous extension");
+    Check(Bank::SelectStreaming(span,[](uint64_t,uint64_t){return uint64_t{0};}).shift==0,
+          "Yotei refuses unavailable startup bank");
+    const auto& last=Bank::StreamBands.back();
+    const auto host_last=better_shift+last.begin-Bank::GuestBase;
+    Check(Bank::LowAllocatorSkipEnd(host_last,0x4000,better_shift,span,sparse.stream_mask)==
+          better_shift+last.end-Bank::GuestBase,"protect verified streaming destination");
+    Check(Bank::LowAllocatorSkipEnd(better_shift+100*Bank::GiB,0x4000,better_shift,span,
+          sparse.stream_mask)==0,"unwitnessed intervening gap remains available to low allocations");
+    SetHostShift(0);
+    uint64_t host=0;
+    Check(!Libs::AprReadRange::Resolve(second,0x200000,Bank::HostEnd,true,&host),
+          "Yotei original null folded backing must be rejected");
+    SetHostShift(sparse.shift);
+    Check(Fold(low)==low,"Yotei low mapping unchanged");
+    Check(Fold(first)==sparse.shift+64*Bank::GiB,"Yotei batch 800 upper address");
+    Check(Fold(second)==sparse.shift,"Yotei batch 3 upper address is not null");
+    Check(Libs::AprReadRange::Resolve(second,0x200000,Bank::HostEnd,true,&host) && host==sparse.shift,
+          "Yotei APR uses same frozen shift");
+    Check(Bank::LowAllocatorSkipEnd(sparse.shift-0x1000,0x2000,sparse.shift,span)==
+          sparse.shift+span,"new low allocation cannot cross startup bank");
+    Check(Bank::LowAllocatorSkipEnd(low,0x20000,sparse.shift,span)==0,"unrelated low mapping");
+    Check(Bank::LowAllocatorSkipEnd(first,0x20000,sparse.shift,span)==0,"high guest not low allocation");
+    SetHostShift(0);
 }
 
 void TestAprReadBackingRange() {

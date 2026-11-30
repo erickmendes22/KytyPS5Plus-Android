@@ -933,6 +933,7 @@ static std::atomic<bool> g_address_fold_enabled {false};
 static bool g_keep_fold_alias_free = false;
 static bool g_yotei_fold_bank = false;
 static std::atomic<uint64_t> g_yotei_bank_span {0};
+static std::atomic<uint64_t> g_yotei_stream_mask {0};
 // Saros maps the UE5 heap beyond the old 32 GiB image: the captured
 // 0x98c0000000 guest mapping folds to host 0x18c0000000 and is 192 MiB.
 // Reserve 48 GiB to cover that region with room for later top-down commits.
@@ -965,53 +966,58 @@ namespace Libs::LibKernel::Memory {
 static constexpr uint64_t GUEST_DEFAULT_MAP_BASE = 0x200000000ull;
 #if defined(__ANDROID__) && KYTY_HOST_ARM64
 static bool PrepareYoteiHostBank(uint64_t span) {
-	namespace Bank = Kernel::YoteiHostBank;
-	if (!span || !g_guest_address_space || !g_virtual_ranges) return false;
-	static std::mutex select_lock;
-	std::lock_guard lock(select_lock);
-	const auto shift = Kernel::AddressFold::HostShift();
-	const auto previous = g_yotei_bank_span.load(std::memory_order_acquire);
-	if (shift != 0) {
-		if (span <= previous) return true;
-		// Never move an active FEX bank: only extend into free host VA.
-		if (shift >= Bank::HostEnd || span > Bank::HostEnd - shift ||
-		    g_virtual_ranges->HasOverlap(shift + previous, span - previous) ||
-		    !g_guest_address_space->HostSpanFreeMargin(shift + previous, span - previous)) {
-			static std::atomic_uint32_t reports{0};
-			if(reports.fetch_add(1,std::memory_order_relaxed)<8)
-				Log::WriteToConsoleAndLog(fmt::format(
-				    "[YOTEI_FOLD_BANK] extension_denied shift=0x{:x} reserved=0x{:x} requested=0x{:x}\n",
-				    shift,previous,span));
-			return false;
-		}
-		g_yotei_bank_span.store(span, std::memory_order_release);
-		return true;
-	}
-	if (Kernel::AddressFold::IsEnabled()) return false;
-	const auto selected = Bank::SelectStreaming(span, [](uint64_t host, uint64_t bytes) {
-		if (g_virtual_ranges->HasOverlap(host, bytes)) return uint64_t {0};
-		return g_guest_address_space->HostSpanFreeMargin(host, bytes);
-	});
-	if (!selected.shift) {
-		Log::WriteToConsoleAndLog(fmt::format("[YOTEI_FOLD_BANK] no streaming host window minimum=0x{:x}\n", span));
-		return false;
-	}
-	g_yotei_bank_span.store(selected.span, std::memory_order_release);
-	Kernel::AddressFold::SetHostShift(selected.shift);
-	Log::WriteToConsoleAndLog(fmt::format(
-	    "[YOTEI_FOLD_BANK] shift=0x{:x} span=0x{:x} frozen=1 streaming_high=0x{:x}\n",
-	    selected.shift,selected.span,Bank::StreamingHigh));
-	return true;
+    namespace Bank=Kernel::YoteiHostBank;
+    if(!span || !g_guest_address_space || !g_virtual_ranges) return false;
+    static std::mutex select_lock;
+    std::lock_guard lock(select_lock);
+    if(Kernel::AddressFold::HostShift()!=0) return true; // never move live FEX translations
+    if(Kernel::AddressFold::IsEnabled()) return false;
+    const auto selected=Bank::SelectStreaming(span,[](uint64_t host,uint64_t bytes) {
+        if(g_virtual_ranges->HasOverlap(host,bytes)) return uint64_t{0};
+        return g_guest_address_space->HostSpanFreeMargin(host,bytes);
+    });
+    if(!selected.shift) {
+        Log::WriteToConsoleAndLog(fmt::format("[YOTEI_FOLD_BANK] no startup host window bytes=0x{:x}\n",span));
+        return false;
+    }
+    g_yotei_bank_span.store(selected.span,std::memory_order_release);
+    g_yotei_stream_mask.store(selected.stream_mask,std::memory_order_release);
+    Kernel::AddressFold::SetHostShift(selected.shift);
+    Log::WriteToConsoleAndLog(fmt::format(
+        "[YOTEI_FOLD_BANK] shift=0x{:x} boot_span=0x{:x} stream_bands={}/{} stream_witnesses={} frozen=1\n",
+        selected.shift,selected.span,selected.bands,Bank::StreamBands.size(),selected.witnesses));
+    return true;
+}
+static bool EnsureYoteiHighSpan(uint64_t guest,uint64_t size) {
+    namespace Bank=Kernel::YoteiHostBank;
+    const auto span=Bank::RequiredSpan(guest,size);
+    if(!span || !PrepareYoteiHostBank(span)) return false;
+    const auto shift=Kernel::AddressFold::HostShift();
+    // Check only the requested interval. ReserveFixed/MapBacking still check
+    // the actual physical host placeholder and reject foreign backing owners.
+    // Never require the empty VA between the bootstrap and this allocation.
+    const bool fits=Bank::FitsHost(shift,guest,size);
+    const auto host=Kernel::AddressFold::Fold(guest);
+    if(!fits || g_virtual_ranges->HasOverlap(host,size)) {
+        static std::atomic_uint32_t reports{0};
+        if(reports.fetch_add(1,std::memory_order_relaxed)<16)
+            Log::WriteToConsoleAndLog(fmt::format(
+                "[YOTEI_FOLD_BANK] map_denied guest=0x{:x} host=0x{:x} size=0x{:x} reason={}\n",
+                guest,host,size,fits?"low_guest_overlap":"host_window_end"));
+        return false;
+    }
+    return true;
 }
 #endif
 static bool EnsureSarosHostBank(uint64_t guest,uint64_t size) {
 #if defined(__ANDROID__) && KYTY_HOST_ARM64
   if (g_yotei_fold_bank) {
     if (Kernel::AddressFold::InDomain(guest))
-      return PrepareYoteiHostBank(Kernel::YoteiHostBank::RequiredSpan(guest, size));
+      return EnsureYoteiHighSpan(guest,size);
     return Kernel::YoteiHostBank::LowAllocatorSkipEnd(
         guest, size, Kernel::AddressFold::HostShift(),
-        g_yotei_bank_span.load(std::memory_order_acquire)) == 0;
+        g_yotei_bank_span.load(std::memory_order_acquire),
+        g_yotei_stream_mask.load(std::memory_order_acquire)) == 0;
   }
   if(!g_keep_fold_alias_free || !Kernel::AddressFold::InDomain(guest))return true;
   static std::mutex select_lock;
@@ -1059,7 +1065,8 @@ static uint64_t FindGuestFreeRange(uint64_t search_addr, uint64_t size, uint64_t
 			if (g_yotei_fold_bank) {
 				const auto next = Kernel::YoteiHostBank::LowAllocatorSkipEnd(
 				    candidate, size, Kernel::AddressFold::HostShift(),
-				    g_yotei_bank_span.load(std::memory_order_acquire));
+				    g_yotei_bank_span.load(std::memory_order_acquire),
+        g_yotei_stream_mask.load(std::memory_order_acquire));
 				if (next != 0) {
 					if (next <= current || next >= end) return uint64_t {0};
 					current = next;
@@ -1575,6 +1582,7 @@ void Initialize() {
 	g_keep_fold_alias_free = has_title && title == "PPSA07631";
 	g_yotei_fold_bank = has_title && title == "PPSA26344";
 	g_yotei_bank_span.store(0, std::memory_order_release);
+	g_yotei_stream_mask.store(0, std::memory_order_release);
 	Kernel::AddressFold::SetHostShift(0);
 #endif
 	VirtualMemory::Init();
