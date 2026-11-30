@@ -125,9 +125,14 @@ class LaunchArgsTest {
             assertEquals(-1, args.indexOf(LaunchArgs.FLAG_GPU_EVICT_WRITTEN))
             assertEquals("0", args[args.indexOf("--async-shaders") + 1])
         }
-        for (title in listOf("PPSA01341", "PPSA24156", null)) {
+        val ds = LaunchArgs.forGame("/games/demons", Resolution.HD_720, titleId = "PPSA01341")
+        assertEquals(1, ds.count { it == "KYTY_BIND_MEMO=11" })
+        assertEquals(1, ds.count { it == "KYTY_DS_LOOKUP_FAST=1" })
+        assertEquals(-1, ds.indexOf("KYTY_UFC6_HD_OUTPUT=1"))
+        for (title in listOf("PPSA24156", null)) {
             val args = LaunchArgs.forGame("/games/other", Resolution.HD_720, titleId = title)
             assertEquals(-1, args.indexOf("KYTY_BIND_MEMO=11"))
+            assertEquals(-1, args.indexOf("KYTY_DS_LOOKUP_FAST=1"))
             assertEquals(-1, args.indexOf("KYTY_UFC6_HD_OUTPUT=1"))
         }
     }
@@ -290,6 +295,8 @@ class LaunchArgsTest {
             assertEquals(1, env.count { it == "KYTY_STAGING_MIB=64" })
             assertEquals(1, env.count { it == "KYTY_DS_PERF=1" })
             assertEquals(1, env.count { it == "KYTY_DS_MEMORY_PRESSURE=1" })
+            assertEquals(1, env.count { it == "KYTY_DS_LOOKUP_FAST=1" })
+            assertEquals(1, env.count { it == "KYTY_BIND_MEMO=11" })
             assertEquals(1, env.count { it == "KYTY_DS_IDLE_MIN32=1" })
             assertEquals(1, env.count { it == "KYTY_DS_SUBMIT_BATCH=1" })
             assertEquals(1, env.count { it == "KYTY_CPU_PLACE=17" })
