@@ -244,6 +244,8 @@ object LaunchArgs {
                     "--env", "KYTY_STAGING_MIB=64",
                     // Reuse the existing low-overhead PM4/submit/GC timing counters.
                     "--env", "KYTY_DS_PERF=1",
+                    // Use direct resource materialization for this title.
+                    "--env", "KYTY_SRT_MEMO=0",
                     // #775: 6 GiB live VMA and sub-768 MiB host headroom;
                     // early, clean sampled-texture-only reclamation.
                     "--env", "KYTY_DS_MEMORY_PRESSURE=1",
@@ -339,13 +341,6 @@ object DemonsSoulsDiagnosticArgs {
                 continue
             }
             filtered.add(attachmentArgs[i++])
-        }
-        // Keep eligible draw/dispatch recording on its own thread when cheap SRT walks go serial.
-        // Full frame capture uses the existing scheduler policy.
-        if (!fullPixelTrace && "KYTY_DS_PERF=1" in base &&
-            base.none { it.startsWith("KYTY_GPU_PIPELINE=") }) {
-            filtered.add("--env")
-            filtered.add("KYTY_GPU_PIPELINE=1")
         }
         return filtered.toTypedArray() + bias + arrayOf(
             "--env", "KYTY_DS_FRAME_TRACE=$value",

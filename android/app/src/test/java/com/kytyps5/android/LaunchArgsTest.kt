@@ -314,6 +314,7 @@ class LaunchArgsTest {
             assertEquals(0, env.count { it.startsWith("KYTY_DS_SHADER_BUFFER_IMAGE_ALIAS=") })
             assertEquals(0, env.count { it.startsWith("KYTY_DS_GPU_LDS_GROUPS=") })
             assertEquals(0, env.count { it.startsWith("KYTY_DS_GPU_DRAW_ARGS=") })
+            assertEquals(0, env.count { it.startsWith("KYTY_SRT_MEMO=") })
         }
     }
 
@@ -321,6 +322,8 @@ class LaunchArgsTest {
     fun demonsSoulsRequiresExplicitOptInForGpuReadback() {
         val base = LaunchArgs.forGame("/games/demons", Resolution.HD_720, titleId = "PPSA01341")
         val normal = DemonsSoulsDiagnosticArgs.append(base, fullPixelTrace = false, perFaceBias = false)
+        assertEquals(1, normal.count { it == "KYTY_SRT_MEMO=0" })
+        assertEquals(false, normal.any { it.startsWith("KYTY_GPU_PIPELINE=") })
         val normalEnv = normal.indices.filter { normal[it] == "--env" }.map { normal[it + 1] }
         assertEquals("KYTY_DS_COLOR_PROBE=0", normalEnv.last { it.startsWith("KYTY_DS_COLOR_PROBE=") })
         assertEquals("KYTY_DS_COLOR_PROBE_TARGETED=0",

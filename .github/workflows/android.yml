@@ -466,15 +466,7 @@ jobs:
           assert 'KYTY_UFC6_SUBMIT_BATCH=1' in launch
           assert 'KYTY_UFC6_DESCRIPTOR_REUSE=1' not in launch
           assert 'QueueSubmitBatch' in scheduler
-          # The DS gameplay exception must be confined to its diagnostic-argument helper.
-          before_ds, ds = launch.split("object DemonsSoulsDiagnosticArgs {", 1)
-          ds, after_ds = ds.split("fun shouldDumpShaders", 1)
-          assert 'KYTY_GPU_PIPELINE=1' not in before_ds + after_ds
-          assert ds.count('KYTY_GPU_PIPELINE=1') == 1
-          guard = ds.index('if (!fullPixelTrace && "KYTY_DS_PERF=1" in base &&')
-          guarded_body = ds[guard:].split('}', 2)
-          assert 'base.none { it.startsWith("KYTY_GPU_PIPELINE=") ' in guarded_body[0]
-          assert 'filtered.add("KYTY_GPU_PIPELINE=1")' in guarded_body[1]
+          assert 'KYTY_GPU_PIPELINE=1' not in launch
           assert 'KYTY_PIPE_BATCH=1' not in launch
           assert 'eColorAttachmentWrite' in indirect and 'eDepthStencilAttachmentWrite' in indirect
           assert 'eColorAttachmentWrite' in compute and 'eDepthStencilAttachmentWrite' in compute
