@@ -286,6 +286,7 @@ class LaunchArgsTest {
             assertEquals(1, env.count { it == "KYTY_DS_COLOR_PROBE=0" })
             assertEquals(1, env.count { it == "KYTY_DS_COLOR_PROBE_TARGETED=0" })
             assertEquals(1, env.count { it == "KYTY_DS_FRAME_TRACE=0" })
+            assertEquals(1, env.count { it == "KYTY_RECENT_HLE_RING=0" })
             assertEquals(1, env.count { it == "KYTY_STAGING_MIB=64" })
             assertEquals(1, env.count { it == "KYTY_DS_PERF=1" })
             assertEquals(1, env.count { it == "KYTY_DS_MEMORY_PRESSURE=1" })
@@ -318,6 +319,7 @@ class LaunchArgsTest {
         assertEquals("KYTY_DS_COLOR_PROBE_TARGETED=0",
             normalEnv.last { it.startsWith("KYTY_DS_COLOR_PROBE_TARGETED=") })
         assertEquals("KYTY_DS_FRAME_TRACE=0", normalEnv.single { it.startsWith("KYTY_DS_FRAME_TRACE=") })
+        assertEquals("KYTY_RECENT_HLE_RING=0", normalEnv.single { it.startsWith("KYTY_RECENT_HLE_RING=") })
         assertEquals(false, DemonsSoulsDiagnosticArgs.shouldDumpShaders(base))
         assertEquals(false, DemonsSoulsDiagnosticArgs.shouldDumpShaders(base + arrayOf("--env", "KYTY_DS_MATRIX=0")))
         assertEquals(true, DemonsSoulsDiagnosticArgs.shouldDumpShaders(base + arrayOf("--env", "KYTY_DS_MATRIX=8")))
@@ -334,6 +336,7 @@ class LaunchArgsTest {
         assertEquals("KYTY_DS_COLOR_PROBE_TARGETED=1",
             env.last { it.startsWith("KYTY_DS_COLOR_PROBE_TARGETED=") })
         assertEquals("KYTY_DS_FRAME_TRACE=1", env.single { it.startsWith("KYTY_DS_FRAME_TRACE=") })
+        assertEquals("KYTY_RECENT_HLE_RING=1", env.single { it.startsWith("KYTY_RECENT_HLE_RING=") })
         assertEquals(1, env.count { it.startsWith("KYTY_DS_COLOR_PROBE=") })
         assertEquals(1, env.count { it.startsWith("KYTY_DS_COLOR_PROBE_TARGETED=") })
         assertEquals(1, env.count { it == "KYTY_DS_PER_FACE_BIAS=1" })

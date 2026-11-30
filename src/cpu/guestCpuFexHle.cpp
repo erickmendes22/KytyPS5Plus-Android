@@ -47,6 +47,20 @@ std::atomic<bool>     g_boot_ring_enabled {false};
 char*                 g_boot_ring = nullptr;
 std::once_flag        g_boot_ring_once;
 
+bool BootRingWanted() {
+    static const bool wanted = [] {
+        const char* value = std::getenv("KYTY_RECENT_HLE_RING");
+        if (value && std::strcmp(value, "0") == 0) {
+            // Never export the preceding session's ring as a new gameplay trace.
+            ::unlink("logs/recent-hle.log");
+            std::fprintf(stderr, "[KytyDiagnostic] Recent HLE ring disabled by launch policy\n");
+            return false;
+        }
+        return true;
+    }();
+    return wanted;
+}
+
 void InitializeBootRing() {
     std::call_once(g_boot_ring_once, [] {
         const int fd = ::open("logs/recent-hle.log", O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
@@ -221,8 +235,14 @@ uint64_t HleSyscall(FEXCore::Core::CpuStateFrame* frame, uint64_t arg0, uint64_t
 	const bool sve256 = Cpu::GuestCpu::Fex::GetRuntime().sve256;
 	ScopedHleId    id_scope(id);
 	ScopedHleFrame scope(frame);
-	const std::string_view name = Loader::GuestHost::CurrentTrapName();
-	if (name == "Gen5::AgcInit") InitializeBootRing();
+	// #775 retained 48.87 million formatted records even with all GPU
+	// captures off. Avoid the diagnostic-only symbol lookup and ring write
+	// on normal DS gameplay. All thunk, ABI, safe-point and error paths stay intact.
+	const bool boot_ring_wanted = BootRingWanted();
+	const bool thread_diagnostics = Cpu::HleDiagnostics::Enabled();
+	const std::string_view name = boot_ring_wanted || thread_diagnostics
+	    ? Loader::GuestHost::CurrentTrapName() : std::string_view{};
+	if (boot_ring_wanted && name == "Gen5::AgcInit") InitializeBootRing();
 	// High-frequency mutex calls rapidly overwrote more valuable events. Keep a
 	// heartbeat sample and every error; log all non-mutex calls without truncation.
 	const bool is_mutex = name == "LibKernel::PthreadMutexLock" ||
@@ -233,7 +253,7 @@ uint64_t HleSyscall(FEXCore::Core::CpuStateFrame* frame, uint64_t arg0, uint64_t
 	    (g_idle_calls.fetch_add(1, std::memory_order_relaxed) & kMutexSampleMask) == 0) && (!is_mutex ||
 	    (g_mutex_calls.fetch_add(1, std::memory_order_relaxed) & kMutexSampleMask) == 0);
 	uint64_t caller = 0;
-	if (enabled || Cpu::HleDiagnostics::Enabled()) {
+	if (enabled || thread_diagnostics) {
 		std::memcpy(&caller, reinterpret_cast<const void*>(guest_rsp + 8), sizeof(caller));
 		if (sampled) RecordBootHle("ENTER", id, name, caller, arg0, arg1, arg2);
 	}

@@ -238,6 +238,7 @@ object LaunchArgs {
                     "--env", "KYTY_DS_COLOR_PROBE_TARGETED=0",
                     // Gameplay baseline: no scene-chain tracing or synchronous evidence capture.
                     "--env", "KYTY_DS_FRAME_TRACE=0",
+                    "--env", "KYTY_RECENT_HLE_RING=0",
                     // Same bounded 32-MiB upload windows as #774 (half of the ring).
                     // Reduce the fixed 128-MiB Android staging allocation to 64 MiB.
                     "--env", "KYTY_STAGING_MIB=64",
@@ -323,7 +324,8 @@ object DemonsSoulsDiagnosticArgs {
                                else "KYTY_DS_PER_FACE_BIAS=0")
         // Override the three known defaults in-place; no conflicting environment keys.
         val value = if (fullPixelTrace) "1" else "0"
-        val captureKeys = setOf("KYTY_DS_FRAME_TRACE", "KYTY_DS_COLOR_PROBE_TARGETED", "KYTY_DS_COLOR_PROBE")
+        val captureKeys = setOf("KYTY_DS_FRAME_TRACE", "KYTY_DS_COLOR_PROBE_TARGETED",
+            "KYTY_DS_COLOR_PROBE", "KYTY_RECENT_HLE_RING")
         val filtered = mutableListOf<String>()
         var i = 0
         while (i < attachmentArgs.size) {
@@ -337,7 +339,8 @@ object DemonsSoulsDiagnosticArgs {
         return filtered.toTypedArray() + bias + arrayOf(
             "--env", "KYTY_DS_FRAME_TRACE=$value",
             "--env", "KYTY_DS_COLOR_PROBE_TARGETED=$value",
-            "--env", "KYTY_DS_COLOR_PROBE=$value")
+            "--env", "KYTY_DS_COLOR_PROBE=$value",
+            "--env", "KYTY_RECENT_HLE_RING=$value")
     }
 
     /** An extracted folder name alone must never activate the shader dump. */

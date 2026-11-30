@@ -2,6 +2,10 @@
 
 > **Diretriz vigente — confirmação explícita do usuário, 27/11/2026:** P8/P(8) foi descartado como modelo de investigação. O único método operacional é V4, por contratos causais locais. Não há obrigação de decidir uma divisão global nem reportar seu intervalo ou status. A documentação histórica abaixo conserva evidências e decisões anteriores, mas seus roteiros, prioridades e estados globais antigos não são instruções vigentes. Os identificadores P8_USE são apenas marcadores técnicos de captura.
 
+## #775 — custo de HLE residual; consolidação antes de entrega
+
+O anel HLE contém sequência até 48.870.291, 1024 registros, 554 PthreadGetthreadid. Desativar formatação/cópia e lookup diagnóstico em gameplay normal; manter captura explícita. 11,65 GiB de cópias acumuladas, não residência simultânea. Integrado com GC/scheduling acima; #776 substituída pela compilação consolidada. Sem medida de FPS ainda.
+
 ## #775 — pressão de RAM e custo PM4 em gameplay normal
 
 Captura 30/11-081713, db8465e, modo 0 sem capturas pesadas. VMA live até 6038 MiB, sampled 3231 MiB, RAM disponível mínima 555 MiB; orçamento soft 4608 MiB. Coletor antecipado específico de texturas limpas e antigas, sem alterar idade de dados GPU; limiar de flush oportunista 32, batching de fila já disponível e preferência prime sem excluir guest. Telemetria leve separa CPU real de wall e conta idle submits. Ganhos e efeito gráfico ainda aguardam execução. Nenhum novo corte causal de spawn. [Evidência, escopo e critérios](DEMONS_775_PERFORMANCE_PRESSURE.md).
