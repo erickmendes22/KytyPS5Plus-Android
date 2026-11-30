@@ -1,4 +1,5 @@
 #include "graphics/shader/recompiler/ir/passes/ResourceMemo.h"
+#include "graphics/shader/recompiler/ir/passes/ExactMemoKey.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMemoRebase.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
 
@@ -372,9 +373,14 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 			++m_exact_attempts;
 		}
 	}
-	BuildKey(runtime);
+	const ExactMemoKey exact_key {runtime.user_data, runtime.shader_base,
+	                              runtime.indirect_args_address, runtime.workgroup_counts};
+	if (exact) m_hash = exact_key.Hash();
+	else BuildKey(runtime);
 	uint32_t slot = NoSlot;
-	if (const auto found = m_index.find(m_hash); found != m_index.end() && m_entries[found->second].key == m_key) {
+	if (const auto found = m_index.find(m_hash); found != m_index.end() &&
+	    (exact ? exact_key.Matches(m_entries[found->second].key)
+	           : m_entries[found->second].key == m_key)) {
 		slot = found->second;
 	}
 	if (slot != NoSlot) {
@@ -421,6 +427,12 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		Bump(g_cooldown_skips);
 		return MaterializeResources(plan, runtime, snapshot, specialization);
 	}
+	// Capture a new key before the first reader, as BuildKey did. For a
+	// matching but stale entry its stored key is already that exact snapshot;
+	// do not rebuild it from inputs a validation/materialization callback may
+	// have changed. Hits and rejected misses never need a temporary key copy.
+	const bool keep_exact_key = exact && slot != NoSlot;
+	if (exact && !keep_exact_key) exact_key.Assign(m_key);
 	bool ok = false;
 	{
 		m_log.max_value_bytes = exact ? 4096 : SrtReadLog::MaxValueBytes;
@@ -457,7 +469,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	}
 	auto& entry = m_entries[slot];
 	entry.hash  = m_hash;
-	entry.key   = m_key;
+	if (!keep_exact_key) entry.key = m_key;
 	std::swap(entry.log, m_log);
 	entry.snapshot       = snapshot;
 	entry.specialization = specialization;

@@ -310,6 +310,110 @@ void TestResourceMemoRebasesValueWords() {
   ResourceMemo::SetEnabled(false);
 }
 
+void TestExactMemoAdmissionAndCooldown() {
+  using namespace Libs::Graphics::ShaderRecompiler::IR;
+  const auto plan = UserDataBufferPlan();
+  std::array<uint32_t, 2> user_data{0x1000u, 0u};
+  SrtRuntime runtime{.user_data = user_data,
+                     .read_clean_memory = +[](void*, uint64_t, std::span<uint32_t>) {
+                       return true; // This plan consumes only user data.
+                     }};
+  ResourceMemo::SetEnabled(true);
+  ResourceMemo::SetSlots(8);
+  (void)ResourceMemo::TakeStats();
+  ResourceSnapshot snapshot;
+  ResourceSpecialization specialization;
+  const auto materialize = [&](ResourceMemo& memo, uint32_t key) {
+    user_data = {0x1000u + key * 32u, key};
+    ResourceSnapshot direct;
+    ResourceSpecialization direct_specialization;
+    Check(MaterializeResources(plan, runtime, direct, direct_specialization) &&
+              memo.Materialize(plan, runtime, snapshot, specialization),
+          "exact memo lifecycle materialization failed");
+    Check(snapshot.buffers == direct.buffers && snapshot.user_data == direct.user_data &&
+              snapshot.flattened_srt == direct.flattened_srt &&
+              specialization == direct_specialization,
+          "exact memo lifecycle differs from the uncached materializer");
+  };
+  ResourceMemo full;
+  for (uint32_t key = 0; key < 8; ++key) materialize(full, key);
+  materialize(full, 0);
+  auto stats = ResourceMemo::TakeStats();
+  Check(stats.misses == 8 && stats.hits == 1 && full.Size() == 8,
+        "exact memo cold/hot lookup changed");
+  materialize(full, 8); // Full cache: first sighting is not admitted.
+  stats = ResourceMemo::TakeStats();
+  Check(stats.admission_skips == 1 && stats.uncached == 1 && full.Size() == 8,
+        "exact memo admitted a one-shot key");
+  materialize(full, 8);
+  materialize(full, 8);
+  stats = ResourceMemo::TakeStats();
+  Check(stats.misses == 1 && stats.evicted == 1 && stats.hits == 1 && full.Size() == 8,
+        "exact memo second-sighting admission changed");
+
+  ResourceMemo cooling;
+  materialize(cooling, 0);
+  materialize(cooling, 0); // Preserve this useful entry through backoff.
+  for (uint32_t key = 1; key <= 62; ++key) materialize(cooling, key);
+  (void)ResourceMemo::TakeStats();
+  materialize(cooling, 0); // The 65th call enters cooldown and still hits.
+  materialize(cooling, 1000);
+  stats = ResourceMemo::TakeStats();
+  Check(stats.cooldown_hits == 1 && stats.hits == 1 && stats.cooldown_skips == 1 &&
+            stats.uncached == 1 && stats.misses == 0,
+        "exact memo cooldown lost a useful entry or collected a rejected miss");
+  ResourceMemo::SetSlots(ResourceMemo::SlotsStartValue());
+  ResourceMemo::SetEnabled(false);
+}
+
+void TestExactMemoCapturesKeyBeforeReaders() {
+  using namespace Libs::Graphics::ShaderRecompiler::IR;
+  uint32_t memory = 0x11223344u;
+  const auto plan = ExtractResourcePlan(SrtProgram(reinterpret_cast<uint64_t>(&memory)));
+  std::array<uint32_t, 2> user_data{1u, 9u};
+  struct Reader {
+    std::array<uint32_t, 2>& user;
+    uint32_t changed = 2u;
+    uint32_t calls = 0;
+  } reader{user_data};
+  const auto read = +[](void* opaque, uint64_t address, std::span<uint32_t> words) {
+    auto& state = *static_cast<Reader*>(opaque);
+    ++state.calls;
+    std::memcpy(words.data(), reinterpret_cast<const void*>(address), words.size_bytes());
+    state.user[0] = state.changed;
+    return true;
+  };
+  const SrtRuntime runtime{.user_data = user_data, .read_memory = read, .userdata = &reader,
+                           .mapped = +[](uint64_t, uint64_t) { return true; },
+                           .read_clean_memory = read};
+  ResourceMemo memo;
+  ResourceSnapshot snapshot;
+  ResourceSpecialization specialization;
+  ResourceMemo::SetEnabled(true);
+  (void)ResourceMemo::TakeStats();
+  const auto materialize = [&] {
+    user_data[0] = 1u;
+    Check(memo.Materialize(plan, runtime, snapshot, specialization) &&
+              snapshot.flattened_srt == std::vector<uint32_t>{memory},
+          "exact memo reader mutation changed the materialized value");
+    Check(user_data[0] == reader.changed, "exact memo did not run the current reader");
+  };
+  materialize(); // Entry key must contain 1, even though the reader changes it to 2.
+  materialize();
+  auto stats = ResourceMemo::TakeStats();
+  Check(stats.misses == 1 && stats.hits == 1 && stats.stale == 0,
+        "exact memo stored the input key after the materialization reader");
+  memory ^= 0x55u;
+  reader.changed = 3u;
+  materialize(); // Validation mutates inputs before the stale entry is refreshed.
+  materialize();
+  stats = ResourceMemo::TakeStats();
+  Check(stats.stale == 1 && stats.hits == 1 && stats.misses == 0,
+        "exact memo rebuilt a stale entry key after the validation reader");
+  Check(reader.calls == 5, "exact key optimization changed the reader call sequence");
+  ResourceMemo::SetEnabled(false);
+}
+
 void TestAddressUserDataIsNotAValueWord() {
   using namespace Libs::Graphics::ShaderRecompiler::IR;
   std::array<uint32_t, 2> memory{0x11111111u, 0x22222222u};
@@ -2235,6 +2339,8 @@ int main() {
   TestResourceMemoRereadsMemory();
   TestResourceMemoKeysOnReadUserData();
   TestResourceMemoRebasesValueWords();
+  TestExactMemoAdmissionAndCooldown();
+  TestExactMemoCapturesKeyBeforeReaders();
   TestAddressUserDataIsNotAValueWord();
   TestCoherentScalarRuns();
   TestSerialSrtReplayWithRotatingTables();
