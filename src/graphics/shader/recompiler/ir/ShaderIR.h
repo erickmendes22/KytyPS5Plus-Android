@@ -916,6 +916,7 @@ struct ResourcePlan {
 		int64_t relative = 0;
 		uint32_t user_pair = UINT32_MAX;
 		uint32_t result_slot = UINT32_MAX;
+		uint8_t run_length = 1;
 		uint32_t low_slot = UINT32_MAX, high_slot = UINT32_MAX;
 	};
 	// Indexed by SRT slot; populated only for exact scalar address reads.

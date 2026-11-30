@@ -364,6 +364,61 @@ Libs::Graphics::ShaderRecompiler::IR::ResourcePlan TwoLevelSrtPlan() {
   return ExtractResourcePlan(program);
 }
 
+void TestCoherentScalarRuns() {
+  using namespace Libs::Graphics::ShaderRecompiler::IR;
+  auto program = SrtProgram(0);
+  program.user_data_count = 2;
+  auto& block = *program.blocks[0];
+  auto& handle = *program.srt_reads[0].value.Instruction()->Arg(0).Instruction();
+  for (unsigned i = 0; i < 2; ++i)
+    handle.SetArg(i, Value(&block.AppendNewInst(ValueOpcode::GetUserData, {Value(ScalarReg(i))})));
+  for (uint32_t i = 1; i < 16; ++i) {
+    auto& inst = block.AppendNewInst(ValueOpcode::LoadAddressU32,
+        {Value(&handle), Value(i * 4), Value(0u), Value(true)});
+    inst.SetFlags(MemoryFlags{.index = 0});
+    program.srt_reads.push_back({Value(&inst), i});
+  }
+  auto plan = ExtractResourcePlan(program);
+  struct State { uint32_t scalar{}, bulk{}; bool dirty{}; } state;
+  auto scalar = +[](void* ptr, uint64_t addr, std::span<uint32_t> out) {
+    ++static_cast<State*>(ptr)->scalar;
+    std::memcpy(out.data(), reinterpret_cast<const void*>(addr), out.size_bytes());
+    return true;
+  };
+  auto bulk = +[](void* ptr, uint64_t addr, std::span<uint32_t> out) {
+    auto& st = *static_cast<State*>(ptr);
+    Check((addr & 4095) + out.size_bytes() <= 4096, "bulk crossed page");
+    ++st.bulk;
+    if (st.dirty) return false;
+    std::memcpy(out.data(), reinterpret_cast<const void*>(addr), out.size_bytes());
+    return true;
+  };
+  alignas(4096) std::array<uint32_t, 2048> memory{};
+  for (uint32_t offset : {0u, 1016u, 1024u}) for (bool dirty : {true,false}) {
+    for (unsigned i = 0; i < 16; ++i) memory[offset + i] = i ^ offset ^ dirty;
+    auto user = PointerWords(memory.data() + offset);
+    state = {.dirty=dirty};
+    SrtRuntime rt{.user_data=user,.read_memory=scalar,.userdata=&state,
+                  .mapped=+[](uint64_t, uint64_t) { return true; },
+                  .read_clean_memory=scalar,.read_scalar_run=bulk};
+    ResourceSnapshot snap;
+    ResourceSpecialization spec;
+    SrtReadLog log;
+    {
+      ScopedSrtReadLog scope(log, rt, true);
+      Check(MaterializeResources(plan, scope.Runtime(), snap, spec), "scalar run materialization failed");
+    }
+    Check(state.bulk == (offset == 1016u ? 2u : 1u) && state.scalar == (dirty ? 16u : 0u),
+          "unexpected number of ownership probes or scalar fallbacks");
+    Check(snap.flattened_srt.size() == 16 &&
+          std::equal(snap.flattened_srt.begin(), snap.flattened_srt.end(), memory.data()+offset),
+          "scalar run returned stale words");
+    Check(SrtReadLogMatches(log, rt), "scalar run log cannot validate live bytes");
+    memory[offset + 5] ^= 1;
+    Check(!SrtReadLogMatches(log, rt), "scalar run log accepted changed bytes");
+  }
+}
+
 void TestSerialSrtReplayWithRotatingTables() {
   using namespace Libs::Graphics::ShaderRecompiler::IR;
   auto plan = TwoLevelSrtPlan();
@@ -2181,6 +2236,7 @@ int main() {
   TestResourceMemoKeysOnReadUserData();
   TestResourceMemoRebasesValueWords();
   TestAddressUserDataIsNotAValueWord();
+  TestCoherentScalarRuns();
   TestSerialSrtReplayWithRotatingTables();
   TestConcurrentWalksOfOnePlan();
   TestWalkReaderRanges();

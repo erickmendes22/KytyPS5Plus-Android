@@ -1008,8 +1008,13 @@ struct PipelineCache::ProgramCache {
 			return value != nullptr && value[0] == '1' && value[1] == '\0';
 		}();
 		if (exact_memo && DemonsCausalMatrix::Mode() == DemonsCausalMatrix::Control &&
-		    DsCoherentSrtEnabled() && GuestGpu::IsGpuThread())
+		    DsCoherentSrtEnabled() && GuestGpu::IsGpuThread()) {
 			runtime.read_clean_memory = ReadShaderCleanReplay;
+			runtime.read_scalar_run = +[](void* ctx, uint64_t addr, std::span<uint32_t> words) {
+				return Libs::LibKernel::Memory::IsMappedRange(addr, words.size_bytes()) &&
+				       ReadShaderCleanReplay(ctx, addr, words);
+			};
+		}
 		if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
 			runtime.workgroup_counts = input_info.workgroup_counts;
 			runtime.indirect_args_address = input_info.indirect_args_address;

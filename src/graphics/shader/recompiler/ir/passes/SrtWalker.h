@@ -58,6 +58,8 @@ struct SrtRuntime {
 	uint64_t                  indirect_args_address = 0;
 	// Optional non-mutating proof/read for exact coherent memo replay only.
 	SrtMemoryReader           read_clean_memory = nullptr;
+	// Optional proof plus coherent copy of a mapped span of ordinary scalar loads.
+	SrtMemoryReader read_scalar_run = nullptr;
 };
 
 // Every input one resource materialization took from outside its plan, in order: guest memory

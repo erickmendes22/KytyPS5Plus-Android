@@ -266,6 +266,7 @@ void SetSrtHostRead(SrtHostRead read) {
 SrtRuntime SrtReadCapture::ObservedRuntime() {
 	auto runtime = m_source;
 	runtime.userdata = this;
+	runtime.read_scalar_run = nullptr;
 	runtime.read_specialization_memory = m_source.read_specialization_memory != nullptr
 	                                         ? ReadStrict : nullptr;
 	runtime.read_memory = ReadOrdinary;
@@ -311,6 +312,7 @@ bool SrtReadCapture::ReadsHostMemory(const SrtRuntime& runtime) {
 }
 
 SrtRuntime CleanRuntime(SrtRuntime runtime) {
+	runtime.read_scalar_run = nullptr;
 	runtime.read_memory = runtime.read_specialization_memory != nullptr
 	                          ? runtime.read_specialization_memory
 	                          : +[](void*, uint64_t, std::span<uint32_t>) { return false; };
@@ -318,6 +320,7 @@ SrtRuntime CleanRuntime(SrtRuntime runtime) {
 }
 
 SrtRuntime BranchRuntime(SrtRuntime runtime) {
+	runtime.read_scalar_run = nullptr;
 	EXIT_IF(runtime.read_branch_memory == nullptr);
 	runtime.read_memory                = runtime.read_branch_memory;
 	runtime.read_specialization_memory = runtime.read_branch_memory;
@@ -742,6 +745,13 @@ void CompileSrtWalker(ResourcePlan& program) {
 			if (reg >= program.user_data_base && RegIndex(hi->Arg(0).ScalarRegister()) == reg + 1u)
 				direct.user_pair = reg - program.user_data_base;
 		}
+	}
+	for (size_t i = program.srt_direct_reads.size(); i > 1; --i) {
+		auto& prev = program.srt_direct_reads[i - 2];
+		const auto& next = program.srt_direct_reads[i - 1];
+		if (prev.user_pair != UINT32_MAX && prev.user_pair == next.user_pair &&
+		    prev.relative + 4 == next.relative)
+			prev.run_length = std::min<unsigned>(16, 1u + next.run_length);
 	}
 	if (!program.resource_tracking_complete || !program.srt_plan_complete ||
 	    program.capture_specialization_reads || !program.control_flow.empty() ||
@@ -1713,14 +1723,61 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 		}
 		return evaluator.Evaluate(read.value, flat[read.flat_offset]);
 	};
+	// Only batch consecutive, reachable ordinary reads. Strict/captured reads use
+	// their original callbacks. A failed proof changes no memo or descriptor.
+	const auto refresh_sequence = [&](size_t count, auto slot_at) {
+		size_t scalar_until = 0;
+		for (size_t i = 0; i < count;) {
+			const uint32_t slot = slot_at(i);
+			size_t batch = 0;
+			if (i >= scalar_until && m_runtime.read_scalar_run && slot < m_program.srt_direct_reads.size() &&
+			    (!t_read_log || m_runtime.read_memory == LoggedOrdinaryRead)) {
+				const auto& first = m_program.srt_direct_reads[slot];
+				if (first.run_length > 1 && size_t(first.user_pair) + 1 < m_runtime.user_data.size()) {
+					const auto pair = first.user_pair;
+					const uint64_t base = ((uint64_t(m_runtime.user_data[pair + 1]) << 32) |
+					                       m_runtime.user_data[pair]) & AddressMask;
+					uint64_t addr = 0;
+					if (base >= GUEST_MEMORY_MIN && AddSignedAddress(base & ~uint64_t{3}, first.relative, addr)) {
+						const auto limit = std::min<size_t>({first.run_length, count - i,
+						                                    (4096 - (addr & 4095)) / 4});
+						for (; batch < limit && slot_at(i + batch) == slot + batch; ++batch) {
+							const auto index = m_program.srt_direct_reads[slot + batch].result_slot;
+							if (m_program.srt_reads[slot + batch].flat_offset >= flat.size() ||
+							    (index < m_context.values.size() &&
+							     (m_context.values[index].generation & ~uint64_t{3}) == m_context.generation))
+								break;
+						}
+						std::array<uint32_t, 16> words;
+						if (batch >= 2 && m_runtime.read_scalar_run(m_runtime.userdata, addr, {words.data(), batch})) {
+							m_context.values.resize(m_program.evaluation_value_count);
+							for (size_t j = 0; j < batch; ++j) {
+								const auto index = m_program.srt_direct_reads[slot + j].result_slot;
+								m_context.values[index] = {words[j], m_context.generation};
+								flat[m_program.srt_reads[slot + j].flat_offset] = words[j];
+							}
+							if (t_read_log) {
+								LogAccess(SrtReadLog::Kind::Mapped, addr, nullptr, batch * 4, true);
+								LogAccess(SrtReadLog::Kind::Ordinary, addr, words.data(), batch * 4, true);
+							}
+							i += batch;
+							continue;
+						}
+						// A refused ownership proof falls back once for this run.
+						scalar_until = i + batch;
+					}
+				}
+			}
+			if (!refresh(slot)) return false;
+			++i;
+		}
+		return true;
+	};
 	auto& active = m_scratch.active_sources;
 	if (m_program.control_flow.empty()) {
 		active.clear();
 		flat.resize(m_program.srt_reads.size());
-		for (uint32_t slot = 0; slot < m_program.srt_reads.size(); ++slot) {
-			if (!refresh(slot)) return false;
-		}
-		return true;
+		return refresh_sequence(m_program.srt_reads.size(), [](size_t i) { return uint32_t(i); });
 	}
 	// PC U59 determines active sources with the strict walker before a separate flat refresh.
 	// Keep this parity experiment confined to the relight program with verified descriptor provenance.
@@ -1781,9 +1838,7 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 		visited = path.reached;
 		active = path.active;
 		flat.assign(m_program.srt_reads.size(), 0u);
-		for (auto slot: path.slots)
-			if (!refresh(slot)) return false;
-		return true;
+		return refresh_sequence(path.slots.size(), [&](size_t i) { return path.slots[i]; });
 	}
 	for (;;) {
 		reachable.assign(m_program.control_flow.size(), 0u);
@@ -1846,8 +1901,8 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 	}
 	for (uint32_t index = 0; index < visited.size(); ++index) {
 		if (!visited[index]) continue;
-		for (const auto slot: m_program.control_flow[index].srt_reads)
-			if (!refresh(slot)) return false;
+		const auto& slots = m_program.control_flow[index].srt_reads;
+		if (!refresh_sequence(slots.size(), [&](size_t i) { return slots[i]; })) return false;
 	}
 	return true;
 }
