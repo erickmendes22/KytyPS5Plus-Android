@@ -1,6 +1,7 @@
 #include "graphics/shader/recompiler/frontend/decode/MemoryOps.h"
 
 #include "graphics/shader/recompiler/frontend/decode/OpcodeTable.h"
+#include "graphics/shader/recompiler/frontend/decode/MemoryD16Policy.h"
 
 namespace Libs::Graphics::ShaderRecompiler::Decoder {
 namespace {
@@ -51,8 +52,12 @@ constexpr MemoryOpcodeInfo MUBUF_OPCODE_LIST[] = {
     {0x1eu, Opcode::BUFFER_STORE_DWORDX4, 4, 32},
     {0x1fu, Opcode::BUFFER_STORE_DWORDX3, 3, 32},
     {0x20u, Opcode::BUFFER_LOAD_UBYTE_D16, 1, 8},
+    {0x21u, Opcode::BUFFER_LOAD_UBYTE_D16_HI, 1, 8},
+    {0x22u, Opcode::BUFFER_LOAD_SBYTE_D16, 1, 8, true},
+    {0x23u, Opcode::BUFFER_LOAD_SBYTE_D16_HI, 1, 8, true},
     {0x24u, Opcode::BUFFER_LOAD_SHORT_D16, 1, 16},
     {0x25u, Opcode::BUFFER_LOAD_SHORT_D16_HI, 1, 16},
+    {0x26u, Opcode::BUFFER_LOAD_FORMAT_D16_HI_X, 1, 16, false, false, true},
     {0x27u, Opcode::BUFFER_STORE_FORMAT_D16_HI_X, 1, 16, false, false, true},
     {0x30u, Opcode::BUFFER_ATOMIC_SWAP, 1, 32},
     {0x31u, Opcode::BUFFER_ATOMIC_CMPSWAP, 1, 32},
@@ -74,8 +79,12 @@ constexpr MemoryOpcodeInfo MUBUF_OPCODE_LIST[] = {
     {0x71u, Opcode::BUFFER_GL0_INV, 0, 0},
     {0x72u, Opcode::BUFFER_GL1_INV, 0, 0},
     {0x80u, Opcode::BUFFER_LOAD_FORMAT_D16_X, 1, 16, false, false, true},
+    {0x81u, Opcode::BUFFER_LOAD_FORMAT_D16_XY, 1, 16, false, false, true, 2},
+    {0x82u, Opcode::BUFFER_LOAD_FORMAT_D16_XYZ, 2, 16, false, false, true, 3},
     {0x83u, Opcode::BUFFER_LOAD_FORMAT_D16_XYZW, 2, 16, false, false, true, 4},
     {0x84u, Opcode::BUFFER_STORE_FORMAT_D16_X, 1, 16, false, false, true},
+    {0x85u, Opcode::BUFFER_STORE_FORMAT_D16_XY, 1, 16, false, false, true, 2},
+    {0x86u, Opcode::BUFFER_STORE_FORMAT_D16_XYZ, 2, 16, false, false, true, 3},
     {0x87u, Opcode::BUFFER_STORE_FORMAT_D16_XYZW, 2, 16, false, false, true, 4},
 };
 
@@ -99,6 +108,7 @@ constexpr MemoryOpcodeInfo FLAT_OPCODE_LIST[] = {
     {0x1cu, Opcode::FLAT_STORE_DWORD, 1, 32},   {0x1du, Opcode::FLAT_STORE_DWORDX2, 2, 32},
     {0x1eu, Opcode::FLAT_STORE_DWORDX4, 4, 32}, {0x1fu, Opcode::FLAT_STORE_DWORDX3, 3, 32},
     {0x24u, Opcode::FLAT_LOAD_SHORT_D16, 1, 16},
+    {0x25u, Opcode::FLAT_LOAD_SHORT_D16_HI, 1, 16},
 };
 
 constexpr MemoryOpcodeInfo DS_OPCODE_LIST[] = {
@@ -145,6 +155,19 @@ constexpr auto MUBUF_OPS = Detail::MakeOpcodeTable<0x100>(MUBUF_OPCODE_LIST);
 constexpr auto MTBUF_OPS = Detail::MakeOpcodeTable<0x10>(MTBUF_OPCODE_LIST);
 constexpr auto FLAT_OPS  = Detail::MakeOpcodeTable<0x80>(FLAT_OPCODE_LIST);
 constexpr auto DS_OPS    = Detail::MakeOpcodeTable<0x100>(DS_OPCODE_LIST);
+
+// Check the real decode table at compile time, including the witnessed word.
+static_assert(Detail::LookupOpcode(FLAT_OPS,(0xdc9480c4u>>18u)&0x7fu)==
+              Opcode::FLAT_LOAD_SHORT_D16_HI);
+static_assert(Detail::FindOpcode(FLAT_OPS,0x25u)->data_bits==16u);
+static_assert(Detail::FindOpcode(MUBUF_OPS,0x21u)->data_bits==8u);
+static_assert(Detail::FindOpcode(MUBUF_OPS,0x22u)->data_signed);
+static_assert(Detail::FindOpcode(MUBUF_OPS,0x23u)->data_signed);
+static_assert(Detail::FindOpcode(MUBUF_OPS,0x26u)->formatted);
+static_assert(Detail::FindOpcode(MUBUF_OPS,0x81u)->data_components==2u);
+static_assert(Detail::FindOpcode(MUBUF_OPS,0x82u)->data_components==3u);
+static_assert(Detail::FindOpcode(MUBUF_OPS,0x85u)->data_components==2u);
+static_assert(Detail::FindOpcode(MUBUF_OPS,0x86u)->data_components==3u);
 
 uint32_t SignExtendU32(uint32_t value, uint32_t bits) {
 	if (bits == 0u || bits >= 32u) {
@@ -328,10 +351,10 @@ void DecodeMubuf(uint32_t pc, std::span<const uint32_t> code, uint32_t word_inde
 	}
 
 	DecodeVectorGpr(vdata, inst.dst);
-	if (inst.opcode == Opcode::BUFFER_LOAD_UBYTE_D16 ||
-	    inst.opcode == Opcode::BUFFER_LOAD_SHORT_D16 ||
-	    inst.opcode == Opcode::BUFFER_LOAD_SHORT_D16_HI) {
-		inst.dst.sdwa_sel = inst.opcode == Opcode::BUFFER_LOAD_SHORT_D16_HI ? 5u : 4u;
+	const auto d16_selector=MemoryD16Policy::BufferLoadSelector(opcode);
+	if (d16_selector!=6u) {
+		inst.dst.sdwa_sel=d16_selector;
+		inst.dst.sdwa_dst_unused=2u;
 	} else if (inst.opcode == Opcode::BUFFER_STORE_BYTE_D16_HI) {
 		inst.dst.sdwa_sel = 2u;
 	} else if (inst.opcode == Opcode::BUFFER_STORE_SHORT_D16_HI ||
@@ -418,9 +441,11 @@ void DecodeFlat(uint32_t pc, std::span<const uint32_t> code, uint32_t word_index
 	}
 
 	DecodeVectorGpr(IsFlatStoreOpcode(inst.opcode) ? data : vdst, inst.dst);
-	if (inst.opcode == Opcode::FLAT_LOAD_SHORT_D16) {
-		// D16 loads reuse partial destinations to preserve the untouched high half.
-		inst.dst.sdwa_sel = 4u;
+	const auto d16_selector=MemoryD16Policy::FlatLoadSelector(opcode);
+	if (d16_selector!=6u) {
+		// Native D16 writes preserve the unselected half of the VGPR.
+		inst.dst.sdwa_sel=d16_selector;
+		inst.dst.sdwa_dst_unused=2u;
 	}
 	DecodeVectorGpr(addr, inst.src0);
 	inst.src_count = 1;

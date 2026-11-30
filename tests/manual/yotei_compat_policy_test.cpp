@@ -1,6 +1,7 @@
 #include "graphics/shader/recompiler/backend/spirv/sampleOffsetPolicy.h"
 #include "graphics/host_gpu/renderer/pipeline/bindlessFeedbackPolicy.h"
 #include "graphics/shader/recompiler/ir/BindlessRecordLayout.h"
+#include "graphics/shader/recompiler/frontend/decode/MemoryD16Policy.h"
 #include "graphics/host_gpu/renderer/image/textureMipViewPolicy.h"
 #include <cassert>
 #include <cmath>
@@ -53,7 +54,27 @@ static void CheckStoredMipViews() {
             assert(view && view.base+view.count==view.levels && view.levels==max+1);
         }
 }
+static void CheckD16MemorySelectors() {
+    namespace D=ShaderRecompiler::Decoder::MemoryD16Policy;
+    constexpr uint32_t raw=0xdc9480c4u;
+    static_assert((raw>>14u&3u)==2u && (raw&0xfffu)==0xc4u);
+    static_assert(D::FlatLoadSelector((raw>>18u)&0x7fu)==5u);
+    static_assert(D::FlatLoadSelector(0x24u)==4u);
+    static_assert(D::FlatLoadSelector(0x0au)==6u);
+    static_assert(D::BufferLoadSelector(0x20u)==4u);
+    static_assert(D::BufferLoadSelector(0x21u)==5u);
+    static_assert(D::BufferLoadSelector(0x22u)==4u);
+    static_assert(D::BufferLoadSelector(0x23u)==5u);
+    static_assert(D::BufferLoadSelector(0x25u)==5u);
+    static_assert(D::BufferLoadSelector(0x26u)==5u);
+    static_assert(D::BufferLoadSelector(0x80u)==4u);
+    static_assert(D::BufferLoadSelector(0x81u)==6u);
+    static_assert(D::BufferLoadSelector(0x82u)==6u);
+    static_assert(D::BufferLoadSelector(0x85u)==6u);
+    static_assert(D::BufferLoadSelector(0x86u)==6u);
+}
 int main(){
+    CheckD16MemorySelectors();
     CheckStoredMipViews();
     CheckMaterialRecordGeometry();
     for(unsigned axis=0;axis<3;++axis)for(int offset=-32;offset<32;++offset) {
@@ -83,5 +104,5 @@ int main(){
     assert(BindlessInitialEntries(8,true)==16);
     assert(BindlessInitialEntries(8192,true)==8192);
     assert(BindlessInitialEntries(8,false)==16384);
-    std::puts("Yotei signed sample offsets, bindless bounds, material records and stored mip views passed");
+    std::puts("Yotei offset, bindless, stored mip and D16 memory selector checks passed");
 }

@@ -17471,6 +17471,63 @@ void TestGraphicsPushConstantPlacement() {
   CheckSpirvBinaryValidates(spill.spirv);
 }
 
+void TestYoteiGlobalShortD16HiDecode() {
+  namespace D=ShaderRecompiler::Decoder;
+  const uint32_t captured[]={0xdc9480c4u,0x10000012u};
+  D::Instruction inst;
+  D::DecodeInstruction(captured,0,inst);
+  Check(inst.opcode==D::Opcode::FLAT_LOAD_SHORT_D16_HI && inst.family==D::Family::FLAT &&
+        inst.memory_segment==2u && inst.offset==0xc4u && inst.data_bits==16u &&
+        inst.data_dwords==1u && !inst.data_signed && inst.word_count==2u,
+        "Yotei global D16 high captured instruction geometry");
+  Check(inst.dst.kind==D::OperandKind::Vgpr && inst.dst.reg==16u &&
+        inst.dst.sdwa_sel==5u && inst.dst.sdwa_dst_unused==2u &&
+        inst.src0.kind==D::OperandKind::Vgpr && inst.src0.reg==18u &&
+        inst.src1.kind==D::OperandKind::Sgpr && inst.src1.reg==0u,
+        "Yotei global D16 high must preserve low VGPR half and address operands");
+  for(uint32_t seg=0;seg<3;++seg)for(uint32_t op:{0x24u,0x25u}) {
+    const uint32_t words[]={EncodeFlat0(op,seg,4),EncodeFlat1(16,seg?0u:0x7du,0,18)};
+    D::Instruction decoded;
+    D::DecodeInstruction(words,0,decoded);
+    Check(decoded.opcode==(op==0x24u?D::Opcode::FLAT_LOAD_SHORT_D16:D::Opcode::FLAT_LOAD_SHORT_D16_HI) &&
+          decoded.dst.sdwa_sel==(op==0x24u?4u:5u) && decoded.dst.sdwa_dst_unused==2u,
+          "FLAT/SCRATCH/GLOBAL D16 partial destination");
+  }
+  struct Case {uint32_t encoding;D::Opcode op;uint32_t sel,bits,words,components;bool sign;};
+  const Case cases[]={
+    {0x21,D::Opcode::BUFFER_LOAD_UBYTE_D16_HI,5,8,1,0,false},
+    {0x22,D::Opcode::BUFFER_LOAD_SBYTE_D16,4,8,1,0,true},
+    {0x23,D::Opcode::BUFFER_LOAD_SBYTE_D16_HI,5,8,1,0,true},
+    {0x26,D::Opcode::BUFFER_LOAD_FORMAT_D16_HI_X,5,16,1,0,false},
+    {0x81,D::Opcode::BUFFER_LOAD_FORMAT_D16_XY,6,16,1,2,false},
+    {0x82,D::Opcode::BUFFER_LOAD_FORMAT_D16_XYZ,6,16,2,3,false},
+    {0x85,D::Opcode::BUFFER_STORE_FORMAT_D16_XY,6,16,1,2,false},
+    {0x86,D::Opcode::BUFFER_STORE_FORMAT_D16_XYZ,6,16,2,3,false},
+  };
+  for(const auto& c:cases) {
+    const uint32_t words[]={EncodeMubuf0(c.encoding),EncodeMubuf1(16,1,18)};
+    D::Instruction decoded;
+    D::DecodeInstruction(words,0,decoded);
+    Check(decoded.opcode==c.op && decoded.dst.sdwa_sel==c.sel &&
+          decoded.data_bits==c.bits && decoded.data_dwords==c.words &&
+          decoded.data_components==c.components && decoded.data_signed==c.sign,
+          "D16 buffer family decoder coverage");
+  }
+  // Real recompilation of the witnessed GLOBAL operation. The low half
+  // is initialized before the load and the full result exported afterwards.
+  const uint32_t shader[]={
+    EncodeVop1(0x01,16,129), // v_mov_b32 v16, 1
+    0xdc9480c4u,0x10000012u,
+    EncodeExp0(0x00,0x1),EncodeExp1(16,0,0,0),EncodeSopp(0x01),
+  };
+  const uint32_t user_data[]={0x34567000u,0x00000012u};
+  auto options=MakeCompileOptions(ShaderType::Pixel);
+  options.user_data=user_data;
+  auto result=RecompileForTest(shader,options);
+  Check(result.program.info.uses_dma,"Yotei global D16 path must use guest DMA");
+  CheckSpirvBinaryValidates(result.spirv);
+}
+
 void TestCapturedBufferLoadUbyteD16Decode() {
   namespace Decoder = ShaderRecompiler::Decoder;
   const uint32_t code[] = {0xe080e000u, 0x80040003u};
@@ -18396,6 +18453,7 @@ int main() {
   TestComputeLdsAllocationIdentity();
   TestPixelProgramCacheBindingIdentity();
   TestGraphicsPushConstantPlacement();
+  TestYoteiGlobalShortD16HiDecode();
   TestCapturedBufferLoadUbyteD16Decode();
   TestCapturedBufferStoreShortD16HiDecode();
   TestCapturedBufferStoreFormatD16HiXDecode();
