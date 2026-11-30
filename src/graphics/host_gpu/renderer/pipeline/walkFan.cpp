@@ -53,20 +53,7 @@ void WalkJob::Run(const WalkContext& context) {
 	WalkReader::WorkerWalk walk(view, context.memory);
 	{
 		const auto guard = walk.ThreadReader();
-		if (speculative_context != nullptr) {
-			// Preserve the scalar-callback evaluation semantics on ARM (do not
-			// use the host-only native table walker). The worker never publishes
-			// GPU data; an exact read log is certified on the owner at pickup.
-			base.read_memory = +[](void*, uint64_t, std::span<uint32_t>) { return false; };
-			base.read_clean_memory = base.read_memory; // select exact logging, never a GPU call
-			exact_log.max_value_bytes = 4096;
-			const auto runtime = walk.Runtime(base);
-			const IR::ScopedSrtReadLog log(exact_log, runtime, true);
-			ok = IR::MaterializeResources(*plan, ThreadScratch(), log.Runtime(), resources, specialization);
-			ok = ok && exact_log.complete && !guard.Failed();
-		} else {
-			ok = IR::MaterializeResources(*plan, ThreadScratch(), walk.Runtime(base), resources, specialization);
-		}
+		ok = IR::MaterializeResources(*plan, ThreadScratch(), walk.Runtime(base), resources, specialization);
 	}
 	view_generation = walk.Generation();
 	reads           = walk.TakeReads();
@@ -165,19 +152,6 @@ void WalkPool::Submit(std::shared_ptr<WalkJob> job) {
 	if (sleepers != 0) {
 		m_work.notify_one();
 	}
-}
-
-bool WalkPool::TrySubmitSpeculative(std::shared_ptr<WalkJob> job) {
-    uint32_t sleepers = 0;
-    {
-        std::lock_guard lock(m_mutex);
-        if (m_queue.size() + m_running >= m_workers.load(std::memory_order_relaxed)) return false;
-        m_queue.push_back(std::move(job));
-        m_queued_hint.store(static_cast<uint32_t>(m_queue.size()), std::memory_order_release);
-        sleepers = m_sleepers;
-    }
-    if (sleepers != 0) m_work.notify_one();
-    return true;
 }
 
 void WalkPool::SubmitBatch(std::vector<std::shared_ptr<WalkJob>>& jobs) {
@@ -284,7 +258,7 @@ void WalkPool::Run(uint32_t index, const std::stop_token& stop) {
 		}
 		// The recorder may have taken it already (TakeOrWait); then there is nothing to do.
 		if (job->TryClaim()) {
-			const auto* context = job->speculative_context != nullptr ? job->speculative_context : Context();
+			const auto* context = Context();
 			if (context != nullptr) {
 				job->Run(*context);
 			} else {

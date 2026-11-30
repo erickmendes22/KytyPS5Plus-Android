@@ -247,12 +247,10 @@ object LaunchArgs {
                     // Exact SRT replay: verify current CPU bytes and native ownership; no rebase.
                     "--env", "KYTY_SRT_MEMO=1",
                     "--env", "KYTY_DS_SRT_EXACT=1",
-                    // Speculate only independent vertex preparation; owner certifies every read.
-                    "--env", "KYTY_DS_SRT_PARALLEL=1",
-                    "--env", "KYTY_GPU_FAN_WORKERS=3",
+                    // DS regression #790: strictly serial materialization; no stage speculation.
                     "--env", "KYTY_DS_PIPE_STATE=1",
-                    "--env", "KYTY_DS_PENDING_NOWAIT=1",
                     "--env", "KYTY_GPU_FAN=0",
+                    "--env", "KYTY_GPU_PIPELINE=0",
                     // #775: 6 GiB live VMA and sub-768 MiB host headroom;
                     // early, clean sampled-texture-only reclamation.
                     "--env", "KYTY_DS_MEMORY_PRESSURE=1",

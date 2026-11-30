@@ -202,24 +202,6 @@ bool ReadShaderGuestMemory(void*, uint64_t address, std::span<uint32_t> values) 
 // resource table. The new resource readiness path handles native buffers and
 // single-owner native images. Null/unmapped table addresses remain zero, as
 // the PS5 scalar read returns zero on missing pages.
-bool DsExactSrtEnabled() {
-    static const bool enabled = [] {
-        const char* value = std::getenv("KYTY_DS_SRT_EXACT");
-        return value && value[0] == '1' && value[1] == '\0';
-    }();
-    return enabled && DemonsCausalMatrix::Mode() == DemonsCausalMatrix::Control &&
-           DsCoherentSrtEnabled() && GuestGpu::IsGpuThread();
-}
-
-bool DsParallelSrtEnabled() {
-    static const bool enabled = [] {
-        const char* value = std::getenv("KYTY_DS_SRT_PARALLEL");
-        return value && value[0] == '1' && value[1] == '\0';
-    }();
-    return enabled && DsExactSrtEnabled() && !ShaderDump::DsLightingCapture() &&
-           WalkFan::t_walk_sink == nullptr && WalkFan::t_prewalk == nullptr;
-}
-
 bool ReadShaderCleanReplay(void*, uint64_t address, std::span<uint32_t> values) {
     return !values.empty() && Libs::LibKernel::Memory::TryReadCleanShaderResourceBacking(
         address, values.data(), values.size_bytes());
@@ -530,13 +512,12 @@ struct PipelineCache::ProgramCache {
 
 		template <bool HasCalls>
 		Permutation* FindPermutation(const ShaderRecompiler::IR::SrtRuntime& runtime,
-		                             uint32_t push_data_cursor,
-		                             const ShaderRecompiler::IR::ResourceMemo::Prepared* prepared = nullptr) {
+		                             uint32_t push_data_cursor) {
 			if constexpr (HasCalls) {
 				EXIT_IF(!ShaderRecompiler::IR::MaterializeResources(
 				    resource_plan, runtime, resources, specialization));
 			} else {
-				EXIT_IF(!memo.Materialize(resource_plan, runtime, resources, specialization, prepared));
+				EXIT_IF(!memo.Materialize(resource_plan, runtime, resources, specialization));
 			}
 			return MatchPermutation<HasCalls>(push_data_cursor);
 		}
@@ -977,8 +958,7 @@ struct PipelineCache::ProgramCache {
 	// the translation on this thread.
 	template <typename InputInfo>
 	ShaderProgram Get(const ShaderParams& params, InputInfo& input_info,
-	                  uint32_t& push_data_cursor, bool allow_async,
-	                  WalkFan::WalkJob* speculative = nullptr) {
+	                  uint32_t& push_data_cursor, bool allow_async) {
 		ShaderType stage;
 		if constexpr (std::is_same_v<InputInfo, ShaderVertexInputInfo>) {
 			stage = input_info.logical_stage;
@@ -1023,7 +1003,13 @@ struct PipelineCache::ProgramCache {
 		    .mapped                     = Libs::LibKernel::Memory::IsMappedRange,
 		    .read_branch_memory         = ReadShaderGuestMemoryNoSync,
 		};
-		if (DsExactSrtEnabled()) runtime.read_clean_memory = ReadShaderCleanReplay;
+		static const bool exact_memo = [] {
+			const char* value = std::getenv("KYTY_DS_SRT_EXACT");
+			return value != nullptr && value[0] == '1' && value[1] == '\0';
+		}();
+		if (exact_memo && DemonsCausalMatrix::Mode() == DemonsCausalMatrix::Control &&
+		    DsCoherentSrtEnabled() && GuestGpu::IsGpuThread())
+			runtime.read_clean_memory = ReadShaderCleanReplay;
 		if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
 			runtime.workgroup_counts = input_info.workgroup_counts;
 			runtime.indirect_args_address = input_info.indirect_args_address;
@@ -1058,41 +1044,7 @@ struct PipelineCache::ProgramCache {
 				if (prewalk && TakePrewalk(cached, *prewalk, runtime)) {
 					permutation = cached.MatchPermutation<false>(push_data_cursor);
 				} else {
-					// Reuse the ordinary memo first. On its miss, consume a completed
-					// speculative stage only when its full inputs and current memory
-					// validate. Never wait for the speculative worker.
-					using namespace ShaderRecompiler::IR;
-					struct PreparedContext { WalkFan::WalkJob* job; const SrtRuntime* runtime; };
-					PreparedContext context {speculative, &runtime};
-					const ResourceMemo::Prepared prepared {&context,
-					    +[](void* opaque, SrtReadLog& log, ResourceSnapshot& resources,
-					        ResourceSpecialization& specialization) {
-					        auto& c = *static_cast<PreparedContext*>(opaque);
-					        auto& job = *c.job;
-					        if (!job.Done()) {
-					            UfcPerf::NoteSpeculative(UfcPerf::SpecResult::Late);
-					            return false;
-					        }
-					        if (!job.ok || job.reads.Refused() ||
-					            !SrtReadLogMatches(job.exact_log, *c.runtime)) {
-					            UfcPerf::NoteSpeculative(UfcPerf::SpecResult::Rejected);
-					            return false;
-					        }
-					        log = std::move(job.exact_log);
-					        resources = std::move(job.resources);
-					        specialization = std::move(job.specialization);
-					        UfcPerf::NoteSpeculative(UfcPerf::SpecResult::Used);
-					        return true;
-					    }};
-					const bool matches = speculative && runtime.read_clean_memory &&
-					    speculative->entry == &cached && speculative->plan == &cached.resource_plan &&
-					    speculative->stage == static_cast<uint32_t>(stage) &&
-					    speculative->shader_base == runtime.shader_base &&
-					    !speculative->has_workgroup_counts && runtime.workgroup_counts.empty() &&
-					    runtime.indirect_args_address == 0 &&
-					    std::ranges::equal(speculative->user_data, runtime.user_data);
-					permutation = cached.FindPermutation<false>(runtime, push_data_cursor,
-					                                             matches ? &prepared : nullptr);
+					permutation = cached.FindPermutation<false>(runtime, push_data_cursor);
 				}
 				if (auto* list = WalkFan::t_prewalk; list != nullptr) list->NoteWalked(&cached);
 			}
@@ -1231,43 +1183,6 @@ struct PipelineCache::ProgramCache {
 		return install(CompilePermutation(graphics, stage_name, options, std::move(translated),
 		                                  entry->second.specialization, push_data_cursor,
 		                                  entry->second.FunctionCode()));
-	}
-
-	// Speculate the vertex stage while the owner prepares the pixel stage.
-	// This also covers CPU/GPU indirect draws without moving the command
-	// processor, image cache, or Vulkan recorder to a different thread.
-	std::shared_ptr<WalkFan::WalkJob> PrepareVertexWalk(const ShaderParams& params,
-	                                                   const ShaderVertexInputInfo& input) {
-		if (!DsParallelSrtEnabled() || !ShaderRecompiler::IR::ResourceMemo::Enabled()) return {};
-		thread_local ProgramKey key;
-		key.stage = input.logical_stage;
-		key.hash = params.hash;
-		key.user_data_count = params.user_data_count;
-		key.code_size = static_cast<uint32_t>(params.code.size());
-		BuildStageStaticKey(input, key.static_state);
-		const auto it = programs.find(key); // owner thread, not the speculative worker
-		if (it == programs.end() || it->second.call_source) return {};
-		auto& entry = it->second;
-		const auto& plan = entry.resource_plan;
-		if (!plan.source_reads.empty() ||
-		    plan.srt_reads.size() + plan.descriptor_sources.size() < 16) return {};
-		const auto words = std::span(params.user_data).first(params.user_data_count);
-		const ShaderRecompiler::IR::SrtRuntime inputs {.user_data = words, .shader_base = params.Base()};
-		if (entry.memo.HasExactKey(inputs)) return {}; // likely cheap memo hit
-		static const WalkFan::WalkContext context {.memory = WalkReader::GuestMemory()};
-		static const auto view = std::make_shared<const WalkReader::View>();
-		auto job = std::make_shared<WalkFan::WalkJob>();
-		job->plan = &plan;
-		job->entry = &entry;
-		job->stage = static_cast<uint32_t>(key.stage);
-		job->user_data.assign(words.begin(), words.end());
-		job->shader_base = params.Base();
-		job->mapped = Libs::LibKernel::Memory::IsMappedRange;
-		job->view = view;
-		job->speculative_context = &context;
-		if (!WalkFan::Pool().TrySubmitSpeculative(job)) return {};
-		UfcPerf::NoteSpeculative(UfcPerf::SpecResult::Submitted);
-		return job;
 	}
 
 	// KYTY_GPU_FAN front: queues a walk of this request's program entry on the walk pool instead of
@@ -2277,11 +2192,6 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 	const auto        request = [&] {
 		result = {};
 		push_data_cursor = first_push_data_cursor;
-		std::array<std::shared_ptr<WalkFan::WalkJob>, 3> speculative;
-		if (pixel_active && DsParallelSrtEnabled()) {
-			for (uint32_t i = 0; i < (tess_active ? 3u : 1u); ++i)
-				speculative[i] = m_program_cache->PrepareVertexWalk(vertex_params[i], vertex_info[i]);
-		}
 		// Every stage is requested even when an earlier one is still translating, so the workers
 		// translate them in parallel; the draw is skipped until all are installed.
 		if (pixel_active) {
@@ -2290,7 +2200,7 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		}
 		for (uint32_t i = 0; i < (tess_active ? 3u : 1u); i++) {
 			result.vertex[i] =
-			    m_program_cache->Get(vertex_params[i], vertex_info[i], push_data_cursor, true, speculative[i].get());
+			    m_program_cache->Get(vertex_params[i], vertex_info[i], push_data_cursor, true);
 			result.ready = result.ready && static_cast<bool>(result.vertex[i]);
 		}
 	};

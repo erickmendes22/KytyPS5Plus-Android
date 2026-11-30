@@ -24,29 +24,7 @@ std::atomic<uint64_t> g_evicted {0};
 std::atomic<uint64_t> g_rebased {0};     // hits whose value sources changed (bases patched)
 std::atomic<uint64_t> g_rebase_fail {0}; // hits that could not be rebased: walked
 std::atomic<bool>     g_rebase {true};
-std::atomic<uint64_t> g_prepared {0}, g_budget_refused {0};
-std::atomic<size_t> g_exact_bytes {0};
-constexpr size_t ExactBudget = 48u * 1024u * 1024u;
-bool ReserveExact(size_t bytes) {
-    if (bytes > 64u * 1024u) return false;
-    auto used = g_exact_bytes.load(std::memory_order_relaxed);
-    do {
-        if (used > ExactBudget || bytes > ExactBudget - used) return false;
-    } while (!g_exact_bytes.compare_exchange_weak(used, used + bytes, std::memory_order_relaxed));
-    return true;
-}
-template <class V> size_t Payload(const V& v) {
-    return v.size() * sizeof(typename V::value_type);
-}
-size_t ExactPayload(const SrtReadLog& log, const ResourceSnapshot& s,
-                    const ResourceSpecialization& spec) {
-    if (!s.diagnostic_scalar_reads.empty()) return ExactBudget + 1;
-    return log.entries.capacity() * sizeof(SrtReadLog::Entry) + log.values.capacity() +
-        log.user_data_words.capacity() * sizeof(uint64_t) + Payload(s.buffers) +
-        Payload(s.images) + Payload(s.samplers) + Payload(s.bindless_heaps) +
-        Payload(s.flattened_srt) + Payload(s.user_data) + Payload(s.specialization_reads) +
-        Payload(spec.buffers) + Payload(spec.images) + Payload(spec.samplers);
-}
+std::atomic<uint64_t> g_admission_skips{0}, g_cooldown_skips{0}, g_cooldown_hits{0};
 
 // KYTY_SRT_MEMO_TRACE: per differing key word (user data 0..63, 64 = shader base, 65 = dispatch
 // inputs, 66 = user-data size) how many misses differed there from the closest entry.
@@ -183,9 +161,9 @@ ResourceMemo::Stats ResourceMemo::TakeStats() {
 	        .evicted  = g_evicted.exchange(0, std::memory_order_relaxed),
 	        .rebased  = g_rebased.exchange(0, std::memory_order_relaxed),
 	        .rebase_fail = g_rebase_fail.exchange(0, std::memory_order_relaxed),
-	        .prepared = g_prepared.exchange(0, std::memory_order_relaxed),
-	        .budget_bytes = g_exact_bytes.load(std::memory_order_relaxed),
-	        .budget_refused = g_budget_refused.exchange(0, std::memory_order_relaxed)};
+	        .admission_skips = g_admission_skips.exchange(0, std::memory_order_relaxed),
+	        .cooldown_skips = g_cooldown_skips.exchange(0, std::memory_order_relaxed),
+	        .cooldown_hits = g_cooldown_hits.exchange(0, std::memory_order_relaxed)};
 }
 
 std::string ResourceMemo::TakeMissReport() {
@@ -293,9 +271,8 @@ void ResourceMemo::TraceMiss() const {
 void ResourceMemo::BuildKey(const SrtRuntime& runtime) {
 	m_key.clear();
 	m_key.push_back(static_cast<uint32_t>(runtime.user_data.size()));
-	// Exact mode never rebases, but GetUserData records every consumed word.
-	// The complete union is a conservative key; new dependencies invalidate it.
-	for (size_t word = 0; word < m_user_data_words.size(); ++word) {
+	if (m_exact) m_key.insert(m_key.end(), runtime.user_data.begin(), runtime.user_data.end());
+	else for (size_t word = 0; word < m_user_data_words.size(); ++word) {
 		for (auto bits = m_user_data_words[word]; bits != 0u; bits &= bits - 1u) {
 			const auto index = word * 64u + static_cast<size_t>(std::countr_zero(bits));
 			if (m_classes.IsValueWord(index)) continue; // rebased on a hit instead
@@ -312,7 +289,13 @@ void ResourceMemo::BuildKey(const SrtRuntime& runtime) {
 }
 
 uint32_t ResourceMemo::Victim() {
-	if (m_entries.size() < (m_exact ? std::min<size_t>(32, MaxEntries()) : MaxEntries())) {
+	// Exact-mode invalidated entries keep their reusable vector capacity.
+	// Fill a vacant slot before evicting a live entry.
+	if (m_exact) {
+		for (uint32_t i = 0; i < m_entries.size(); ++i)
+			if (m_entries[i].key.empty()) return i;
+	}
+	if (m_entries.size() < (m_exact ? std::min<size_t>(8, MaxEntries()) : MaxEntries())) {
 		m_entries.emplace_back();
 		return static_cast<uint32_t>(m_entries.size() - 1u);
 	}
@@ -336,34 +319,12 @@ void ResourceMemo::Forget(uint32_t index) {
 	if (const auto found = m_index.find(entry.hash); found != m_index.end() && found->second == index) {
 		m_index.erase(found);
 	}
-	if (entry.exact_charge != 0) {
-		g_exact_bytes.fetch_sub(entry.exact_charge, std::memory_order_relaxed);
-		entry = {};
-	} else {
-		entry.key.clear();
-		entry.referenced = false;
-	}
-}
-
-ResourceMemo::~ResourceMemo() { ClearEntries(); }
-
-void ResourceMemo::ClearEntries() {
-    for (const auto& entry: m_entries)
-        if (entry.exact_charge) g_exact_bytes.fetch_sub(entry.exact_charge, std::memory_order_relaxed);
-    m_entries.clear();
-    m_index.clear();
-    m_hand = 0;
-}
-
-bool ResourceMemo::HasExactKey(const SrtRuntime& runtime) {
-    if (!m_classified || !m_exact) return false;
-    BuildKey(runtime);
-    const auto it = m_index.find(m_hash);
-    return it != m_index.end() && m_entries[it->second].key == m_key;
+	entry.key.clear();
+	entry.referenced = false;
 }
 
 bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runtime,
-                               ResourceSnapshot& snapshot, ResourceSpecialization& specialization, const Prepared* prepared) {
+                               ResourceSnapshot& snapshot, ResourceSpecialization& specialization) {
 	// Linked call sources read their code through source_reads, outside the log.
 	// F needs the actual address-to-value read log for this draw; rebasing a
 	// previous snapshot would preserve values but make its addresses stale.
@@ -380,20 +341,33 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		m_rebase     = rebase;
 		m_exact      = exact;
 		m_exact_attempts = m_exact_hits = m_exact_cooldown = 0;
-		ClearEntries();
-		m_user_data_words.clear();
+		m_exact_admission.Reset();
+		m_entries.clear();
+		m_index.clear();
+		m_hand = 0;
 	}
-	// Retain useful entries during cooldown. Check hits even when we stop
-	// collecting expensive new logs; a ready worker result can still fill a miss.
+	// Recover the serial 789 path: full user-data key and bounded eight slots.
+	// During backoff retain any useful entries; don't log or insert new misses.
 	bool collect = true;
 	if (exact) {
 		if (m_exact_attempts == 64) {
-			if (m_exact_hits < 16) m_exact_cooldown = 128;
+			if (m_exact_hits < 16) {
+				m_exact_cooldown = 128;
+				if (m_exact_hits == 0) {
+					m_entries.clear(); m_index.clear(); m_hand = 0;
+					m_exact_admission.Reset();
+				}
+			}
 			m_exact_attempts = m_exact_hits = 0;
 		}
 		if (m_exact_cooldown != 0) {
 			--m_exact_cooldown;
 			collect = false;
+			if (m_index.empty()) {
+				Bump(g_cooldown_skips);
+				Bump(g_uncached);
+				return MaterializeResources(plan, runtime, snapshot, specialization);
+			}
 		} else {
 			++m_exact_attempts;
 		}
@@ -409,12 +383,15 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 			snapshot       = entry.snapshot;
 			specialization = entry.specialization;
 			// The snapshot carries all user data, including words the walk did not read.
-			snapshot.user_data.assign(runtime.user_data.begin(), runtime.user_data.end());
-			const auto rebased = Rebase(plan, runtime, entry, snapshot);
+			if (!exact) snapshot.user_data.assign(runtime.user_data.begin(), runtime.user_data.end());
+			const auto rebased = exact ? RebaseResult::Same : Rebase(plan, runtime, entry, snapshot);
 			if (rebased != RebaseResult::Failed) {
 				entry.referenced = true;
 				Bump(g_hits);
-				if (exact && collect) ++m_exact_hits;
+				if (exact) {
+					if (collect) ++m_exact_hits;
+					else Bump(g_cooldown_hits);
+				}
 				if (rebased == RebaseResult::Patched) Bump(g_rebased);
 				return true;
 			}
@@ -423,18 +400,29 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 			Bump(g_stale);
 		}
 	} else {
-		Bump(g_misses);
-		if (!exact && TraceEnabled() && !m_entries.empty()) TraceMiss();
-	}
-	bool ok = exact && prepared && prepared->take &&
-	          prepared->take(prepared->context, m_log, snapshot, specialization);
-	if (ok) {
-		Bump(g_prepared);
-	} else {
 		if (exact && !collect) {
+			Bump(g_cooldown_skips);
 			Bump(g_uncached);
 			return MaterializeResources(plan, runtime, snapshot, specialization);
 		}
+		if (exact && m_index.size() >= std::min<size_t>(8, MaxEntries()) &&
+		    !m_exact_admission.Observe(m_hash)) {
+			Bump(g_admission_skips);
+			Bump(g_uncached);
+			return MaterializeResources(plan, runtime, snapshot, specialization);
+		}
+		Bump(g_misses);
+		if (!exact && TraceEnabled() && !m_entries.empty()) TraceMiss();
+	}
+	if (exact && !collect) {
+		// A stale/rebase-failed entry is already counted as such, not again
+		// as uncached. Discard it; do not collect new logs in cooldown.
+		if (slot != NoSlot) Forget(slot);
+		Bump(g_cooldown_skips);
+		return MaterializeResources(plan, runtime, snapshot, specialization);
+	}
+	bool ok = false;
+	{
 		m_log.max_value_bytes = exact ? 4096 : SrtReadLog::MaxValueBytes;
 		const ScopedSrtReadLog scope(m_log, runtime, exact);
 		ok = MaterializeResources(plan, scope.Runtime(), snapshot, specialization);
@@ -454,8 +442,10 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		grew |= (m_log.user_data_words[i] & ~m_user_data_words[i]) != 0u;
 		m_user_data_words[i] |= m_log.user_data_words[i];
 	}
-	if (grew) {
-		ClearEntries();
+	if (grew && !exact) {
+		m_entries.clear();
+		m_index.clear();
+		m_hand = 0;
 		slot   = NoSlot;
 		BuildKey(runtime);
 	}
@@ -463,20 +453,8 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		slot = Victim();
 		// A different key with the same hash loses its index entry (it can no longer be found).
 		if (const auto found = m_index.find(m_hash); found != m_index.end()) Forget(found->second);
+		m_index[m_hash] = slot;
 	}
-	if (exact) {
-		// Release the old payload before charging its replacement. Bound both
-		// dynamic payload and per-entry/container overhead process-wide.
-		Forget(slot);
-		const size_t charge = ExactPayload(m_log, snapshot, specialization) +
-		                      2 * sizeof(Entry) + Payload(m_key) + 128;
-		if (!ReserveExact(charge)) {
-			Bump(g_budget_refused);
-			return true;
-		}
-		m_entries[slot].exact_charge = charge;
-	}
-	m_index[m_hash] = slot;
 	auto& entry = m_entries[slot];
 	entry.hash  = m_hash;
 	entry.key   = m_key;

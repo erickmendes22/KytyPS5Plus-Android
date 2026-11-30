@@ -324,12 +324,13 @@ class LaunchArgsTest {
         val normal = DemonsSoulsDiagnosticArgs.append(base, fullPixelTrace = false, perFaceBias = false)
         assertEquals(1, normal.count { it == "KYTY_SRT_MEMO=1" })
         assertEquals(1, normal.count { it == "KYTY_DS_SRT_EXACT=1" })
-        assertEquals(1, normal.count { it == "KYTY_DS_SRT_PARALLEL=1" })
-        assertEquals(1, normal.count { it == "KYTY_GPU_FAN_WORKERS=3" })
         assertEquals(1, normal.count { it == "KYTY_DS_PIPE_STATE=1" })
-        assertEquals(1, normal.count { it == "KYTY_DS_PENDING_NOWAIT=1" })
+        assertEquals(false, normal.any { it.startsWith("KYTY_DS_SRT_PARALLEL=") })
+        assertEquals(false, normal.any { it.startsWith("KYTY_GPU_FAN_WORKERS=") })
+        assertEquals(false, normal.any { it.startsWith("KYTY_DS_PENDING_NOWAIT=") })
         assertEquals(1, normal.count { it == "KYTY_GPU_FAN=0" })
-        assertEquals(false, normal.any { it.startsWith("KYTY_GPU_PIPELINE=") })
+        assertEquals(1, normal.count { it == "KYTY_GPU_PIPELINE=0" })
+        assertEquals(1, normal.count { it.startsWith("KYTY_GPU_PIPELINE=") })
         val normalEnv = normal.indices.filter { normal[it] == "--env" }.map { normal[it + 1] }
         assertEquals("KYTY_DS_COLOR_PROBE=0", normalEnv.last { it.startsWith("KYTY_DS_COLOR_PROBE=") })
         assertEquals("KYTY_DS_COLOR_PROBE_TARGETED=0",

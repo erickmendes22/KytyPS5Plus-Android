@@ -1,6 +1,10 @@
 # KytyPS5 Plus Android
 
 
+## Demon's Souls — política de desempenho após a regressão #790
+
+A preparação especulativa de SRT da #790 regrediu o desempenho e foi retirada. Não reativar nem transplantar novamente fan-out SRT ou pipeline front/back para PPSA01341 sem solicitação explícita do usuário. Priorizar eliminação de trabalho serial redundante, coerência e cache exato; não confundir especulação de CPU com as threads essenciais do emulador. A meta de 10 FPS é referência de engenharia e não bloqueia a entrega do APK.
+
 ## V4 — método único e obrigatório (confirmação do usuário, 27/11/2026)
 
 **P8/P(8) foi descartado como modelo de investigação.** V1–V3, a

@@ -292,8 +292,8 @@ void CommandScheduler::PopDrawOperations() {
 	// resource cleanup instead of blocking the entire PM4 recording thread.
 	// All explicit Finish/Wait/drain paths continue through PopPendingOperations.
 	static const bool enabled = [] {
-		const auto on = [](const char* key) { const char* value = std::getenv(key); return value && value[0] == '1' && value[1] == '\0'; };
-		return on("KYTY_UFC6_PENDING_NOWAIT") || on("KYTY_DS_PENDING_NOWAIT");
+		const char* value = std::getenv("KYTY_UFC6_PENDING_NOWAIT");
+		return value != nullptr && value[0] == '1' && value[1] == '\0';
 	}();
 	if (!enabled) {
 		PopPendingOperations();
