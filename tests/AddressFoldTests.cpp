@@ -1,4 +1,5 @@
 #include "kernel/addressFold.h"
+#include "kernel/yoteiHostBankPolicy.h"
 #include "libs/aprReadRange.h"
 
 #include <cstdint>
@@ -219,6 +220,39 @@ void TestSarosRelocatedHighHostBank() {
 	Check(Fold(high_guest) == low_guest, "non-Saros folding remains unchanged");
 }
 
+void TestYoteiHostBank() {
+	namespace Bank = Kernel::YoteiHostBank;
+	constexpr uint64_t first = 0x9000000000ull, second = 0x8000000000ull, low = 0x1000000000ull;
+	constexpr uint64_t span = Bank::RequiredSpan(first, 0x20000);
+	static_assert(span == 65 * Bank::GiB);
+	static_assert(Bank::RequiredSpan(second, 0x200000) == span);
+	static_assert(Bank::RequiredSpan(Bank::GuestEnd - 1, 2) == 0);
+	static_assert(Bank::RequiredSpan(low, 0x20000) == 0);
+	SetHostShift(0);
+	uint64_t host = 0;
+	Check(!Libs::AprReadRange::Resolve(second, 0x200000, Bank::HostEnd, true, &host),
+	      "Yotei original null folded backing must be rejected");
+	const auto shift = Bank::Select(span, [](uint64_t start, uint64_t size) {
+		return start == Bank::HostBegin || size != span ? uint64_t {0} : uint64_t {1};
+	});
+	Check(shift == Bank::HostBegin + Bank::GiB, "Yotei selects separate free host bank");
+	Check(Bank::Select(span, [](uint64_t, uint64_t) { return uint64_t {0}; }) == 0,
+	      "Yotei refuses unavailable host window");
+	SetHostShift(shift);
+	Check(Fold(low) == low, "Yotei low mapping unchanged");
+	Check(Fold(first) == shift + 64 * Bank::GiB, "Yotei batch 800 upper address");
+	Check(Fold(second) == shift, "Yotei batch 3 upper address is not null");
+	Check(Libs::AprReadRange::Resolve(second, 0x200000, Bank::HostEnd, true, &host) &&
+	          host == shift, "Yotei APR uses the same nonzero backing");
+	Check(Bank::LowAllocatorSkipEnd(shift - 0x1000, 0x2000, shift, span) == shift + span,
+	      "new low allocation cannot cross into high bank");
+	Check(Bank::LowAllocatorSkipEnd(low, 0x20000, shift, span) == 0,
+	      "original low mapping not excluded");
+	Check(Bank::LowAllocatorSkipEnd(first, 0x20000, shift, span) == 0,
+	      "high guest addresses are not low allocations");
+	SetHostShift(0);
+}
+
 void TestAprReadBackingRange() {
 	constexpr uint64_t limit = 0x7000000000ull;
 	uint64_t host = 0;
@@ -277,6 +311,7 @@ int main() {
 	TestFoldMovesTheDomain();
 	TestFoldSpan();
 	TestAprReadBackingRange();
+	TestYoteiHostBank();
 	TestUnrealPlan();
 	TestSarosObservedFoldedDirectMapping();
 	TestSarosFixedMappingBeyondFoldedArena();

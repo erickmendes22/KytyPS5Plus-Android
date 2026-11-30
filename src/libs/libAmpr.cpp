@@ -1433,6 +1433,14 @@ static int ReadHostFileToGuest(const std::filesystem::path& host_path, uint64_t 
 	                           &host_destination)) {
 		return LibKernel::KERNEL_ERROR_EFAULT;
 	}
+	// A numerically plausible folded pointer is not a committed guest map.
+	const bool folded = KYTY_HOST_ARM64 && Kernel::AddressFold::InDomain(destination);
+	if (folded && !LibKernel::Memory::IsMappedRange(destination, size)) {
+		Log::WriteToConsoleAndLog(fmt::format(
+		    "[AMPR_UNMAPPED_DEST] guest=0x{:x} host=0x{:x} size=0x{:x}\n",
+		    destination, host_destination, size));
+		return LibKernel::KERNEL_ERROR_EFAULT;
+	}
 
 	Common::File file;
 	if (!file.Open(host_path, Common::File::Mode::Read)) {
@@ -1467,6 +1475,10 @@ static int ReadHostFileToGuest(const std::filesystem::path& host_path, uint64_t 
 		file.Read(buffer.data(), request, &read);
 		if (read == 0) {
 			break;
+		}
+		if (folded && !LibKernel::Memory::IsMappedRange(destination + *bytes_read, read)) {
+			file.Close();
+			return LibKernel::KERNEL_ERROR_EFAULT;
 		}
 		std::memcpy(reinterpret_cast<void*>(host_destination + *bytes_read), buffer.data(), read);
 		*bytes_read += read;

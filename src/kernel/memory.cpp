@@ -18,6 +18,7 @@
 #include "kernel/addressFold.h"
 #include "kernel/demonsRayOriginWatch.h"
 #include "kernel/sarosHostBankPolicy.h"
+#include "kernel/yoteiHostBankPolicy.h"
 #include "kernel/sarosLazyFoldPolicy.h"
 #include "kernel/lazyReservation.h"
 #include "libs/errno.h"
@@ -930,6 +931,8 @@ static void GtDiscardFreedPoolMappings(const std::vector<PooledMemory::Mapping>&
 static std::atomic<bool> g_address_fold_enabled {false};
 #if defined(__ANDROID__) && KYTY_HOST_ARM64
 static bool g_keep_fold_alias_free = false;
+static bool g_yotei_fold_bank = false;
+static std::atomic<uint64_t> g_yotei_bank_span {0};
 // Saros maps the UE5 heap beyond the old 32 GiB image: the captured
 // 0x98c0000000 guest mapping folds to host 0x18c0000000 and is 192 MiB.
 // Reserve 48 GiB to cover that region with room for later top-down commits.
@@ -960,8 +963,48 @@ namespace Libs::LibKernel::Memory {
 // assume mappings it did not place explicitly are at or above this (Sony's libc rejects a
 // heap below it), so hint-less searches must not fall back to the low system-managed range.
 static constexpr uint64_t GUEST_DEFAULT_MAP_BASE = 0x200000000ull;
+#if defined(__ANDROID__) && KYTY_HOST_ARM64
+static bool PrepareYoteiHostBank(uint64_t span) {
+	namespace Bank = Kernel::YoteiHostBank;
+	if (!span || !g_guest_address_space || !g_virtual_ranges) return false;
+	static std::mutex select_lock;
+	std::lock_guard lock(select_lock);
+	const auto shift = Kernel::AddressFold::HostShift();
+	const auto previous = g_yotei_bank_span.load(std::memory_order_acquire);
+	if (shift != 0) {
+		if (span <= previous) return true;
+		// Never move an active FEX bank: only extend into free host VA.
+		if (shift >= Bank::HostEnd || span > Bank::HostEnd - shift ||
+		    g_virtual_ranges->HasOverlap(shift + previous, span - previous) ||
+		    !g_guest_address_space->HostSpanFreeMargin(shift + previous, span - previous))
+			return false;
+		g_yotei_bank_span.store(span, std::memory_order_release);
+		return true;
+	}
+	if (Kernel::AddressFold::IsEnabled()) return false;
+	const auto selected = Bank::Select(span, [](uint64_t host, uint64_t bytes) {
+		if (g_virtual_ranges->HasOverlap(host, bytes)) return uint64_t {0};
+		return g_guest_address_space->HostSpanFreeMargin(host, bytes);
+	});
+	if (!selected) {
+		Log::WriteToConsoleAndLog(fmt::format("[YOTEI_FOLD_BANK] no free host window bytes=0x{:x}\n", span));
+		return false;
+	}
+	g_yotei_bank_span.store(span, std::memory_order_release);
+	Kernel::AddressFold::SetHostShift(selected);
+	Log::WriteToConsoleAndLog(fmt::format("[YOTEI_FOLD_BANK] shift=0x{:x} span=0x{:x} frozen=1\n", selected, span));
+	return true;
+}
+#endif
 static bool EnsureSarosHostBank(uint64_t guest,uint64_t size) {
 #if defined(__ANDROID__) && KYTY_HOST_ARM64
+  if (g_yotei_fold_bank) {
+    if (Kernel::AddressFold::InDomain(guest))
+      return PrepareYoteiHostBank(Kernel::YoteiHostBank::RequiredSpan(guest, size));
+    return Kernel::YoteiHostBank::LowAllocatorSkipEnd(
+        guest, size, Kernel::AddressFold::HostShift(),
+        g_yotei_bank_span.load(std::memory_order_acquire)) == 0;
+  }
   if(!g_keep_fold_alias_free || !Kernel::AddressFold::InDomain(guest))return true;
   static std::mutex select_lock;
   std::lock_guard lock(select_lock);
@@ -1005,6 +1048,16 @@ static uint64_t FindGuestFreeRange(uint64_t search_addr, uint64_t size, uint64_t
 			// folding the high fixed maps onto memory they will later own.
 			// A fixed low mapping is never relocated by this allocator.
 #if defined(__ANDROID__) && KYTY_HOST_ARM64
+			if (g_yotei_fold_bank) {
+				const auto next = Kernel::YoteiHostBank::LowAllocatorSkipEnd(
+				    candidate, size, Kernel::AddressFold::HostShift(),
+				    g_yotei_bank_span.load(std::memory_order_acquire));
+				if (next != 0) {
+					if (next <= current || next >= end) return uint64_t {0};
+					current = next;
+					continue;
+				}
+			}
 			if (g_keep_fold_alias_free && Kernel::AddressFold::HostShift() != 0) {
 				const auto next = Kernel::SarosHostBank::LowAllocatorSkipEnd(
 				    candidate, size, Kernel::AddressFold::HostShift());
@@ -1510,11 +1563,11 @@ void Initialize() {
 	g_flexible_memory_size_frozen = true;
 #if defined(__ANDROID__) && KYTY_HOST_ARM64
 	std::string title;
-	g_keep_fold_alias_free =
-	    Loader::SystemContentParamSfoGetString("TITLE_ID", &title) && title == "PPSA07631";
-	// Configure before any guest memory/translator initialization; no game
-	// except Saros observes the relocated high-address bank.
-	Kernel::AddressFold::SetHostShift(0); // Saros selects on its first upper map.
+	const bool has_title = Loader::SystemContentParamSfoGetString("TITLE_ID", &title);
+	g_keep_fold_alias_free = has_title && title == "PPSA07631";
+	g_yotei_fold_bank = has_title && title == "PPSA26344";
+	g_yotei_bank_span.store(0, std::memory_order_release);
+	Kernel::AddressFold::SetHostShift(0);
 #endif
 	VirtualMemory::Init();
 	g_guest_address_space = std::make_unique<GuestAddressSpace>(PhysicalMemory::TotalSize());
@@ -4109,7 +4162,7 @@ static bool ReplaceFixedRangeWithReserved(uint64_t start, uint64_t size) {
 static uint64_t FindFoldedReservation(uint64_t hint, uint64_t size, uint64_t alignment) {
 #if KYTY_HOST_ARM64
 #if defined(__ANDROID__)
-	if (g_keep_fold_alias_free) {
+	if (g_keep_fold_alias_free || g_yotei_fold_bank) {
 		// The huge UE5 reservation is virtual bookkeeping on Android. Do
 		// not reserve an entire speculative high bank over legitimate low
 		// guest pages; sparse direct maps are individually host-checked.
@@ -4773,7 +4826,23 @@ int KYTY_SYSV_ABI KernelBatchMap2(KernelBatchMapEntry* entries, int num_entries,
 		    Kernel::AddressFold::Fold(reinterpret_cast<uint64_t>(entry.start)),
 		    entry.offset, entry.length, entry.protection, entry.type, static_cast<uint32_t>(flags)));
 	};
-
+#if defined(__ANDROID__) && KYTY_HOST_ARM64
+	// Inspect the initial fixed direct batch before choosing the immutable shift.
+	if (g_yotei_fold_bank && Kernel::AddressFold::HostShift() == 0 &&
+	    (flags & 0x10) != 0 && num_entries <= 4096 && num_entries > 0 &&
+	    entries[0].operation == MAP_OP_MAP_DIRECT &&
+	    Kernel::AddressFold::InDomain(reinterpret_cast<uint64_t>(entries[0].start))) {
+		uint64_t span = 0;
+		for (int i = 0; i < num_entries; ++i) {
+			const auto& entry = entries[i];
+			if (entry.operation != MAP_OP_MAP_DIRECT) continue;
+			span = std::max(span, Kernel::YoteiHostBank::RequiredSpan(
+			    reinterpret_cast<uint64_t>(entry.start), entry.length));
+		}
+		// Retain normal partial-batch semantics if a larger plan cannot fit.
+		if (span != 0) (void)PrepareYoteiHostBank(span);
+	}
+#endif
 	for (int i = 0; i < num_entries; i++, processed++) {
 		auto* entry = &entries[i];
 
