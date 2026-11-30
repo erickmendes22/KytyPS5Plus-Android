@@ -7,6 +7,7 @@
 #include "common/slotVector.h"
 #include "graphics/host_gpu/pageManager.h"
 #include "graphics/host_gpu/regionManager.h"
+#include "graphics/host_gpu/renderer/cache/emptyImageRangeCache.h"
 #include "graphics/host_gpu/renderer/cache/multiLevelPageTable.h"
 #include "graphics/host_gpu/renderer/image/blitHelper.h"
 #include "graphics/host_gpu/renderer/image/image.h"
@@ -269,9 +270,14 @@ private:
 		thread_local EmptyImagePage hints[1024] {};
 		return hints[(page ^ (page >> 10u)) & 1023u];
 	}
+	static EmptyImageRangeCache& EmptyRangeHints() {
+		thread_local EmptyImageRangeCache hints;
+		return hints;
+	}
 	inline static std::atomic<uint64_t> s_registration_epoch {1};
 	std::atomic<uint64_t> m_image_registration_epoch {s_registration_epoch.fetch_add(1, std::memory_order_relaxed)};
 	void InvalidateEmptyPages() {
+		// The same topology epoch invalidates empty-page and exact-range proofs.
 		m_image_registration_epoch.store(s_registration_epoch.fetch_add(1, std::memory_order_relaxed),
 		                                 std::memory_order_release);
 	}

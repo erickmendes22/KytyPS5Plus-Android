@@ -5,6 +5,7 @@
 #include "graphics/host_gpu/renderer/demonsRadianceTrace.h"
 #include "graphics/host_gpu/renderer/cache/stencilAssociationPolicy.h"
 #include "graphics/host_gpu/renderer/cache/gpuImagePublishPolicy.h"
+#include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/host_gpu/renderer/rpStats.h"
 #include "graphics/host_gpu/renderer/pipeline/bindMemo.h"
 #include "graphics/host_gpu/renderer/pipeline/walkFan.h"
@@ -2596,11 +2597,24 @@ bool TextureCache::HasCachedImageOverlap(uint64_t address, uint64_t size) {
 	if (!GuestRange {address, size}.Valid()) return true; // conservative on invalid ranges
 	constexpr uint64_t Page = 4096;
 	const auto page = address / Page;
+	const bool cacheable = size <= EmptyImageRangeCache::MaxSize;
+	const bool page_cacheable = cacheable && address % Page + size <= Page;
 	auto& empty = EmptyPageHint(page);
-	if (size <= 64 && address % Page + size <= Page &&
-	    empty.page == page && empty.epoch == m_image_registration_epoch.load(std::memory_order_acquire)) return false;
+	if (cacheable) {
+		const auto epoch = m_image_registration_epoch.load(std::memory_order_acquire);
+		if (page_cacheable && empty.page == page && empty.epoch == epoch) {
+			UfcPerf::NoteFastPath(UfcPerf::FastPath::ImageEmptyPage);
+			return false;
+		}
+		if (EmptyRangeHints().Contains(this, epoch, address, size)) {
+			UfcPerf::NoteFastPath(UfcPerf::FastPath::ImageEmptyRange);
+			return false;
+		}
+	}
+	UfcPerf::NoteFastPath(UfcPerf::FastPath::ImageSearch);
 	std::scoped_lock lock {m_lock};
-	if (size <= 64 && address % Page + size <= Page) {
+	const auto proof_epoch = cacheable ? m_image_registration_epoch.load(std::memory_order_relaxed) : 0u;
+	if (page_cacheable) {
 		bool page_has_image = false;
 		for (const auto id: FindImagesInRegion(page * Page, Page, false)) {
 			const auto* owner = m_slot_images.try_get(id);
@@ -2608,13 +2622,15 @@ bool TextureCache::HasCachedImageOverlap(uint64_t address, uint64_t size) {
 			page_has_image = true;
 			if (owner->Overlaps(address, size, false)) return true;
 		}
-		if (!page_has_image) empty = {page, m_image_registration_epoch.load(std::memory_order_relaxed)};
+		if (!page_has_image) empty = {page, proof_epoch};
+		else EmptyRangeHints().Remember(this, proof_epoch, address, size);
 		return false;
 	}
 	for (const auto id: FindImagesInRegion(address, size, false)) {
 		const auto* owner = m_slot_images.try_get(id);
 		if (owner != nullptr && owner->registered) return true;
 	}
+	if (cacheable) EmptyRangeHints().Remember(this, proof_epoch, address, size);
 	return false;
 }
 
@@ -3523,16 +3539,33 @@ bool TextureCache::PublishGpuImageForIndirectArgs(uint64_t address, uint64_t siz
 	}();
 	constexpr uint64_t FinePage = 4096;
 	const uint64_t page = address / FinePage;
-	const bool cacheable = fast && size <= 64u && (address % FinePage) + size <= FinePage;
+	const bool cacheable = fast && size <= EmptyImageRangeCache::MaxSize;
+	const bool page_cacheable = cacheable && (address % FinePage) + size <= FinePage;
 	auto& empty = EmptyPageHint(page);
-	if (cacheable && empty.page == page && empty.epoch == m_image_registration_epoch.load(std::memory_order_acquire)) return false;
+	bool prove_range = false;
+	if (cacheable) {
+		const auto epoch = m_image_registration_epoch.load(std::memory_order_acquire);
+		if (page_cacheable && empty.page == page && empty.epoch == epoch) {
+			UfcPerf::NoteFastPath(UfcPerf::FastPath::ImageEmptyPage);
+			return false;
+		}
+		const auto observation = EmptyRangeHints().Observe(this, epoch, address, size);
+		if (observation == EmptyImageRangeCache::Observation::Empty) {
+			UfcPerf::NoteFastPath(UfcPerf::FastPath::ImageEmptyRange);
+			return false;
+		}
+		prove_range = observation == EmptyImageRangeCache::Observation::Repeated;
+	}
+	UfcPerf::NoteFastPath(UfcPerf::FastPath::ImageSearch);
 	std::scoped_lock lock {m_lock};
+	const auto proof_epoch = cacheable ? m_image_registration_epoch.load(std::memory_order_relaxed) : 0u;
 	bool has_page_owner = false;
+	bool has_range_owner = false;
 	ImageId selected {};
 	const auto consider = [&](ImageId id) {
 		const auto* image = m_slot_images.try_get(id);
 		if (!image || !image->registered) return true;
-		if (cacheable && !has_page_owner) {
+		if (page_cacheable && !has_page_owner) {
 			if (!image->Overlaps(page * FinePage, FinePage, false)) return true;
 			has_page_owner = true;
 		}
@@ -3571,17 +3604,35 @@ bool TextureCache::PublishGpuImageForIndirectArgs(uint64_t address, uint64_t siz
 	// owner list and touching each image's query epoch. No content/dirty
 	// state is cached. Cross-page reads retain the deduplicating old path.
 	ImagePageTable::PageRange pages{};
-	if (fast && ImagePageTable::TryGetPageRange(address, size, pages) &&
-	    pages.last_exclusive - pages.first == 1) {
-	    const auto* owners = m_image_page_table.Find(pages.first);
-	    if (owners) for (const auto id : *owners) if (!consider(id)) return false;
-	    // The coarse page index covered the entire 4 KiB page; if no registered
-	    // image overlaps it, later GPU writes to existing images cannot affect it.
-	    if (cacheable && !has_page_owner) empty = {page, m_image_registration_epoch.load(std::memory_order_relaxed)};
-	} else {
-	    for (const auto id : FindImagesInRegion(address, size, false)) {
-	        if (!consider(id)) return false;
-	    }
+	const auto inspect = [&](auto&& visitor) {
+		if (fast && ImagePageTable::TryGetPageRange(address, size, pages) &&
+		    pages.last_exclusive - pages.first == 1) {
+			const auto* owners = m_image_page_table.Find(pages.first);
+			if (owners) for (const auto id : *owners) if (!visitor(id)) return false;
+			// The coarse index covered the entire fine page.
+			if (page_cacheable && !has_page_owner) empty = {page, proof_epoch};
+		} else {
+			for (const auto id : FindImagesInRegion(address, size, false)) {
+				if (!visitor(id)) return false;
+			}
+		}
+		return true;
+	};
+	if (prove_range) {
+		// Hoist admission outside the owner loop. Cold/colliding requests retain
+		// the old dirty-first scan; a repeated request also checks CLEAN owners.
+		if (!inspect([&](ImageId id) {
+			const auto* image = m_slot_images.try_get(id);
+			if (image && image->registered && image->Overlaps(address, size, false)) has_range_owner = true;
+			return consider(id);
+		})) return false;
+	} else if (!inspect(consider)) {
+		return false;
+	}
+	if (prove_range && !has_range_owner && (!page_cacheable || has_page_owner)) {
+		EmptyRangeHints().Remember(this, proof_epoch, address, size);
+	} else if (prove_range && has_range_owner) {
+		EmptyRangeHints().Decline(this, proof_epoch, address, size);
 	}
 	if (!selected) return false;
 	auto& image = m_slot_images[selected];
