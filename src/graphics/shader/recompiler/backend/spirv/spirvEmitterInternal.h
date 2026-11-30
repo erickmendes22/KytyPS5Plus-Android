@@ -99,6 +99,7 @@ struct EmitterState {
 	ShaderStageInputInfo                             input_info;
 	bool                                            maintenance8_enabled;
 	bool                                            soft_float64 = false;
+	bool                                            soft_float64_precise = false;
 	ShaderDeviceFeatures                            device_features {};
 	// Host compiler workarounds (graphics/shader/deviceQuirks.h); all off on desktop drivers.
 	ShaderDeviceQuirks                              device_quirks {};

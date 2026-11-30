@@ -290,7 +290,7 @@ uint32_t EmitConvertF64U32(EmitterState& state, uint32_t arg0) {
 uint32_t EmitConvertF32F64(EmitterState& state, uint32_t arg0) {
 	if (state.soft_float64) {
 		const auto value = Soft64::ToFloat(state, arg0);
-		return state.program.shader_hash == 0xeb13469f5d56dd21ull
+		return state.soft_float64_precise
 		           ? EmitFlushF32DenormToSignedZero(state, value) : value;
 	}
 	const auto converted = Unary(state, spv::OpFConvert, TypeF32(state), arg0);
@@ -310,7 +310,7 @@ uint32_t EmitConvertF32F64(EmitterState& state, uint32_t arg0) {
 
 uint32_t EmitConvertF64F32(EmitterState& state, uint32_t arg0) {
 	if (state.soft_float64) return Soft64::FromFloat(state,
-	    state.program.shader_hash == 0xeb13469f5d56dd21ull
+	    state.soft_float64_precise
 	        ? EmitFlushF32DenormToSignedZero(state, arg0) : arg0);
 	return EmitNative<spv::OpFConvert, IR::Type::F64>(state,
 	                                                  EmitFlushF32DenormToSignedZero(state, arg0));
@@ -398,9 +398,73 @@ uint32_t EmitFPMax32(EmitterState& state, uint32_t arg0, uint32_t arg1) {
 	return EmitMinMaxF32Value(state, arg0, arg1, true);
 }
 
+uint32_t EmitFPOrdEqual64(EmitterState& state,uint32_t a,uint32_t b) {
+	return state.soft_float64 ? Soft64::Compare(state,a,b,Soft64::Relation::EQ,false) :
+	    EmitNative<spv::OpFOrdEqual,IR::Type::U1>(state,a,b);
+}
+uint32_t EmitFPOrdLessThanEqual64(EmitterState& state,uint32_t a,uint32_t b) {
+	return state.soft_float64 ? Soft64::Compare(state,a,b,Soft64::Relation::LE,false) :
+	    EmitNative<spv::OpFOrdLessThanEqual,IR::Type::U1>(state,a,b);
+}
+uint32_t EmitFPOrdGreaterThanEqual64(EmitterState& state,uint32_t a,uint32_t b) {
+	return state.soft_float64 ? Soft64::Compare(state,a,b,Soft64::Relation::GE,false) :
+	    EmitNative<spv::OpFOrdGreaterThanEqual,IR::Type::U1>(state,a,b);
+}
+uint32_t EmitFPOrdNotEqual64(EmitterState& state,uint32_t a,uint32_t b) {
+	return state.soft_float64 ? Soft64::Compare(state,a,b,Soft64::Relation::NE,false) :
+	    EmitNative<spv::OpFOrdNotEqual,IR::Type::U1>(state,a,b);
+}
+uint32_t EmitFPOrdLessThan64(EmitterState& state,uint32_t a,uint32_t b) {
+	return state.soft_float64 ? Soft64::Compare(state,a,b,Soft64::Relation::LT,false) :
+	    EmitNative<spv::OpFOrdLessThan,IR::Type::U1>(state,a,b);
+}
+uint32_t EmitFPOrdGreaterThan64(EmitterState& state,uint32_t a,uint32_t b) {
+	return state.soft_float64 ? Soft64::Compare(state,a,b,Soft64::Relation::GT,false) :
+	    EmitNative<spv::OpFOrdGreaterThan,IR::Type::U1>(state,a,b);
+}
+uint32_t EmitFPUnordEqual64(EmitterState& state,uint32_t a,uint32_t b) {
+	return state.soft_float64 ? Soft64::Compare(state,a,b,Soft64::Relation::EQ,true) :
+	    EmitNative<spv::OpFUnordEqual,IR::Type::U1>(state,a,b);
+}
+uint32_t EmitFPUnordNotEqual64(EmitterState& state,uint32_t a,uint32_t b) {
+	return state.soft_float64 ? Soft64::Compare(state,a,b,Soft64::Relation::NE,true) :
+	    EmitNative<spv::OpFUnordNotEqual,IR::Type::U1>(state,a,b);
+}
+uint32_t EmitFPUnordLessThan64(EmitterState& state,uint32_t a,uint32_t b) {
+	return state.soft_float64 ? Soft64::Compare(state,a,b,Soft64::Relation::LT,true) :
+	    EmitNative<spv::OpFUnordLessThan,IR::Type::U1>(state,a,b);
+}
+uint32_t EmitFPUnordGreaterThan64(EmitterState& state,uint32_t a,uint32_t b) {
+	return state.soft_float64 ? Soft64::Compare(state,a,b,Soft64::Relation::GT,true) :
+	    EmitNative<spv::OpFUnordGreaterThan,IR::Type::U1>(state,a,b);
+}
+uint32_t EmitFPUnordLessThanEqual64(EmitterState& state,uint32_t a,uint32_t b) {
+	return state.soft_float64 ? Soft64::Compare(state,a,b,Soft64::Relation::LE,true) :
+	    EmitNative<spv::OpFUnordLessThanEqual,IR::Type::U1>(state,a,b);
+}
+uint32_t EmitFPUnordGreaterThanEqual64(EmitterState& state,uint32_t a,uint32_t b) {
+	return state.soft_float64 ? Soft64::Compare(state,a,b,Soft64::Relation::GE,true) :
+	    EmitNative<spv::OpFUnordGreaterThanEqual,IR::Type::U1>(state,a,b);
+}
+uint32_t EmitFPIsNan64(EmitterState& state,uint32_t a) {
+	return state.soft_float64 ? Soft64::IsNan(state,Soft64::Exp(state,a),Soft64::Frac(state,a)) :
+	    EmitNative<spv::OpIsNan,IR::Type::U1>(state,a);
+}
+uint32_t EmitFPFloor64(EmitterState& state,uint32_t a) {
+	return state.soft_float64 ? Soft64::RoundIntegral(state,a,false) :
+	    EmitGlsl<GLSLstd450Floor,IR::Type::F64>(state,a);
+}
+uint32_t EmitFPCeil64(EmitterState& state,uint32_t a) {
+	return state.soft_float64 ? Soft64::RoundIntegral(state,a,true) :
+	    EmitGlsl<GLSLstd450Ceil,IR::Type::F64>(state,a);
+}
+uint32_t EmitFPFract64(EmitterState& state,uint32_t a) {
+	return state.soft_float64 ? Soft64::Fract(state,a) :
+	    EmitGlsl<GLSLstd450Fract,IR::Type::F64>(state,a);
+}
 uint32_t EmitFPFma64(EmitterState& state, uint32_t a, uint32_t b, uint32_t c) {
 	if (state.soft_float64)
-		return state.program.shader_hash == 0xeb13469f5d56dd21ull
+		return state.soft_float64_precise
 		           ? Soft64::Fma(state, a, b, c) : Soft64::FmaApprox(state, a, b, c);
 	return EmitGlsl<GLSLstd450Fma, IR::Type::F64, uint32_t, uint32_t, uint32_t>(state, a, b, c);
 }

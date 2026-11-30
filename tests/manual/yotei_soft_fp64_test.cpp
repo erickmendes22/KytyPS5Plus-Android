@@ -85,6 +85,25 @@ static void CheckInt(uint32_t n) {
         Check(s.builder.values[out],std::bit_cast<uint64_t>(expected),"integer widening");
     }
 }
+static void CheckAdditional(uint64_t a,uint64_t b) {
+    const double x=std::bit_cast<double>(a),y=std::bit_cast<double>(b);
+    EmitterState s;const auto va=ConstantU64(s,a),vb=ConstantU64(s,b);
+    const bool unordered=std::isnan(x)||std::isnan(y);
+    using R=Soft64::Relation;
+    const std::array<R,6> rels{R::EQ,R::NE,R::LT,R::LE,R::GT,R::GE};
+    const std::array<bool,6> truth{x==y,x!=y,x<y,x<=y,x>y,x>=y};
+    for(size_t i=0;i<rels.size();++i)for(bool unord:{false,true}) {
+        const auto id=Soft64::Compare(s,va,vb,rels[i],unord);
+        const bool expected=unordered ? unord : truth[i];
+        if(s.builder.values[id]!=expected) std::abort();
+    }
+    const auto floor=Soft64::RoundIntegral(s,va,false);
+    const auto ceil=Soft64::RoundIntegral(s,va,true);
+    const auto fract=Soft64::Fract(s,va);
+    Check(s.builder.values[floor],std::bit_cast<uint64_t>(std::floor(x)),"floor");
+    Check(s.builder.values[ceil],std::bit_cast<uint64_t>(std::ceil(x)),"ceil");
+    Check(s.builder.values[fract],std::bit_cast<uint64_t>(x-std::floor(x)),"fract");
+}
 int main(){
     std::mt19937_64 rng(0x26344);
     constexpr std::array<uint32_t,7> integers{0,1,0xffffffffu,0x80000000u,0x7fffffffu,0x1000001u,0xfeffffffu};
@@ -92,7 +111,7 @@ int main(){
     constexpr std::array<uint64_t,12> edges{0,1,0x8000000000000000ull,0x8000000000000001ull,
         0x0010000000000000ull,0x3ff0000000000000ull,0xbff0000000000000ull,0x3ff0000000000001ull,
         0x7fefffffffffffffull,0x7ff0000000000000ull,0xfff0000000000000ull,0x7ff8000000000000ull};
-    for(auto a:edges)for(auto b:edges)for(auto c:edges)CheckFma(a,b,c);
+    for(auto a:edges)for(auto b:edges){CheckAdditional(a,b);for(auto c:edges)CheckFma(a,b,c);}
     for(int i=0;i<4000;i++){
         uint64_t a=rng(),b=rng(),c=rng();
         if(i%2==0){
@@ -101,6 +120,7 @@ int main(){
             c=(c&0x800fffffffffffffull)|((1000+rng()%47)<<52);
         }
         CheckFma(a,b,c);
+        CheckAdditional(a,b);
         CheckInt(static_cast<uint32_t>(rng()));
     }
     // Fused operation yields -2^-54; separate mul/add yields zero.

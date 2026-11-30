@@ -925,7 +925,25 @@ static bool BindlessCompatible(const ShaderTextureResource& descriptor, uint32_t
 	}
 }
 
+// PC Yotei Torii crash: non-T# data reached the image allocator. Reject
+// structurally impossible records before ResolveTexture can allocate/detile.
+static bool BindlessTsharpShapeValid(const ShaderTextureResource& descriptor) {
+	const auto type=descriptor.Type();
+	const auto w=static_cast<uint32_t>(descriptor.Width5())+1u;
+	const auto h=static_cast<uint32_t>(descriptor.Height5())+1u;
+	const auto depth=static_cast<uint32_t>(descriptor.Depth())+1u;
+	const bool volume=type==Prospero::ImageType::kColor3D;
+	const bool layered=type==Prospero::ImageType::kColor2DArray;
+	if(!IsValidImageSwizzle(descriptor.DstSelXYZW()) ||
+	    descriptor.BaseLevel()>descriptor.LastLevel()) return false;
+	if(volume && (w>2048u || h>2048u || depth>2048u)) return false;
+	if(layered && descriptor.BaseArray5()>=depth) return false;
+	if(type==Prospero::ImageType::kCube && w!=h) return false;
+	return descriptor.LastLevel()<std::bit_width(std::max({w,h,volume?depth:1u}));
+}
+
 bool RenderExecutor::ResolveBindlessKey(BindlessTable::Heap& heap, uint32_t key) {
+	if(key>=heap.feedback.LiveLimit(heap.region,heap.entries)) return false;
 	auto&                                 table = m_context.GetBindlessTable();
 	ShaderRecompiler::IR::DescriptorValue value {};
 	value.dword_count  = 8u;
@@ -938,7 +956,12 @@ bool RenderExecutor::ResolveBindlessKey(BindlessTable::Heap& heap, uint32_t key)
 	}
 	std::copy_n(value.dwords.data(), 8, heap.descriptors[key].begin());
 	const auto descriptor = DecodeNativeDescriptor<ShaderTextureResource>(value);
-	if (!BindlessCompatible(descriptor, heap.binding)) {
+	static const bool yotei=[] {
+		const char* v=std::getenv("KYTY_YOTEI_COMPAT");
+		return v && v[0]=='1' && v[1]=='\0';
+	}();
+	if (!BindlessCompatible(descriptor, heap.binding) ||
+	    (yotei && !BindlessTsharpShapeValid(descriptor))) {
 		table.SetTranslation(heap, key, 0u);
 		return false;
 	}
@@ -989,7 +1012,7 @@ uint32_t RenderExecutor::RevalidateBindlessKeys(uint32_t budget) {
 	auto&              texture_cache = m_context.GetTextureCache();
 	uint32_t           resolved      = 0;
 	for (auto& heap: table.Heaps()) {
-		const auto keys = static_cast<uint32_t>(heap.settled.size());
+		const auto keys = heap.feedback.LiveLimit(heap.region,heap.entries);
 		if (keys == 0) {
 			continue;
 		}
@@ -1100,6 +1123,13 @@ void RenderExecutor::PrepareBindlessHeaps(const ShaderStageRuntime& runtime,
 		                                    entries, resource);
 		if (heap == nullptr) {
 			continue; // region 0, count 0: every key samples the placeholder
+		}
+		// PC reference: rare Yotei volume dispatch cannot wait a frame for
+		// feedback. Scope eager resolution to the documented shader and type.
+		if(program.stage==ShaderType::Compute && program.shader_hash==0xef5181198aadd55dull &&
+		   heap->binding==ShaderRecompiler::IR::BindlessImages3D && entries<=8192u) {
+			for(uint32_t key=0; key<entries; ++key)
+				if(!heap->settled[key]) (void)ResolveBindlessKey(*heap,key);
 		}
 		prepared.bindless_patches.push_back(
 		    {use.mapping_offset, heap->region, std::min(entries, heap->entries)});

@@ -449,6 +449,7 @@ bool BindlessTable::AllocateRegion(Heap& heap, uint32_t entries) {
 	}
 	const auto old_region  = heap.region;
 	const auto old_entries = heap.entries;
+	heap.feedback.Moved();
 	heap.region            = m_next_region;
 	heap.entries           = capacity;
 	m_next_region += capacity;
@@ -469,6 +470,9 @@ bool BindlessTable::AllocateRegion(Heap& heap, uint32_t entries) {
 	if (!m_translation->IsCoherent()) {
 		m_translation->Flush(heap.region * sizeof(uint32_t), capacity * sizeof(uint32_t));
 	}
+	if (!m_feedback->IsCoherent()) {
+		m_feedback->Flush(heap.region * sizeof(uint32_t), capacity * sizeof(uint32_t));
+	}
 	LOGF("Bindless heap region: base=0x%016" PRIx64 " binding=%u region=%u entries=%u (was %u at "
 	     "%u)\n",
 	     heap.base, heap.binding, heap.region, capacity, old_entries, old_region);
@@ -486,6 +490,7 @@ BindlessTable::Heap* BindlessTable::FindOrCreateHeap(
 			if (entries > heap.entries && !AllocateRegion(heap, entries)) {
 				return nullptr;
 			}
+			heap.feedback.Observe(entries);
 			return &heap;
 		}
 	}
@@ -494,10 +499,15 @@ BindlessTable::Heap* BindlessTable::FindOrCreateHeap(
 	heap.table_offset = table_offset;
 	heap.binding      = binding;
 	heap.resource     = resource;
-	if (!AllocateRegion(heap, std::max(entries, 1u << 14u))) {
+	static const bool compact=[] {
+		const char* v=std::getenv("KYTY_YOTEI_COMPAT");
+		return v && v[0]=='1' && v[1]=='\0';
+	}();
+	if (!AllocateRegion(heap, BindlessInitialEntries(entries,compact))) {
 		m_heaps.pop_back();
 		return nullptr;
 	}
+	heap.feedback.Observe(entries);
 	return &heap;
 }
 
@@ -576,6 +586,7 @@ void BindlessTable::RecordFeedbackSnapshot(CommandScheduler& scheduler) {
 	command.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
 	                        vk::PipelineStageFlagBits::eHost, {}, 0, nullptr, 1,
 	                        &snapshot_written, 0, nullptr);
+	for(auto& heap:m_heaps) heap.feedback.Record(heap.region);
 	m_snapshot_tick = scheduler.CurrentTick();
 }
 
@@ -585,6 +596,9 @@ bool BindlessTable::SnapshotReady(CommandScheduler& scheduler) {
 
 void BindlessTable::TakeRequests(const Heap& heap, std::vector<uint32_t>& keys,
                                  std::vector<ImageId>& used) {
+	// A newly allocated or moved heap was not included in the older copy.
+	if (heap.feedback.snapshot_region != heap.region) return;
+	const auto limit=heap.feedback.SnapshotLimit(heap.region,heap.entries);
 	const auto* snapshot = reinterpret_cast<const uint32_t*>(m_feedback_snapshot->Mapped().data());
 	auto*       feedback = reinterpret_cast<uint32_t*>(m_feedback->Mapped().data());
 	m_feedback_snapshot->Invalidate(heap.region * sizeof(uint32_t),
@@ -596,6 +610,10 @@ void BindlessTable::TakeRequests(const Heap& heap, std::vector<uint32_t>& keys,
 			// A flag the GPU sets again after the snapshot may be lost here; a key that is
 			// still pending (or in use) is flagged again by the next draw that samples it.
 			feedback[heap.region + key] = 0;
+			if (key >= limit) {
+				cleared = true;
+				continue;
+			}
 			if (flag == ShaderRecompiler::IR::BindlessFlagPending) {
 				keys.push_back(key);
 			} else if (flag == ShaderRecompiler::IR::BindlessFlagUsed && heap.images[key]) {

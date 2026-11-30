@@ -145,18 +145,18 @@ uint32_t EmitFloatCompare32(ValueEmitContext& ctx, const IR::Inst& inst) {
 	return EmitNative<opcode, IR::Type::U1>(ctx.state, operand(0), operand(1));
 }
 inline constexpr auto EmitFPOrdEqual32 = EmitFloatCompare32<spv::OpFOrdEqual>;
-EMIT_NATIVE(FPOrdEqual64, OpFOrdEqual, U1, uint32_t, uint32_t)
-EMIT_NATIVE(FPOrdLessThanEqual64, OpFOrdLessThanEqual, U1, uint32_t, uint32_t)
-EMIT_NATIVE(FPOrdGreaterThanEqual64, OpFOrdGreaterThanEqual, U1, uint32_t, uint32_t)
-EMIT_NATIVE(FPOrdNotEqual64, OpFOrdNotEqual, U1, uint32_t, uint32_t)
-EMIT_NATIVE(FPOrdLessThan64, OpFOrdLessThan, U1, uint32_t, uint32_t)
-EMIT_NATIVE(FPOrdGreaterThan64, OpFOrdGreaterThan, U1, uint32_t, uint32_t)
-EMIT_NATIVE(FPUnordEqual64, OpFUnordEqual, U1, uint32_t, uint32_t)
-EMIT_NATIVE(FPUnordNotEqual64, OpFUnordNotEqual, U1, uint32_t, uint32_t)
-EMIT_NATIVE(FPUnordLessThan64, OpFUnordLessThan, U1, uint32_t, uint32_t)
-EMIT_NATIVE(FPUnordGreaterThan64, OpFUnordGreaterThan, U1, uint32_t, uint32_t)
-EMIT_NATIVE(FPUnordLessThanEqual64, OpFUnordLessThanEqual, U1, uint32_t, uint32_t)
-EMIT_NATIVE(FPUnordGreaterThanEqual64, OpFUnordGreaterThanEqual, U1, uint32_t, uint32_t)
+uint32_t EmitFPOrdEqual64(EmitterState& state,uint32_t a,uint32_t b);
+uint32_t EmitFPOrdLessThanEqual64(EmitterState& state,uint32_t a,uint32_t b);
+uint32_t EmitFPOrdGreaterThanEqual64(EmitterState& state,uint32_t a,uint32_t b);
+uint32_t EmitFPOrdNotEqual64(EmitterState& state,uint32_t a,uint32_t b);
+uint32_t EmitFPOrdLessThan64(EmitterState& state,uint32_t a,uint32_t b);
+uint32_t EmitFPOrdGreaterThan64(EmitterState& state,uint32_t a,uint32_t b);
+uint32_t EmitFPUnordEqual64(EmitterState& state,uint32_t a,uint32_t b);
+uint32_t EmitFPUnordNotEqual64(EmitterState& state,uint32_t a,uint32_t b);
+uint32_t EmitFPUnordLessThan64(EmitterState& state,uint32_t a,uint32_t b);
+uint32_t EmitFPUnordGreaterThan64(EmitterState& state,uint32_t a,uint32_t b);
+uint32_t EmitFPUnordLessThanEqual64(EmitterState& state,uint32_t a,uint32_t b);
+uint32_t EmitFPUnordGreaterThanEqual64(EmitterState& state,uint32_t a,uint32_t b);
 inline constexpr auto EmitFPUnordEqual32 = EmitFloatCompare32<spv::OpFUnordEqual>;
 inline constexpr auto EmitFPOrdNotEqual32 = EmitFloatCompare32<spv::OpFOrdNotEqual>;
 inline constexpr auto EmitFPUnordNotEqual32 = EmitFloatCompare32<spv::OpFUnordNotEqual>;
@@ -169,7 +169,7 @@ inline constexpr auto EmitFPUnordLessThanEqual32 = EmitFloatCompare32<spv::OpFUn
 inline constexpr auto EmitFPOrdGreaterThanEqual32 = EmitFloatCompare32<spv::OpFOrdGreaterThanEqual>;
 inline constexpr auto EmitFPUnordGreaterThanEqual32 = EmitFloatCompare32<spv::OpFUnordGreaterThanEqual>;
 EMIT_NATIVE(FPIsNan32, OpIsNan, U1, uint32_t)
-EMIT_NATIVE(FPIsNan64, OpIsNan, U1, uint32_t)
+uint32_t EmitFPIsNan64(EmitterState& state,uint32_t a);
 inline constexpr auto EmitFPCmpClass32 = EmitClassMaskF32;
 inline constexpr auto EmitFPCmpClass16 = EmitClassMaskF16;
 EMIT_NATIVE(FPAdd32, OpFAdd, F32, uint32_t, uint32_t)
@@ -203,11 +203,11 @@ inline constexpr auto EmitFPRoundEven32 = EmitGlsl<GLSLstd450RoundEven, IR::Type
 inline constexpr auto EmitFPFloor32     = EmitGlsl<GLSLstd450Floor, IR::Type::F32, uint32_t>;
 inline constexpr auto EmitFPCeil32      = EmitGlsl<GLSLstd450Ceil, IR::Type::F32, uint32_t>;
 inline constexpr auto EmitFPTrunc32     = EmitGlsl<GLSLstd450Trunc, IR::Type::F32, uint32_t>;
-inline constexpr auto EmitFPFloor64     = EmitGlsl<GLSLstd450Floor, IR::Type::F64, uint32_t>;
-inline constexpr auto EmitFPCeil64      = EmitGlsl<GLSLstd450Ceil, IR::Type::F64, uint32_t>;
+uint32_t EmitFPFloor64(EmitterState& state,uint32_t a);
+uint32_t EmitFPCeil64(EmitterState& state,uint32_t a);
 uint32_t EmitFPTrunc64(EmitterState& state, uint32_t arg0);
 inline constexpr auto EmitFPFract32     = EmitGlsl<GLSLstd450Fract, IR::Type::F32, uint32_t>;
-inline constexpr auto EmitFPFract64     = EmitGlsl<GLSLstd450Fract, IR::Type::F64, uint32_t>;
+uint32_t EmitFPFract64(EmitterState& state,uint32_t a);
 uint32_t              EmitFPSin(EmitterState& state, uint32_t arg0);
 uint32_t              EmitFPCos(EmitterState& state, uint32_t arg0);
 #undef EMIT_NATIVE

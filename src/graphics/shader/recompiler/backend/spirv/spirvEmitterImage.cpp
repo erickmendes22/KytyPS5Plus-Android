@@ -2,6 +2,10 @@
 #include "graphics/shader/recompiler/backend/spirv/spirvEmitterInstructions.h"
 #include "graphics/shader/recompiler/ir/BindlessBindings.h"
 #include "graphics/shader/recompiler/frontend/decode/ImageOps.h"
+#include "graphics/shader/recompiler/backend/spirv/sampleOffsetPolicy.h"
+#include "common/logging/log.h"
+#include <atomic>
+#include <fmt/format.h>
 
 #include <algorithm>
 #include <bit>
@@ -339,8 +343,7 @@ uint32_t PackedOffset(ValueEmitContext& ctx, IR::Value value, ImageDimension dim
 	if (value.IsImmediate()) {
 		// RDNA2 packs signed six-bit texel offsets into the low bits of each byte.
 		for (uint32_t index = 0; index < components; index++) {
-			const auto bits = (value.U32() >> (index * 8u)) & 0x3fu;
-			values[index] = ConstantI32(ctx.state, static_cast<int32_t>(bits ^ 0x20u) - 0x20);
+			values[index] = ConstantI32(ctx.state, SampleOffsetPolicy::Decode(value.U32(), index));
 		}
 		mask |= spv::ImageOperandsConstOffsetMask;
 		return components == 1u
@@ -362,6 +365,92 @@ uint32_t PackedOffset(ValueEmitContext& ctx, IR::Value value, ImageDimension dim
 	const auto result = ctx.state.builder.AllocateId();
 	ctx.state.builder.AddFunction(spv::OpCompositeConstruct, TypeI32Vector(ctx.state, components),
 	                              result, std::span(values).first(components));
+	return result;
+}
+
+// PC Yotei/Erlou coordinate lowering adapted to the selected Android image.
+// Single-mip normalized sampling is equivalent up to coordinate rounding;
+// fractional/trilinear and unnormalized sampling still need device validation.
+uint32_t OffsetSampleCoordinates(ValueEmitContext& ctx, const IR::MemoryInfo& mem,
+                                 const IR::Inst& address, const ImageSampleLayout& layout,
+                                 uint32_t resource, uint32_t array_index, uint32_t sampled,
+                                 uint32_t coord, IR::Value packed_value,
+                                 const std::array<uint32_t,5>& operands, uint32_t min_lod) {
+	auto& state = ctx.state;
+	const auto& image = state.program.info.images[resource];
+	const auto& info = ImageDimensionInfoFor(image.dimension);
+	state.builder.RequireCapability(spv::CapabilityImageQuery);
+	const auto view = LoadImageDescriptor(state, resource, 0u, array_index);
+	const auto levels = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpImageQueryLevels, TypeU32(state), levels, view);
+	const auto last = Binary(state, spv::OpISub, TypeU32(state), levels, ConstantU32(state,1));
+	auto level_f = ZeroF32(state);
+	const auto QuerySize = [&](uint32_t level) {
+		const auto size = state.builder.AllocateId();
+		state.builder.AddFunction(spv::OpImageQuerySizeLod, ImageViewSizeType(state,image.dimension),
+		                          size,view,level);
+		return size;
+	};
+	const auto Extract = [&](uint32_t type, uint32_t vector, uint32_t components, uint32_t index) {
+		if (components == 1u) return vector;
+		const auto id = state.builder.AllocateId();
+		state.builder.AddFunction(spv::OpCompositeExtract,type,id,vector,index);
+		return id;
+	};
+	if (operands[0] == spv::ImageOperandsLodMask) {
+		level_f = operands[1];
+	} else if (operands[0] == spv::ImageOperandsGradMask) {
+		// Estimate level from the original supplied gradients, legal in compute.
+		const auto size0 = QuerySize(ConstantU32(state,0));
+		uint32_t length2[2] {ZeroF32(state),ZeroF32(state)};
+		for(uint32_t axis=0;axis<info.spatial_components;++axis) {
+			const auto extent=Unary(state,spv::OpConvertUToF,TypeF32(state),
+			    Extract(TypeU32(state),size0,info.coordinate_components,axis));
+			for(uint32_t dir=0;dir<2;++dir) {
+				const auto grad=Extract(TypeF32(state),operands[dir+1],info.spatial_components,axis);
+				const auto texel_grad=Binary(state,spv::OpFMul,TypeF32(state),grad,extent);
+				length2[dir]=Binary(state,spv::OpFAdd,TypeF32(state),length2[dir],
+				    Binary(state,spv::OpFMul,TypeF32(state),texel_grad,texel_grad));
+			}
+		}
+		const auto rho2=EmitGlsl<GLSLstd450FMax,IR::Type::F32>(state,length2[0],length2[1]);
+		const auto safe=EmitGlsl<GLSLstd450FMax,IR::Type::F32>(state,rho2,ConstantF32Value(state,1.0f));
+		level_f=Binary(state,spv::OpFMul,TypeF32(state),ConstantF32Value(state,0.5f),
+		    EmitGlsl<GLSLstd450Log2,IR::Type::F32>(state,safe));
+	} else if (state.program.stage == ShaderType::Pixel) {
+		const auto query=state.builder.AllocateId();
+		state.builder.AddFunction(spv::OpImageQueryLod,TypeF32Vector(state,2),query,sampled,
+		    CoordF32(ctx,mem,address,layout.coord,info.spatial_components,image.cube));
+		level_f=Extract(TypeF32(state),query,2,0);
+		if (operands[0] == spv::ImageOperandsBiasMask)
+			level_f=Binary(state,spv::OpFAdd,TypeF32(state),level_f,operands[1]);
+	}
+	if (min_lod != 0)
+		level_f=EmitGlsl<GLSLstd450FMax,IR::Type::F32>(state,level_f,min_lod);
+	const auto last_f=Unary(state,spv::OpConvertUToF,TypeF32(state),last);
+	const auto positive=EmitGlsl<GLSLstd450FMax,IR::Type::F32>(state,level_f,ZeroF32(state));
+	const auto bounded=EmitGlsl<GLSLstd450FMin,IR::Type::F32>(state,
+	    Binary(state,spv::OpFAdd,TypeF32(state),positive,ConstantF32Value(state,0.5f)),last_f);
+	const auto level=Unary(state,spv::OpConvertFToU,TypeU32(state),bounded);
+	const auto size=QuerySize(level);
+	const auto packed=Unary(state,spv::OpBitcast,TypeI32(state),ctx.Def(packed_value));
+	uint32_t values[3]{};
+	for(uint32_t axis=0;axis<info.coordinate_components;++axis) {
+		values[axis]=Extract(TypeF32(state),coord,info.coordinate_components,axis);
+		if(axis>=info.spatial_components) continue;
+		const auto offset=state.builder.AllocateId();
+		state.builder.AddFunction(spv::OpBitFieldSExtract,TypeI32(state),offset,packed,
+		                          ConstantU32(state,axis*8u),ConstantU32(state,6));
+		const auto extent=Unary(state,spv::OpConvertUToF,TypeF32(state),
+		    Extract(TypeU32(state),size,info.coordinate_components,axis));
+		const auto delta=Binary(state,spv::OpFDiv,TypeF32(state),
+		    Unary(state,spv::OpConvertSToF,TypeF32(state),offset),extent);
+		values[axis]=Binary(state,spv::OpFAdd,TypeF32(state),values[axis],delta);
+	}
+	if(info.coordinate_components==1u) return values[0];
+	const auto result=state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpCompositeConstruct,TypeF32Vector(state,info.coordinate_components),
+	    result,std::span(values).first(info.coordinate_components));
 	return result;
 }
 
@@ -1018,6 +1107,8 @@ void EmitImage(ValueEmitContext& ctx, const IR::Inst& inst) {
 			const auto value = address->Arg(layout.offset).Resolve();
 			offset_value = IR::ResolveActiveU32(value, inst.Arg(inst.NumArgs() - 1u).Resolve());
 			if (offset_value.IsEmpty()) offset_value = value;
+			if (offset_value.IsImmediate() && offset_value.GetType() == IR::Type::F32)
+				offset_value = IR::Value(std::bit_cast<uint32_t>(offset_value.F32Value()));
 		}
 		if (dref && state.program.info.images[mem.resource].conversion_format !=
 		                Prospero::BufferFormat::kInvalid) {
@@ -1134,17 +1225,18 @@ void EmitImage(ValueEmitContext& ctx, const IR::Inst& inst) {
 			operands[1] = AddressF32(ctx, mem, *address, layout.bias);
 			operand_count = 2;
 		}
-		if (layout.offset != NoImageComponent &&
-		    !offset_value.IsImmediate() && !state.maintenance8_enabled) {
-			ctx.Fail(inst, "requires maintenance8 for a dynamic sample texel offset");
-		}
 		const auto samplers = LoadImageSamplers(ctx, inst);
 		const auto EmitSample = [&](uint32_t resource, uint32_t array_index, uint32_t result_type) {
 			const auto& candidate = state.program.info.images[resource];
 			const auto sampler = samplers[candidate.numeric_class != Prospero::TextureNumericClass::Float];
 			auto sample_operands = operands;
 			auto sample_operand_count = operand_count;
-			if (layout.offset != NoImageComponent) {
+			const bool has_offset=layout.offset!=NoImageComponent;
+			const bool shift_coord=has_offset && SampleOffsetPolicy::CoordinateFallback(
+			    state.maintenance8_enabled,offset_value.IsImmediate(),
+			    offset_value.IsImmediate() ? offset_value.U32() : 0u,
+			    ImageDimensionInfoFor(candidate.dimension).spatial_components);
+			if (has_offset && !shift_coord) {
 				sample_operand_count = std::max(size_t{1}, sample_operand_count);
 				sample_operands[sample_operand_count++] = PackedOffset(
 				    ctx, offset_value, candidate.dimension, sample_operands[0]);
@@ -1158,12 +1250,22 @@ void EmitImage(ValueEmitContext& ctx, const IR::Inst& inst) {
 				sample_operands[0] |= spv::ImageOperandsMinLodMask;
 				sample_operands[sample_operand_count++] = min_lod;
 			}
-			const auto coord =
+			auto coord =
 			    CoordF32(ctx, mem, *address, layout.coord,
 			             ImageDimensionInfoFor(candidate.dimension).coordinate_components,
 			             candidate.cube);
 			const auto sampled = MakeSampledImage(state, resource, sampler.id, 0u, array_index,
 			                                      sampler.dynamic);
+			if (shift_coord) {
+				coord=OffsetSampleCoordinates(ctx,mem,*address,layout,resource,array_index,sampled,
+				    coord,offset_value,operands,min_lod);
+				static std::atomic_uint32_t reports{0};
+				if (reports.fetch_add(1,std::memory_order_relaxed)<32)
+					Log::WriteToConsoleAndLog(fmt::format(
+					    "[SAMPLE_OFFSET_FALLBACK] hash=0x{:016x} stage={} flags=0x{:x} dim={} normalized_coord_shift=1\n",
+					    state.program.shader_hash,static_cast<unsigned>(state.program.stage),
+					    mem.image_sample_flags,static_cast<unsigned>(candidate.dimension)));
+			}
 			const auto sample = state.builder.AllocateId();
 			state.builder.AddFunction(opcode, result_type, sample, sampled, coord,
 			                          std::span(&dref_value, dref ? 1u : 0u),

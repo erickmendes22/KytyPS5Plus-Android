@@ -125,6 +125,15 @@ object LaunchArgs {
                     "--gpu-memory-budget", "auto", "--gpu-evict-written", "1",
                     "--vma-block-size", "32", "--env", "KYTY_STAGING_MIB=32",
                     "--env", "KYTY_PRESENT_COMPACT=1", "--env", "KYTY_WOLVERINE_RT_ALIAS_RECLAIM=1") else emptyArray()) +
+            // Yotei uses dynamic material heaps and linear image producers.
+            // Keep dependent startup passes in order; reuse the existing
+            // feature-gated bindless and storage-backed LDS implementations.
+            (if (titleId.equals("PPSA26344", ignoreCase = true))
+                arrayOf("--env", "KYTY_YOTEI_COMPAT=1",
+                    "--env", "KYTY_DS_LDS64_STORAGE=1",
+                    "--env", "KYTY_BINDLESS_IMAGES=1",
+                    "--readback-linear-images", "true",
+                    "--async-shaders", "0") else emptyArray()) +
             // UFC 6 (PPSA23566) uses persistent depth and stencil state across
             // dependent graphics passes. Asynchronous shader translation skips a
             // draw whenever a shader/pipeline is still being built; that draw is

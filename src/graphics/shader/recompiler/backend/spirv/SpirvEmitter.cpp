@@ -281,7 +281,9 @@ std::vector<uint32_t> EmitProgram(IR::Program& program, ShaderStageInputInfo inp
 	program.bindings = {.push_data_start_dword = push_data_start_dword};
 	// Measured PPSA24156 and PPSA26344 compute shaders. Retain binary64
 	// bits using integer SPIR-V on devices lacking native Float64.
-	const bool yotei_fp64 = program.shader_hash == 0xeb13469f5d56dd21ull;
+	const char* yotei = std::getenv("KYTY_YOTEI_COMPAT");
+	const bool yotei_fp64 = program.shader_hash == 0xeb13469f5d56dd21ull ||
+	                       (yotei != nullptr && yotei[0] == '1' && yotei[1] == '\0');
 	const bool software_float64 = program.info.float64 && !device_features.shader_float64 &&
 	    (program.shader_hash == 0xbecd439e2fa1efd1ull ||
 	     program.shader_hash == 0xdaced64c72398e80ull || yotei_fp64) &&
@@ -307,6 +309,24 @@ std::vector<uint32_t> EmitProgram(IR::Program& program, ShaderStageInputInfo inp
 					case IR::ValueOpcode::FPMin64:
 					case IR::ValueOpcode::FPMax64:
 					case IR::ValueOpcode::FPRecip64:
+					case IR::ValueOpcode::Phi:
+					case IR::ValueOpcode::Identity:
+					case IR::ValueOpcode::FPIsNan64:
+					case IR::ValueOpcode::FPFloor64:
+					case IR::ValueOpcode::FPCeil64:
+					case IR::ValueOpcode::FPFract64:
+					case IR::ValueOpcode::FPOrdEqual64:
+					case IR::ValueOpcode::FPOrdLessThanEqual64:
+					case IR::ValueOpcode::FPOrdGreaterThanEqual64:
+					case IR::ValueOpcode::FPOrdNotEqual64:
+					case IR::ValueOpcode::FPOrdLessThan64:
+					case IR::ValueOpcode::FPOrdGreaterThan64:
+					case IR::ValueOpcode::FPUnordEqual64:
+					case IR::ValueOpcode::FPUnordNotEqual64:
+					case IR::ValueOpcode::FPUnordLessThan64:
+					case IR::ValueOpcode::FPUnordGreaterThan64:
+					case IR::ValueOpcode::FPUnordLessThanEqual64:
+					case IR::ValueOpcode::FPUnordGreaterThanEqual64:
 					case IR::ValueOpcode::FPTrunc64: break;
 					default: RejectUnsupportedShader(program, "unhandled software FP64 operation");
 				}
@@ -365,6 +385,7 @@ std::vector<uint32_t> EmitProgram(IR::Program& program, ShaderStageInputInfo inp
 	EmitterState state(program, input_info, maintenance8_enabled, device_features);
 	state.device_quirks = device_quirks;
 	state.soft_float64 = software_float64;
+	state.soft_float64_precise = software_float64 && yotei_fp64;
 	// The Android Turnip path provides Vulkan buffer int64 atomics, but not
 	// shaderSharedInt64Atomics. Compute shaders needing DS 64-bit LDS atomics can
 	// use the already implemented per-workgroup StorageBuffer LDS instead.

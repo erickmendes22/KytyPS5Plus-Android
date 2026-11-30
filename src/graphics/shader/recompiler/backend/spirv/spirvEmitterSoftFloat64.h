@@ -249,6 +249,40 @@ inline uint32_t Trunc(EmitterState& s,uint32_t x) {
     const auto special=Eq(s,e,K(s,2047));
     return Sel(s,special,x,Sel(s,integral,x,Sel(s,tiny,Sign(s,x),truncated)));
 }
+enum class Relation { EQ,NE,LT,LE,GT,GE };
+inline uint32_t Compare(EmitterState& s,uint32_t a,uint32_t b,Relation relation,bool unordered) {
+    const auto nan=Bool(s,spv::OpLogicalOr,IsNan(s,Exp(s,a),Frac(s,a)),IsNan(s,Exp(s,b),Frac(s,b)));
+    const auto zeros=Bool(s,spv::OpLogicalAnd,Eq(s,And(s,a,K(s,0x7fffffffffffffffull)),K(s,0)),
+        Eq(s,And(s,b,K(s,0x7fffffffffffffffull)),K(s,0)));
+    const auto equal=Bool(s,spv::OpLogicalOr,Eq(s,a,b),zeros);
+    const auto sa=Sign(s,a),sb=Sign(s,b);
+    const auto less_raw=Select(s,TypeBool(s),Ne(s,sa,sb),Ne(s,sa,K(s,0)),
+        Select(s,TypeBool(s),Ne(s,sa,K(s,0)),Gt(s,a,b),Lt(s,a,b)));
+    const auto less=Bool(s,spv::OpLogicalAnd,less_raw,Unary(s,spv::OpLogicalNot,TypeBool(s),equal));
+    const auto le=Bool(s,spv::OpLogicalOr,less,equal);
+    uint32_t test=equal;
+    switch(relation) {
+        case Relation::EQ: break;
+        case Relation::NE:test=Unary(s,spv::OpLogicalNot,TypeBool(s),equal);break;
+        case Relation::LT:test=less;break;
+        case Relation::LE:test=le;break;
+        case Relation::GT:test=Unary(s,spv::OpLogicalNot,TypeBool(s),le);break;
+        case Relation::GE:test=Unary(s,spv::OpLogicalNot,TypeBool(s),less);break;
+    }
+    return unordered ? Bool(s,spv::OpLogicalOr,nan,test) :
+        Bool(s,spv::OpLogicalAnd,Unary(s,spv::OpLogicalNot,TypeBool(s),nan),test);
+}
+inline uint32_t RoundIntegral(EmitterState& s,uint32_t a,bool ceil) {
+    const auto truncated=Trunc(s,a);
+    const auto negative=Ne(s,Sign(s,a),K(s,0));
+    const auto direction=ceil ? Unary(s,spv::OpLogicalNot,TypeBool(s),negative) : negative;
+    const auto fraction=Ne(s,a,truncated);
+    const auto adjust=Bool(s,spv::OpLogicalAnd,direction,fraction);
+    return Sel(s,adjust,Add(s,truncated,K(s,ceil ? 0x3ff0000000000000ull : 0xbff0000000000000ull)),truncated);
+}
+inline uint32_t Fract(EmitterState& s,uint32_t a) {
+    return Add(s,a,B(s,spv::OpBitwiseXor,RoundIntegral(s,a,false),K(s,1ull<<63)));
+}
 // Exact significand rounding of 1/x via 57 steps of restoring division,
 // using uint64 SPIR-V operations only. The quotient is 53+3 guard bits.
 inline uint32_t Recip(EmitterState& s,uint32_t x) {

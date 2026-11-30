@@ -2,6 +2,7 @@
 #define EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_PIPELINE_BINDLESSTABLE_H_
 
 #include "common/common.h"
+#include "graphics/host_gpu/renderer/pipeline/bindlessFeedbackPolicy.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
 #include "graphics/host_gpu/renderer/image/image.h"
@@ -70,6 +71,7 @@ public:
 		// Keys the region holds. The guest appends textures to a heap as it streams them in and
 		// its descriptor grows; each draw patches its own descriptor's entry count.
 		uint32_t                            entries      = 0;
+		BindlessFeedbackWindow              feedback;
 		ShaderRecompiler::IR::ImageResource resource;
 		std::vector<uint32_t>               slots;    // per key; 0 = not resolved
 		std::vector<uint8_t>                settled;  // per key; resolved, or known placeholder

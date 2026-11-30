@@ -99,6 +99,10 @@ void HostReadUnlogged(uint64_t address, void* data, size_t size) {
 	}
 	if (const auto read = g_host_read.load(std::memory_order_relaxed); read != nullptr) {
 		read(address, data, size);
+	} else if (address < GUEST_MEMORY_MIN) {
+		// Same null/near-null semantics as ordinary SRT reads; do not
+		// dereference a null table while specializing a shader.
+		std::memset(data,0,size);
 	} else {
 		std::memcpy(data, reinterpret_cast<const void*>(address), size);
 	}
