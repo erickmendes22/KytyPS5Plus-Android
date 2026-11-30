@@ -302,6 +302,7 @@ TextureCache::BindingType TextureCache::UploadBinding(const Image& image) {
 }
 
 ImageId TextureCache::InsertImage(const ImageInfo& info, ImageId keep, bool scaled) {
+	PreflightDsSampled(keep, info.data.size);
 	// Android's low-memory killer can terminate PPSA24156 before Vulkan ever
 	// returns VK_ERROR_OUT_OF_DEVICE_MEMORY. In both observed LOW_MEMORY exits,
 	// ~1.8 GiB of new sampled texture backing appeared between collector logs.

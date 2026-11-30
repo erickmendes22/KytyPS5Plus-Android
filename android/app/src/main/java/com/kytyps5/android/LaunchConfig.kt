@@ -243,6 +243,16 @@ object LaunchArgs {
                     "--env", "KYTY_STAGING_MIB=64",
                     // Reuse the existing low-overhead PM4/submit/GC timing counters.
                     "--env", "KYTY_DS_PERF=1",
+                    // #775: 6 GiB live VMA and sub-768 MiB host headroom;
+                    // early, clean sampled-texture-only reclamation.
+                    "--env", "KYTY_DS_MEMORY_PRESSURE=1",
+                    // Coalesce only opportunistic GPU-idle submits and already queued
+                    // driver entries; do not change any mandatory waits or barriers.
+                    "--env", "KYTY_DS_IDLE_MIN32=1",
+                    "--env", "KYTY_DS_SUBMIT_BATCH=1",
+                    // Fan-auto disabled the pipeline during gameplay on #775.
+                    // Prefer prime for the command thread without excluding guest threads.
+                    "--env", "KYTY_CPU_PLACE=17",
                     "--env", "KYTY_DS_CB_MASK_PREPARE=1",
                     "--env", "KYTY_DS_STABLE_IMAGE_BINDINGS=1",
                     // Source-derived view placement: different guest G-buffer

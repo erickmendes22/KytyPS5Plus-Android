@@ -2,6 +2,10 @@
 
 > **Diretriz vigente — confirmação explícita do usuário, 27/11/2026:** P8/P(8) foi descartado como modelo de investigação. O único método operacional é V4, por contratos causais locais. Não há obrigação de decidir uma divisão global nem reportar seu intervalo ou status. A documentação histórica abaixo conserva evidências e decisões anteriores, mas seus roteiros, prioridades e estados globais antigos não são instruções vigentes. Os identificadores P8_USE são apenas marcadores técnicos de captura.
 
+## #775 — pressão de RAM e custo PM4 em gameplay normal
+
+Captura 30/11-081713, db8465e, modo 0 sem capturas pesadas. VMA live até 6038 MiB, sampled 3231 MiB, RAM disponível mínima 555 MiB; orçamento soft 4608 MiB. Coletor antecipado específico de texturas limpas e antigas, sem alterar idade de dados GPU; limiar de flush oportunista 32, batching de fila já disponível e preferência prime sem excluir guest. Telemetria leve separa CPU real de wall e conta idle submits. Ganhos e efeito gráfico ainda aguardam execução. Nenhum novo corte causal de spawn. [Evidência, escopo e critérios](DEMONS_775_PERFORMANCE_PRESSURE.md).
+
 ## Consolidação pós-774 — gameplay normal e proteção do save
 
 Confirmação visual do usuário preservada. Corrigir custo das capturas pesadas persistidas, reservar staging 64 MiB mantendo janelas 32 MiB, medir PM4/submit/GC por contadores existentes, recuperar somente a assinatura comprovada de posição incorreta em save válido com backup e verificação do MSB/EBOOT. Origem do primeiro escritor incorreto e ganhos de FPS/RAM ainda não validados no aparelho. Não há novo corte causal. [Consolidação e escopo](DEMONS_GAMEPLAY_CONSOLIDATION.md).

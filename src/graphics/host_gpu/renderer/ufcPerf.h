@@ -11,7 +11,7 @@ namespace Libs::Graphics::UfcPerf {
 enum class Site : uint8_t {
     Pm4, GpuQueueBlocked, VkQueueSubmit, SubmitDrain, TimelineWait,
     Finish, DescriptorPrepare, DescriptorUpdate, GarbageCollect,
-    DrawPrimitive, DrawPrepare, DrawExecute, Count
+    DrawPrimitive, DrawPrepare, DrawExecute, Pm4ThreadCpu, Count
 };
 [[nodiscard]] bool Enabled();
 void Add(Site site, uint64_t duration_ns);
@@ -21,6 +21,9 @@ void NoteBatch(uint32_t queued_command_buffers);
 void NoteFan(bool enabled);
 void NotePipeline(bool enabled);
 void NotePendingDeferred();
+void NoteIdleSubmit();
+// Per-thread CPU time (Android), separate from elapsed Process() time.
+[[nodiscard]] uint64_t ThreadCpuNs();
 // Sample ~1/128 PM4 handlers with a thread-local xorshift, not a
 // periodic fixed opcode slot (games emit repeating packet sequences).
 [[nodiscard]] bool SamplePm4Handler();

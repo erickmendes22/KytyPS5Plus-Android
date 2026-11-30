@@ -6,6 +6,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include "graphics/host_gpu/renderer/submitStats.h"
 #include <fmt/format.h>
 
 namespace Libs::Graphics::UfcPerf {
@@ -17,7 +19,7 @@ std::atomic<uint64_t> g_reused{0}, g_written{0}, g_submits{0}, g_work{0};
 std::atomic<uint64_t> g_batches{0}, g_batch_buffers{0};
 std::atomic<uint64_t> g_fan_on{0}, g_fan_off{0};
 std::atomic<uint64_t> g_pipeline_on{0}, g_pipeline_off{0};
-std::atomic<uint64_t> g_pending_deferred{0};
+std::atomic<uint64_t> g_pending_deferred{0}, g_idle_submits{0};
 // Only sampled PM4 handler time, not guest waits or GPU execution time.
 std::array<std::atomic<uint64_t>, 256> g_pm4_opcode_ns {};
 std::array<std::atomic<uint64_t>, 256> g_pm4_opcode_samples {};
@@ -85,6 +87,19 @@ void NotePm4Handler(uint32_t opcode, uint64_t duration_ns) {
     g_pm4_opcode_ns[slot].fetch_add(duration_ns, std::memory_order_relaxed);
     g_pm4_opcode_samples[slot].fetch_add(1, std::memory_order_relaxed);
 }
+uint64_t ThreadCpuNs() {
+#if defined(__ANDROID__)
+    if (Enabled()) {
+        timespec t{};
+        if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) == 0)
+            return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec);
+    }
+#endif
+    return 0;
+}
+void NoteIdleSubmit() {
+    if (Enabled()) g_idle_submits.fetch_add(1, std::memory_order_relaxed);
+}
 void NotePendingDeferred() {
     if (Enabled()) g_pending_deferred.fetch_add(1u, std::memory_order_relaxed);
 }
@@ -121,6 +136,7 @@ void ReportMaybe() {
     const auto pipeon = g_pipeline_on.exchange(0, std::memory_order_relaxed);
     const auto pipeoff = g_pipeline_off.exchange(0, std::memory_order_relaxed);
     const auto deferred = g_pending_deferred.exchange(0, std::memory_order_relaxed);
+    const auto idle = g_idle_submits.exchange(0, std::memory_order_relaxed);
     // Top opcode handler samples are a direct CPU-work attribution, unlike
     // queue-submit time which is on another thread. Show the sample count
     // to distinguish a genuine hot opcode from one rare, expensive call.
@@ -156,7 +172,7 @@ void ReportMaybe() {
         "submits={} work={} batches={} batch_buffers={} fan_on={} fan_off={} "
         "pipe_on={} pipe_off={} pending_deferred={} draw_restart={:.2f}us/{} "
         "draw_prepare={:.2f}us/{} draw_emit={:.2f}us/{} "
-        "pm4_top_samples={} gpu_busy=not_measured\n",
+        "pm4_top_samples={} gpu_busy=not_measured pm4_thread_cpu={:.1f}ms/s idle_submits={} idle_min={}\n",
         EnvEnabled("KYTY_DS_PERF") ? "DS_PERF" : "UFC6_PERF",
         seconds, ms(Site::Pm4), ms(Site::GpuQueueBlocked),
         ms(Site::VkQueueSubmit), calls(Site::VkQueueSubmit), ms(Site::SubmitDrain),
@@ -165,6 +181,7 @@ void ReportMaybe() {
         reuse, write, submits, work, batches, batch_buffers, fanon, fanoff, pipeon, pipeoff, deferred,
         draw_us(Site::DrawPrimitive), counts[static_cast<size_t>(Site::DrawPrimitive)],
         draw_us(Site::DrawPrepare), counts[static_cast<size_t>(Site::DrawPrepare)],
-        draw_us(Site::DrawExecute), counts[static_cast<size_t>(Site::DrawExecute)], sampled_opcodes));
+        draw_us(Site::DrawExecute), counts[static_cast<size_t>(Site::DrawExecute)], sampled_opcodes,
+        ms(Site::Pm4ThreadCpu), idle, SubmitStats::IdleMinWork()));
 }
 } // namespace Libs::Graphics::UfcPerf

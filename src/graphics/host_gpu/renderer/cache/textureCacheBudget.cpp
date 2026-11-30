@@ -11,7 +11,12 @@
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <cstring>
 #include <vector>
+#include <fmt/format.h>
+#include "common/logging/log.h"
 
 namespace Libs::Graphics {
 
@@ -45,6 +50,76 @@ void TextureCache::NoteEviction(const Image& image, bool downloaded) {
 	}
 }
 
+bool TextureCache::DsSampledReclaimEnabled() {
+    static const bool enabled = [] {
+        const char* v = std::getenv("KYTY_DS_MEMORY_PRESSURE");
+        return v && std::strcmp(v, "1") == 0;
+    }();
+    return enabled;
+}
+
+// The caller holds m_lock. Use the same deferred image retirement as the
+// ordinary collector. Protect every GPU-authored, aliased, currently bound,
+// depth/stencil and render/storage image, as well as the insertion source.
+uint64_t TextureCache::ReclaimDsColdSampled(uint64_t cutoff, ImageId keep, uint64_t target) {
+    std::vector<ImageId> victims;
+    victims.reserve(128);
+    uint64_t queued = 0;
+    const auto safe = [&](ImageId id) -> const Image* {
+        const auto* image = m_slot_images.try_get(id);
+        if (!image || !image->registered || id == keep || image->depth_id ||
+            image->bindless_pinned || image->binding.is_bound || image->binding.is_target ||
+            image->IsGpuModified() || image->IsBufferModified() ||
+            image->usage.video_out || image->usage.render_target || image->usage.storage ||
+            image->info.IsDepth() || !image->stencil_ids.empty() ||
+            !image->kept_gpu_layers.empty() || !image->kept_unwatched.empty() ||
+            image->AccountedSize() == 0) return nullptr;
+        return image;
+    };
+    m_lru_cache.ForEachItemBelow(cutoff, [&](ImageId id) {
+        if (const auto* image = safe(id)) {
+            victims.push_back(id);
+            queued += image->AccountedSize();
+        }
+        return queued >= target || victims.size() >= 128;
+    });
+    uint64_t retired = 0;
+    for (auto id : victims) {
+        if (const auto* image = safe(id)) {
+            retired += image->AccountedSize();
+            NoteEviction(*image, false);
+            FreeImage(id);
+        }
+    }
+    return retired;
+}
+
+void TextureCache::PreflightDsSampled(ImageId keep, uint64_t incoming) {
+    if (!DsSampledReclaimEnabled() || !m_budget_mode || !m_scheduler.Active() ||
+        m_gc_tick < 3 || ((++m_ds_prealloc_insertions % 8u) != 0u && incoming < 32 * GpuBudget::MiB)) return;
+    const auto available = Common::ReadProcessMemory().available;
+    if (!available || *available >= GpuBudget::kDsLowRam) return;
+    const auto live = m_graphics.GetLiveDeviceMemory();
+    const auto age = m_gc_tick - m_ds_prealloc_last_tick;
+    if (!GpuBudget::ShouldPreemptDsImageAllocation(live, m_graphics.MemoryBudget(), available,
+                                                   m_ds_prealloc_last_usage, age)) return;
+    // Exclude the current tick. No readback, no reclamation of the merge source.
+    const auto retired = ReclaimDsColdSampled(m_gc_tick - 1, keep, GpuBudget::kDsReclaimBytes);
+    // Only wait when real work was retired and host headroom is critically low.
+    // Otherwise ordinary deferred retirement suffices, avoiding extra GPU stalls.
+    if (retired && *available < GpuBudget::kLowWater) m_scheduler.Finish();
+    const auto after = m_graphics.GetLiveDeviceMemory();
+    m_ds_prealloc_last_usage = after;
+    m_ds_prealloc_last_tick = m_gc_tick;
+    static std::atomic_uint32_t reports{0};
+    if (reports.fetch_add(1, std::memory_order_relaxed) < 120) {
+        Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_MEMORY_PREFLIGHT] available={}MiB before={}MiB after={}MiB queued_guest={}MiB tick={}\n",
+            *available / GpuBudget::MiB, live / GpuBudget::MiB, after / GpuBudget::MiB,
+            retired / GpuBudget::MiB, m_gc_tick));
+    }
+}
+
 void TextureCache::CollectWithinBudget(uint64_t tick, uint64_t used_memory) {
 	m_gc_written_cold_bytes  = 0;
 	m_gc_written_large_bytes = 0;
@@ -57,9 +132,16 @@ void TextureCache::CollectWithinBudget(uint64_t tick, uint64_t used_memory) {
 		return Loader::SystemContentParamSfoGetString("TITLE_ID", &title) &&
 		       title == "PPSA24156";
 	}();
-	const auto available = gt_title ? Common::ReadProcessMemory().available
+	const bool ds_pressure_enabled = DsSampledReclaimEnabled();
+	const auto available = (gt_title || ds_pressure_enabled) ? Common::ReadProcessMemory().available
 	                                : std::optional<uint64_t> {};
-	const bool emergency = available && *available < 768u * GpuBudget::MiB;
+	// DS uses a separate clean-only lane. Do not shorten the GPU-written
+	// readback ages or alter the GT emergency policy for this title.
+	if (ds_pressure_enabled && tick > 0 &&
+	    GpuBudget::DsSampledPressure(used_memory, m_graphics.MemoryBudget(), available)) {
+	    ReclaimDsColdSampled(tick - 1, ImageId{}, GpuBudget::kDsReclaimBytes);
+	}
+	const bool emergency = gt_title && available && *available < 768u * GpuBudget::MiB;
 	const bool critical  = emergency || used_memory >= m_critical_gc_memory;
 	const bool pressured = critical || used_memory >= m_pressure_gc_memory;
 	const auto age       = std::min<uint64_t>(

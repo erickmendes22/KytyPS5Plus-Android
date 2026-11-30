@@ -172,6 +172,19 @@ void TestWolverinePreallocation() {
           "already-over-budget live allocation triggers early eviction");
 }
 
+void TestDsSampledPressureReplay() {
+    Check(!DsSampledPressure(4171 * MiB, 4608 * MiB, 2102 * MiB), "775 first sample no pressure");
+    Check(!DsSampledPressure(4599 * MiB, 4608 * MiB, 1822 * MiB), "775 second sample no pressure");
+    Check(DsSampledPressure(5791 * MiB, 4608 * MiB, 571 * MiB), "775 third sample pressure");
+    Check(DsSampledPressure(6035 * MiB, 4608 * MiB, 684 * MiB), "775 final sample pressure");
+    Check(!DsSampledPressure(6035 * MiB, 0, 684 * MiB), "unknown budget");
+    Check(!DsSampledPressure(6035 * MiB, 4608 * MiB, std::nullopt), "unknown host headroom");
+    Check(!DsSampledPressure(6035 * MiB, 4608 * MiB, 1536 * MiB), "recovered headroom");
+    Check(ShouldPreemptDsImageAllocation(5791 * MiB, 4608 * MiB, 571 * MiB, 0, 0), "first pressure attempt");
+    Check(!ShouldPreemptDsImageAllocation(5840 * MiB, 4608 * MiB, 571 * MiB, 5791 * MiB, 1), "throttle");
+    Check(ShouldPreemptDsImageAllocation(6035 * MiB, 4608 * MiB, 684 * MiB, 5791 * MiB, 1), "growth");
+    Check(ShouldPreemptDsImageAllocation(5840 * MiB, 4608 * MiB, 571 * MiB, 5791 * MiB, 3), "new cold frames");
+}
 void TestProcessMemoryReadings() {
 	std::istringstream meminfo("MemTotal: 12000000 kB\nMemAvailable:\t512000 kB\n");
 	std::istringstream status("Name:\tkyty\nVmRSS: 6000000 kB\nRssAnon: 4000000 kB\nVmSwap: 0 kB\n");
@@ -232,6 +245,7 @@ int main() {
   TestUnifiedSystemPressure();
   TestGtPreallocationReclaim();
   TestWolverinePreallocation();
+  TestDsSampledPressureReplay();
   TestProcessMemoryReadings();
   TestWrittenDownloadLimits();
   std::printf("GpuMemoryBudgetTests: ok\n");

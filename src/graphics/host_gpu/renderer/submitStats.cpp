@@ -101,8 +101,15 @@ void Append(std::string& out, double per_frame) {
 }
 
 uint32_t IdleMinWork() {
-	const auto v = LiveKnobs::Int("idle_min", 16);
-	return v < 0 ? 16u : static_cast<uint32_t>(std::min<int64_t>(v, 1u << 30));
+	// DS #775 averages about 17 work items per submission with a 16-item
+	// opportunistic idle threshold. Raise only that threshold; mandatory
+	// guest synchronization, flip and explicit wait/flush paths are unchanged.
+	static const uint32_t fallback = [] {
+	    const char* v = std::getenv("KYTY_DS_IDLE_MIN32");
+	    return v && std::strcmp(v, "1") == 0 ? 32u : 16u;
+	}();
+	const auto v = LiveKnobs::Int("idle_min", fallback);
+	return v < 0 ? fallback : static_cast<uint32_t>(std::min<int64_t>(v, 1u << 30));
 }
 
 uint32_t CoalesceMax() {

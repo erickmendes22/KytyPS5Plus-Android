@@ -114,6 +114,29 @@ static_assert(ShouldPreemptWolverineImageAllocation(4352 * MiB, 4608 * MiB, 0, 4
 static_assert(!ShouldPreemptWolverineImageAllocation(4400 * MiB, 4608 * MiB, 4352 * MiB, 4 * GiB));
 static_assert(ShouldPreemptWolverineImageAllocation(4530 * MiB, 4608 * MiB, 4352 * MiB, 4 * GiB));
 
+// PPSA01341 #775: the sampled texture cache grew to 3229 MiB, live VMA to
+// 6038 MiB and MemAvailable fell to 555 MiB. Reclaim only older CPU-backed
+// textures, before new allocation bursts; never make a hard residency cap.
+inline constexpr uint64_t kDsLowRam = 1536 * MiB;
+inline constexpr uint64_t kDsReclaimBytes = 256 * MiB;
+[[nodiscard]] constexpr bool DsSampledPressure(uint64_t live, uint64_t budget,
+                                                std::optional<uint64_t> available) {
+    return budget != 0 && live >= budget && available && *available < kDsLowRam;
+}
+[[nodiscard]] constexpr bool ShouldPreemptDsImageAllocation(
+    uint64_t live, uint64_t budget, std::optional<uint64_t> available,
+    uint64_t previous, uint64_t frames_since_attempt) {
+    return DsSampledPressure(live, budget, available) &&
+        (previous == 0 || (live > previous && live - previous >= 128 * MiB) ||
+         frames_since_attempt >= 3);
+}
+static_assert(!DsSampledPressure(4171 * MiB, 4608 * MiB, 2102 * MiB));
+static_assert(DsSampledPressure(5791 * MiB, 4608 * MiB, 571 * MiB));
+static_assert(DsSampledPressure(6035 * MiB, 4608 * MiB, 684 * MiB));
+static_assert(!DsSampledPressure(6035 * MiB, 4608 * MiB, std::nullopt));
+static_assert(!ShouldPreemptDsImageAllocation(6035 * MiB, 4608 * MiB, 684 * MiB, 6000 * MiB, 1));
+static_assert(ShouldPreemptDsImageAllocation(6035 * MiB, 4608 * MiB, 684 * MiB, 6000 * MiB, 3));
+
 // mem_available: MemAvailable at start (bytes); 0 when unknown.
 [[nodiscard]] constexpr uint64_t AutoBudget(uint64_t mem_available) {
 	if (mem_available == 0) {

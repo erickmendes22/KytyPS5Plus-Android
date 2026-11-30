@@ -130,6 +130,9 @@ private:
 	// --gpu-memory-budget (textureCacheBudget.cpp). Caller holds m_lock.
 	void ApplyBudgetThresholds(uint64_t budget);
 	void CollectWithinBudget(uint64_t tick, uint64_t used_memory);
+	static bool DsSampledReclaimEnabled();
+	uint64_t ReclaimDsColdSampled(uint64_t cutoff, ImageId keep, uint64_t target);
+	void PreflightDsSampled(ImageId keep, uint64_t incoming);
 	void NoteEviction(const Image& image, bool downloaded);
 	// GT only. Free redundant native/scaled alternate images through deferred
 	// Vulkan retirement, before trying to destroy authoritative cached images.
@@ -280,6 +283,9 @@ private:
 	uint32_t         m_wol_prealloc_insertions = 0;
 	uint64_t         m_wol_prealloc_last_usage = 0;
 	uint64_t         m_gt_last_alternate_trim = 0;
+	uint32_t         m_ds_prealloc_insertions = 0;
+	uint64_t         m_ds_prealloc_last_usage = 0;
+	uint64_t         m_ds_prealloc_last_tick  = 0;
 	uint64_t                                          m_gc_written_cold_bytes  = 0;
 	uint64_t                                          m_gc_written_large_bytes = 0;
 	struct WrittenWindow {

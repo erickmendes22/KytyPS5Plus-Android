@@ -573,11 +573,13 @@ void CommandScheduler::QueueSubmitBatch(std::span<const PendingSubmit> batch) {
 
 void CommandScheduler::SubmitThread(const std::stop_token& stop) {
 	KYTY_PROFILER_THREAD("Thread_Submit");
-	// UFC6-only: batch ALREADY-QUEUED submissions without waiting for more.
-	// The normal fast path remains one command buffer per driver call.
+	// Both opted-in titles can batch ALREADY-QUEUED submissions without
+	// waiting for more. Preserve individual timeline signals and external waits.
 	static const bool ufc6_batch = [] {
 		const char* v = std::getenv("KYTY_UFC6_SUBMIT_BATCH");
-		return v != nullptr && v[0] == '1' && v[1] == '\0';
+		const char* ds = std::getenv("KYTY_DS_SUBMIT_BATCH");
+		return (v && v[0] == '1' && v[1] == '\0') ||
+		       (ds && ds[0] == '1' && ds[1] == '\0');
 	}();
 	for (;;) {
 		std::array<PendingSubmit, 8> ready {};

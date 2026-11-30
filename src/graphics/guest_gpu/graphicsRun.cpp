@@ -923,9 +923,14 @@ void GuestGpu::ThreadRun(void* data) {
 		{
 			const Common::PerfStats::ScopedWait process_timing(Common::PerfStats::Wait::GpuProcess);
 			const UfcPerf::Scoped measured(UfcPerf::Site::Pm4);
+			const auto cpu_before = UfcPerf::ThreadCpuNs();
 			ProcessWatchdog::BeginProcess();
 			complete = gpu->Process(submission);
 			ProcessWatchdog::EndProcess();
+			if (cpu_before) {
+			    const auto after = UfcPerf::ThreadCpuNs();
+			    if (after >= cpu_before) UfcPerf::Add(UfcPerf::Site::Pm4ThreadCpu, after - cpu_before);
+			}
 		}
 		UfcPerf::ReportMaybe();
 
@@ -1135,6 +1140,7 @@ void CommandProcessor::ProcessPm4(Pm4Execution& execution) {
 			if (idle_submit && GetScheduler().Active() &&
 			    GetScheduler().GpuStarved(kIdleSubmitMinWork)) {
 				Common::PerfStats::Count(Common::PerfStats::Counter::IdleSubmits);
+			UfcPerf::NoteIdleSubmit();
 				BufferFlush();
 			}
 		}
@@ -1466,6 +1472,7 @@ void CommandProcessor::QueueRecord(Common::UniqueFunction<void, CommandBuffer&>&
 		if (Config::IdleSubmitEnabled() && scheduler.Active() &&
 		    scheduler.GpuStarved(kIdleSubmitMinWork)) {
 			Common::PerfStats::Count(Common::PerfStats::Counter::IdleSubmits);
+			UfcPerf::NoteIdleSubmit();
 			scheduler.Flush();
 		}
 	});
