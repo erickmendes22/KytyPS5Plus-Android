@@ -364,6 +364,42 @@ Libs::Graphics::ShaderRecompiler::IR::ResourcePlan TwoLevelSrtPlan() {
   return ExtractResourcePlan(program);
 }
 
+void TestSerialSrtReplayWithRotatingTables() {
+  using namespace Libs::Graphics::ShaderRecompiler::IR;
+  auto plan = TwoLevelSrtPlan();
+  struct Reader {
+    std::vector<uint64_t> addresses;
+    uint64_t refused = 0;
+  };
+  auto read = +[](void* data, uint64_t address, std::span<uint32_t> out) {
+    auto& reader = *static_cast<Reader*>(data);
+    reader.addresses.push_back(address);
+    if (address == reader.refused) return false;
+    std::memcpy(out.data(), reinterpret_cast<const void*>(address), out.size_bytes());
+    return true;
+  };
+  std::array<std::array<uint32_t, 3>, 2> leaves{};
+  for (uint32_t i = 0; i < 64; ++i) {
+    auto& leaf = leaves[i % 2];
+    leaf = {0, i, ~i};
+    auto root = PointerWords(leaf.data());
+    auto user = PointerWords(root.data());
+    Reader reference, replay;
+    if ((i % 7) == 3) reference.refused = replay.refused = reinterpret_cast<uint64_t>(&leaf[1]);
+    ResourceSnapshot a, b;
+    ResourceSpecialization sa, sb;
+    SrtRuntime rt{.user_data=user, .read_memory=read, .userdata=&reference};
+    const bool ok = MaterializeResources(plan, rt, a, sa);
+    rt.userdata = &replay;
+    rt.read_clean_memory = read;
+    Check(MaterializeResources(plan, rt, b, sb) == ok && ok == (reference.refused == 0) &&
+              reference.addresses == replay.addresses &&
+              (!ok || (a.flattened_srt == b.flattened_srt && sa == sb &&
+                       b.flattened_srt[0] == i && b.flattened_srt[3] == ~i)),
+          "serial walk changed a rotating pointer, read order, or refusal");
+  }
+}
+
 void TestConcurrentWalksOfOnePlan() {
   using namespace Libs::Graphics::ShaderRecompiler::IR;
   const auto pointer_words = [](const void *pointer) { return PointerWords(pointer); };
@@ -1178,6 +1214,22 @@ void TestWrittenDescriptorPredicateReads(bool memory_condition) {
               reads.ordinary == (memory_condition ? 0u : 1u) &&
               reads.strict == (memory_condition ? 1u : 0u),
           "writable descriptor changed reader policy or bypassed a dirty memory predicate");
+    auto serial = runtime;
+    serial.read_clean_memory = runtime.read_specialization_memory;
+    for (unsigned repeat = 0; repeat < 2; ++repeat) {
+      const auto baseline = reads;
+      reads = {.clean = clean};
+      ResourceSnapshot replay;
+      ResourceSpecialization replay_specialization;
+      Check(MaterializeResources(plan, serial, replay, replay_specialization) == expected &&
+                reads.ordinary == baseline.ordinary && reads.strict == baseline.strict,
+            "serial replay changed a dirty failure or the reader sequence");
+      if (expected) Check(replay.flattened_srt == snapshot.flattened_srt &&
+                              replay.buffers == snapshot.buffers &&
+                              replay.specialization_reads == snapshot.specialization_reads &&
+                              replay_specialization == specialization,
+                          "serial replay changed descriptor data or specialization");
+    }
     if (!expected) continue;
     Check(snapshot.buffers[0].dwords[0] == 0x8000u &&
               snapshot.specialization_reads == (memory_condition
@@ -2129,6 +2181,7 @@ int main() {
   TestResourceMemoKeysOnReadUserData();
   TestResourceMemoRebasesValueWords();
   TestAddressUserDataIsNotAValueWord();
+  TestSerialSrtReplayWithRotatingTables();
   TestConcurrentWalksOfOnePlan();
   TestWalkReaderRanges();
   TestWorkerWalkReads();

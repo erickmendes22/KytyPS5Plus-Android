@@ -1,3 +1,41 @@
+#include "graphics/shader/recompiler/ir/passes/SrtPathReplay.h"
+#include <cassert>
+#include <random>
+using Libs::Graphics::ShaderRecompiler::IR::SrtPathReplay;
+struct Condition { bool empty; bool IsEmpty() const { return empty; } };
+struct Block { Condition condition; std::vector<uint32_t> successors; };
+static void TestStructuralReplay() {
+	std::mt19937 rng(840);
+	for (unsigned graph = 0; graph < 100; ++graph) {
+		std::vector<Block> blocks(32);
+		for (auto& block: blocks) {
+			block.condition.empty = rng() % 4 == 0;
+			const unsigned edges = block.condition.empty ? rng() % 4 : 2;
+			for (unsigned i = 0; i < edges; ++i) block.successors.push_back(rng() % blocks.size());
+		}
+		SrtPathReplay path;
+		std::vector<uint32_t> pending;
+		std::vector<int> choices(blocks.size(), -1);
+		for (unsigned draw = 0; draw < 200; ++draw) {
+			if (draw % 3) choices[rng() % blocks.size()] = int(rng() % 3) - 1;
+			std::vector<uint8_t> seen(blocks.size());
+			std::vector<uint32_t> expected, actual, stack{0};
+			while (!stack.empty()) {
+				auto i = stack.back(); stack.pop_back();
+				if (seen.at(i)) continue;
+				seen[i] = 1;
+				const auto& b = blocks[i];
+				if (!b.condition.empty) expected.push_back(i);
+				if (b.condition.empty || choices[i] < 0)
+					stack.insert(stack.end(), b.successors.begin(), b.successors.end());
+				else stack.push_back(b.successors.at(choices[i]));
+			}
+			path.Update(blocks, [&](uint32_t i) { actual.push_back(i); return choices[i]; }, pending);
+			assert(path.reached == seen && actual == expected);
+		}
+	}
+}
+
 #include "graphics/shader/recompiler/ir/passes/SrtCleanReplay.h"
 #include <cassert>
 #include <vector>
@@ -11,6 +49,7 @@ struct Log {
 };
 
 int main() {
+	TestStructuralReplay();
     using Libs::Graphics::ShaderRecompiler::IR::MatchCleanSrtLog;
     using K = Log::Kind;
     std::array<uint32_t, 32> backing {};

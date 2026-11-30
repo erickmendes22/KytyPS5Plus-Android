@@ -728,7 +728,20 @@ void CompileSrtWalker(ResourcePlan& program) {
 		const auto relative = (static_cast<int64_t>(static_cast<int32_t>(mem.offset)) & ~int64_t {3}) +
 		                      static_cast<int64_t>(offset.U32() & ~3u);
 		if (program.srt_direct_reads.empty()) program.srt_direct_reads.resize(program.srt_reads.size());
-		program.srt_direct_reads[slot] = {inst, handle->Arg(0), handle->Arg(1), relative};
+		auto& direct = program.srt_direct_reads[slot];
+		direct = {inst, handle->Arg(0), handle->Arg(1), relative};
+		const auto* lo = direct.low.Resolve().TryInstruction();
+		const auto* hi = direct.high.Resolve().TryInstruction();
+		direct.result_slot = inst->EvaluationIndex(program.evaluation_value_count);
+		if (lo) direct.low_slot = lo->EvaluationIndex(program.evaluation_value_count);
+		if (hi) direct.high_slot = hi->EvaluationIndex(program.evaluation_value_count);
+		if (lo && hi && lo->GetOpcode() == ValueOpcode::GetUserData &&
+		    hi->GetOpcode() == ValueOpcode::GetUserData && lo->NumArgs() == 1 && hi->NumArgs() == 1 &&
+		    lo->Arg(0).GetType() == Type::ScalarReg && hi->Arg(0).GetType() == Type::ScalarReg) {
+			const auto reg = RegIndex(lo->Arg(0).ScalarRegister());
+			if (reg >= program.user_data_base && RegIndex(hi->Arg(0).ScalarRegister()) == reg + 1u)
+				direct.user_pair = reg - program.user_data_base;
+		}
 	}
 	if (!program.resource_tracking_complete || !program.srt_plan_complete ||
 	    program.capture_specialization_reads || !program.control_flow.empty() ||
@@ -940,31 +953,39 @@ float SrtWalker::Float32(uint64_t bits) {
 
 bool SrtWalker::EvaluateWide(Value value, uint64_t& result,
                              const ResourcePlan::DirectAddressRead* direct) {
-	value = value.Resolve();
-	if (value.IsImmediate()) {
-		switch (value.GetType()) {
-			case Type::U1: result = value.U1(); return true;
-			case Type::U8: result = value.U8(); return true;
-			case Type::U16: result = value.U16(); return true;
-			case Type::U32: result = value.U32(); return true;
-			case Type::U64: result = value.U64(); return true;
-			case Type::F32: result = std::bit_cast<uint32_t>(value.F32Value()); return true;
-			default: return false;
+	const Inst* inst;
+	uint32_t index;
+	if (direct && m_runtime.read_clean_memory && m_active_mask.IsEmpty()) {
+		// The caller supplied this exact flat slot from the immutable plan.
+		inst = direct->inst;
+		index = direct->result_slot;
+	} else {
+		value = value.Resolve();
+		if (value.IsImmediate()) {
+			switch (value.GetType()) {
+				case Type::U1: result = value.U1(); return true;
+				case Type::U8: result = value.U8(); return true;
+				case Type::U16: result = value.U16(); return true;
+				case Type::U32: result = value.U32(); return true;
+				case Type::U64: result = value.U64(); return true;
+				case Type::F32: result = std::bit_cast<uint32_t>(value.F32Value()); return true;
+				default: return false;
+			}
 		}
+		if (!m_active_mask.IsEmpty() && value == m_active_mask) {
+			result = 1u;
+			return true;
+		}
+		inst = value.TryInstruction();
+		if (inst == nullptr) {
+			return false;
+		}
+		if (!m_active_mask.IsEmpty() && IsRuntimeSelect(inst->GetOpcode()) &&
+		    inst->NumArgs() == 3 && inst->Arg(0).Resolve() == m_active_mask) {
+			return EvaluateWide(inst->Arg(1), result);
+		}
+		index = inst->EvaluationIndex(m_program.evaluation_value_count);
 	}
-	if (!m_active_mask.IsEmpty() && value == m_active_mask) {
-		result = 1u;
-		return true;
-	}
-	auto* inst = value.TryInstruction();
-	if (inst == nullptr) {
-		return false;
-	}
-	if (!m_active_mask.IsEmpty() && IsRuntimeSelect(inst->GetOpcode()) &&
-	    inst->NumArgs() == 3 && inst->Arg(0).Resolve() == m_active_mask) {
-		return EvaluateWide(inst->Arg(1), result);
-	}
-	const auto index = inst->EvaluationIndex(m_program.evaluation_value_count);
 	if (index >= m_context.values.size()) {
 		m_context.values.resize(m_program.evaluation_value_count);
 	}
@@ -1135,7 +1156,24 @@ bool SrtWalker::EvaluateDirectAddress(const ResourcePlan::DirectAddressRead& dir
 	uint64_t low = 0, high = 0, address = 0;
 	// The ordinary evaluator still supplies live operands, including the same
 	// memo and read-log behaviour. Only static decoding was eliminated.
-	if (!EvaluateWide(direct.low, low) || !EvaluateWide(direct.high, high)) return false;
+	if (m_runtime.read_clean_memory && direct.user_pair != UINT32_MAX &&
+	    size_t(direct.user_pair) + 1 < m_runtime.user_data.size()) {
+		const auto first = direct.user_pair;
+		low = m_runtime.user_data[first];
+		high = m_runtime.user_data[first + 1];
+		NoteUserDataRead(first);
+		NoteUserDataRead(first + 1);
+	} else if (m_runtime.read_clean_memory && direct.low_slot < m_context.values.size() &&
+	           direct.high_slot < m_context.values.size() &&
+	           m_context.values[direct.low_slot].generation == m_context.generation &&
+	           m_context.values[direct.high_slot].generation == m_context.generation) {
+		// Both pointer halves were already evaluated under this walk's current
+		// reader policy. Reuse the slots, even when the table moved this draw.
+		low = m_context.values[direct.low_slot].value;
+		high = m_context.values[direct.high_slot].value;
+	} else if (!EvaluateWide(direct.low, low) || !EvaluateWide(direct.high, high)) {
+		return false;
+	}
 	const auto base = ((high << 32u) | static_cast<uint32_t>(low)) & AddressMask;
 	if (!AddSignedAddress(base & ~uint64_t {3}, direct.relative, address)) return false;
 	return ReadRawAddress(base, address, false, result);
@@ -1577,6 +1615,43 @@ bool SrtWalker::EvaluateDescriptor(uint32_t source, DescriptorValue& result) {
 	const auto& descriptor = m_program.descriptor_sources[source];
 	result = {};
 	result.dword_count = descriptor.dword_count;
+	// Flat refresh and descriptor assembly often consume the same IR results.
+	// Replay the word-to-memo mapping only within this evaluation generation.
+	// A cold or unknown word still executes the original reader, in order.
+	if (m_runtime.read_clean_memory && m_active_mask.IsEmpty() &&
+	    &m_scratch == &m_program.scratch && m_program.descriptor_sources.size() <= 4096) {
+		if (!m_scratch.serial_path) m_scratch.serial_path = std::make_unique<SrtPathReplay>();
+		auto& recipes = m_scratch.serial_path->descriptors;
+		if (recipes.size() <= source) recipes.resize(source + 1);
+		auto& recipe = recipes[source];
+		if (!recipe.recorded) {
+			for (uint32_t i = 0; i < descriptor.dword_count; ++i) {
+				const auto value = descriptor.dwords[i].Resolve();
+				if (value.IsImmediate() && value.GetType() == Type::U32) {
+					recipe.constants |= uint8_t(1u << i);
+					recipe.operands[i] = value.U32();
+				} else {
+					const auto* inst = value.TryInstruction();
+					recipe.operands[i] = inst ? inst->EvaluationIndex(m_program.evaluation_value_count) : UINT32_MAX;
+				}
+			}
+			recipe.recorded = true;
+		}
+		for (uint32_t i = 0; i < descriptor.dword_count; ++i) {
+			const auto index = recipe.operands[i];
+			if ((recipe.constants & (1u << i)) != 0) {
+				result.dwords[i] = index;
+				continue;
+			}
+			if (index < m_context.values.size() &&
+			    m_context.values[index].generation == m_context.generation) {
+				result.dwords[i] = static_cast<uint32_t>(m_context.values[index].value);
+			} else if (!Evaluate(descriptor.dwords[i], result.dwords[i])) {
+				return false;
+			}
+		}
+		return true;
+	}
 	for (uint32_t index = 0; index < descriptor.dword_count; ++index) {
 		if (!Evaluate(descriptor.dwords[index], result.dwords[index])) {
 			return false;
@@ -1677,6 +1752,39 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 	auto& predicate = branch.has_value()          ? *branch
 	                  : m_clean_evaluator != nullptr ? *m_clean_evaluator
 	                                               : *this;
+	// Exact DS readers run on the owner thread. A plan's private scratch lives
+	// with its immutable graph. Phi fixed points and PC relight keep their walker.
+	if (m_runtime.read_clean_memory && &m_scratch == &m_program.scratch &&
+	    !pc_relight && m_program.control_phi_predecessors.empty() &&
+	    m_program.control_flow.size() <= 4096 && m_program.srt_reads.size() <= 4096 &&
+	    m_program.sources_outside_blocks.size() == m_program.descriptor_sources.size()) {
+		if (!m_scratch.serial_path) m_scratch.serial_path = std::make_unique<SrtPathReplay>();
+		auto& path = *m_scratch.serial_path;
+		const bool hit = path.Update(m_program.control_flow, [&](uint32_t index) {
+			const ScopedSpecializationSite site("branch");
+			uint32_t value = 0;
+			if ((m_runtime.read_specialization_memory || !m_program.capture_specialization_reads) &&
+			    predicate.Evaluate(m_program.control_flow[index].condition, value))
+				return value != 0u ? 0 : 1;
+			return -1;
+		}, pending);
+		if (!hit) {
+			path.active = m_program.sources_outside_blocks;
+			path.slots.clear();
+			for (size_t i = 0; i < path.reached.size(); ++i) {
+				if (!path.reached[i]) continue;
+				const auto& block = m_program.control_flow[i];
+				for (auto source: block.sources) path.active[source] = 1;
+				path.slots.insert(path.slots.end(), block.srt_reads.begin(), block.srt_reads.end());
+			}
+		}
+		visited = path.reached;
+		active = path.active;
+		flat.assign(m_program.srt_reads.size(), 0u);
+		for (auto slot: path.slots)
+			if (!refresh(slot)) return false;
+		return true;
+	}
 	for (;;) {
 		reachable.assign(m_program.control_flow.size(), 0u);
 		pending.clear();

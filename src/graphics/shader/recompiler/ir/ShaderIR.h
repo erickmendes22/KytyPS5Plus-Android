@@ -10,6 +10,7 @@
 #include "graphics/shader/recompiler/frontend/decode/ShaderDecoder.h"
 #include "graphics/shader/recompiler/ir/Block.h"
 #include "graphics/shader/recompiler/ir/ResourceSnapshot.h"
+#include "graphics/shader/recompiler/ir/passes/SrtPathReplay.h"
 #include "graphics/shader/recompiler/ir/opcodes/ValueOpcodes.h"
 #include "graphics/shader/shader.h"
 
@@ -913,6 +914,9 @@ struct ResourcePlan {
 		const Inst* inst = nullptr;
 		Value low, high;
 		int64_t relative = 0;
+		uint32_t user_pair = UINT32_MAX;
+		uint32_t result_slot = UINT32_MAX;
+		uint32_t low_slot = UINT32_MAX, high_slot = UINT32_MAX;
 	};
 	// Indexed by SRT slot; populated only for exact scalar address reads.
 	std::vector<DirectAddressRead>       srt_direct_reads;
@@ -943,6 +947,7 @@ struct ResourcePlan {
 	// and material keys). A walk uses the plan's own `scratch` unless given another one: concurrent
 	// walks of one plan each need their own (MaterializeResources' scratch overload).
 	struct Scratch {
+		std::unique_ptr<SrtPathReplay> serial_path;
 		std::deque<EvaluationContext> evaluation_contexts;
 		std::vector<uint8_t>          active_sources;
 		std::vector<uint8_t>          visited_blocks;
