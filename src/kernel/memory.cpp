@@ -1300,6 +1300,22 @@ bool TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,
 	return read;
 }
 
+bool TryReadCleanShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size) {
+    const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::CoherentRead);
+    uint64_t folded = 0;
+    if (g_gpu_resources == nullptr || !Graphics::GuestGpu::IsGpuThread() ||
+        size > 64 || !Kernel::AddressFold::FoldSpan(vaddr, size, &folded)) return false;
+    vaddr = folded;
+    if (!IsGpuAddressRange(vaddr, size)) return false;
+    auto& renderer = GetGpuResources();
+    auto& buffers = renderer.GetBufferCache();
+    const auto generation = buffers.GpuDirtyGeneration();
+    if (buffers.HasGpuDirtyBytes(vaddr, size) ||
+        renderer.GetTextureCache().HasCachedImageOverlap(vaddr, size) ||
+        generation != buffers.GpuDirtyGeneration()) return false;
+    return TryReadBacking(vaddr, data, size);
+}
+
 bool TryReadCleanBufferBacking(uint64_t vaddr, void* data, uint64_t size) {
 	vaddr = Kernel::AddressFold::Fold(vaddr);
 	if (g_gpu_resources != nullptr && IsGpuAddressRange(vaddr, size)) {

@@ -2595,6 +2595,11 @@ bool TextureCache::HasCachedImageOverlap(uint64_t address, uint64_t size) {
 	address = Kernel::AddressFold::Fold(address);
 	if (!GuestRange {address, size}.Valid()) return true; // conservative on invalid ranges
 	std::scoped_lock lock {m_lock};
+	constexpr uint64_t Page = 4096;
+	const auto page = address / Page;
+	const auto& empty = m_empty_image_pages[(page ^ (page >> 10u)) & 1023u];
+	if (size <= 64 && address % Page + size <= Page &&
+	    empty.page == page && empty.epoch == m_image_registration_epoch) return false;
 	for (const auto id: FindImagesInRegion(address, size, false)) {
 		const auto* owner = m_slot_images.try_get(id);
 		if (owner != nullptr && owner->registered) return true;

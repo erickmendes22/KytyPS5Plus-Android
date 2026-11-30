@@ -89,6 +89,8 @@ private:
 	UserDataClasses        m_classes;
 	bool                   m_classified = false;
 	bool                   m_rebase     = false;
+	bool                   m_exact      = false;
+	uint32_t m_exact_attempts = 0, m_exact_hits = 0, m_exact_cooldown = 0;
 	std::vector<DescriptorValue> m_current;
 	// KYTY_SRT_MEMO_TRACE only: read-content hash -> result hash, and result hashes seen.
 	std::unordered_map<uint64_t, uint64_t> m_trace_content;

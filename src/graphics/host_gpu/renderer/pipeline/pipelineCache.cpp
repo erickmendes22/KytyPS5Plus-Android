@@ -202,6 +202,11 @@ bool ReadShaderGuestMemory(void*, uint64_t address, std::span<uint32_t> values) 
 // resource table. The new resource readiness path handles native buffers and
 // single-owner native images. Null/unmapped table addresses remain zero, as
 // the PS5 scalar read returns zero on missing pages.
+bool ReadShaderCleanReplay(void*, uint64_t address, std::span<uint32_t> values) {
+    return !values.empty() && Libs::LibKernel::Memory::TryReadCleanShaderResourceBacking(
+        address, values.data(), values.size_bytes());
+}
+
 bool ReadShaderScalarMemory(void*, uint64_t address, std::span<uint32_t> values) {
 	if (values.empty()) return true; // an empty scalar read is a successful no-op
 	const bool coherent = DsCoherentSrtEnabled() && GuestGpu::IsGpuThread();
@@ -998,6 +1003,13 @@ struct PipelineCache::ProgramCache {
 		    .mapped                     = Libs::LibKernel::Memory::IsMappedRange,
 		    .read_branch_memory         = ReadShaderGuestMemoryNoSync,
 		};
+		static const bool exact_memo = [] {
+			const char* value = std::getenv("KYTY_DS_SRT_EXACT");
+			return value != nullptr && value[0] == '1' && value[1] == '\0';
+		}();
+		if (exact_memo && DemonsCausalMatrix::Mode() == DemonsCausalMatrix::Control &&
+		    DsCoherentSrtEnabled() && GuestGpu::IsGpuThread())
+			runtime.read_clean_memory = ReadShaderCleanReplay;
 		if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
 			runtime.workgroup_counts = input_info.workgroup_counts;
 			runtime.indirect_args_address = input_info.indirect_args_address;

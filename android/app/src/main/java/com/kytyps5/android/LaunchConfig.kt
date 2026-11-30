@@ -244,8 +244,10 @@ object LaunchArgs {
                     "--env", "KYTY_STAGING_MIB=64",
                     // Reuse the existing low-overhead PM4/submit/GC timing counters.
                     "--env", "KYTY_DS_PERF=1",
-                    // Use direct resource materialization for this title.
-                    "--env", "KYTY_SRT_MEMO=0",
+                    // Exact SRT replay: verify current CPU bytes and native ownership; no rebase.
+                    "--env", "KYTY_SRT_MEMO=1",
+                    "--env", "KYTY_DS_SRT_EXACT=1",
+                    "--env", "KYTY_GPU_FAN=0",
                     // #775: 6 GiB live VMA and sub-768 MiB host headroom;
                     // early, clean sampled-texture-only reclamation.
                     "--env", "KYTY_DS_MEMORY_PRESSURE=1",

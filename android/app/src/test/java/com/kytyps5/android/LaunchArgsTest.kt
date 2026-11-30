@@ -322,7 +322,9 @@ class LaunchArgsTest {
     fun demonsSoulsRequiresExplicitOptInForGpuReadback() {
         val base = LaunchArgs.forGame("/games/demons", Resolution.HD_720, titleId = "PPSA01341")
         val normal = DemonsSoulsDiagnosticArgs.append(base, fullPixelTrace = false, perFaceBias = false)
-        assertEquals(1, normal.count { it == "KYTY_SRT_MEMO=0" })
+        assertEquals(1, normal.count { it == "KYTY_SRT_MEMO=1" })
+        assertEquals(1, normal.count { it == "KYTY_DS_SRT_EXACT=1" })
+        assertEquals(1, normal.count { it == "KYTY_GPU_FAN=0" })
         assertEquals(false, normal.any { it.startsWith("KYTY_GPU_PIPELINE=") })
         val normalEnv = normal.indices.filter { normal[it] == "--env" }.map { normal[it + 1] }
         assertEquals("KYTY_DS_COLOR_PROBE=0", normalEnv.last { it.startsWith("KYTY_DS_COLOR_PROBE=") })

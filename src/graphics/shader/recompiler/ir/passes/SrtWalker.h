@@ -56,6 +56,8 @@ struct SrtRuntime {
 	// safe because the shader still branches at run time; it only widens the collected resources.
 	SrtMemoryReader           read_branch_memory         = nullptr;
 	uint64_t                  indirect_args_address = 0;
+	// Optional non-mutating proof/read for exact coherent memo replay only.
+	SrtMemoryReader           read_clean_memory = nullptr;
 };
 
 // Every input one resource materialization took from outside its plan, in order: guest memory
@@ -79,6 +81,7 @@ struct SrtReadLog {
 	std::vector<uint8_t>  values;
 	std::vector<uint64_t> user_data_words; // bit i: user data word i was read
 	bool                  complete = true;  // false: too large to keep (nothing can be reused)
+	bool                  merge_adjacent = true; // exact replay preserves access boundaries
 	// Per kind: the entry a contiguous access extends (logging scratch).
 	std::array<uint32_t, 5> last_entry {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
 

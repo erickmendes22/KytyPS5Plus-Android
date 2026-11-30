@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
+#include "graphics/shader/recompiler/ir/passes/SrtCleanReplay.h"
 
 #include "common/abi.h"
 #include "common/assert.h"
@@ -56,12 +57,14 @@ void LogAccess(SrtReadLog::Kind kind, uint64_t address, const void* data, size_t
 	auto* log = t_read_log;
 	if (log == nullptr || !log->complete) return;
 	const bool has_values = ok && kind != SrtReadLog::Kind::Mapped;
-	if (bytes == 0 || bytes > UINT32_MAX || (has_values && log->values.size() + bytes > log->max_value_bytes)) {
+	if (bytes == 0 || bytes > UINT32_MAX ||
+	    (!log->merge_adjacent && log->entries.size() >= 1024) ||
+	    (has_values && log->values.size() + bytes > log->max_value_bytes)) {
 		log->complete = false;
 		return;
 	}
 	auto& last = log->last_entry[static_cast<size_t>(kind)];
-	if (ok && last != NoEntry) {
+	if (log->merge_adjacent && ok && last != NoEntry) {
 		auto& entry = log->entries[last];
 		const bool contiguous = entry.ok && entry.address + entry.bytes == address &&
 		                        entry.address / LogPage == (address + bytes - 1) / LogPage;
@@ -181,6 +184,7 @@ void SrtReadLog::NoteUserData(size_t index) {
 ScopedSrtReadLog::ScopedSrtReadLog(SrtReadLog& log, const SrtRuntime& source, bool record_ordinary)
     : m_previous_log(t_read_log), m_previous_source(t_read_source), m_source(source), m_record_ordinary(record_ordinary) {
 	log.Clear();
+	log.merge_adjacent = source.read_clean_memory == nullptr;
 	// An ordinary reader of the caller's would be an unlogged input.
 	if (source.read_memory != nullptr && !record_ordinary) log.complete = false;
 	t_read_log    = &log;
@@ -203,6 +207,14 @@ SrtRuntime ScopedSrtReadLog::Runtime() const {
 
 bool SrtReadLogMatches(const SrtReadLog& log, const SrtRuntime& runtime) {
 	if (!log.complete) return false;
+	if (runtime.read_clean_memory != nullptr) {
+		return MatchCleanSrtLog(log,
+		    [&](uint64_t address, std::span<uint32_t> words) {
+		        return runtime.read_clean_memory(runtime.userdata, address, words);
+		    }, [&](uint64_t address, uint64_t bytes) {
+		        return runtime.mapped != nullptr && runtime.mapped(address, bytes);
+		    });
+	}
 	thread_local std::vector<uint32_t> scratch;
 	for (const auto& entry: log.entries) {
 		if (entry.kind == SrtReadLog::Kind::Mapped) {

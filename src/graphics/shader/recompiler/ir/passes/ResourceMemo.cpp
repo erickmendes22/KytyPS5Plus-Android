@@ -267,7 +267,8 @@ void ResourceMemo::TraceMiss() const {
 void ResourceMemo::BuildKey(const SrtRuntime& runtime) {
 	m_key.clear();
 	m_key.push_back(static_cast<uint32_t>(runtime.user_data.size()));
-	for (size_t word = 0; word < m_user_data_words.size(); ++word) {
+	if (m_exact) m_key.insert(m_key.end(), runtime.user_data.begin(), runtime.user_data.end());
+	else for (size_t word = 0; word < m_user_data_words.size(); ++word) {
 		for (auto bits = m_user_data_words[word]; bits != 0u; bits &= bits - 1u) {
 			const auto index = word * 64u + static_cast<size_t>(std::countr_zero(bits));
 			if (m_classes.IsValueWord(index)) continue; // rebased on a hit instead
@@ -284,7 +285,7 @@ void ResourceMemo::BuildKey(const SrtRuntime& runtime) {
 }
 
 uint32_t ResourceMemo::Victim() {
-	if (m_entries.size() < MaxEntries()) {
+	if (m_entries.size() < (m_exact ? std::min<size_t>(8, MaxEntries()) : MaxEntries())) {
 		m_entries.emplace_back();
 		return static_cast<uint32_t>(m_entries.size() - 1u);
 	}
@@ -322,14 +323,36 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		return MaterializeResources(plan, runtime, snapshot, specialization);
 	}
 	// Rebase on/off changes the key layout: start over when it flips.
-	const bool rebase = g_rebase.load(std::memory_order_relaxed);
-	if (!m_classified || rebase != m_rebase) {
+	const bool exact = runtime.read_clean_memory != nullptr;
+	const bool rebase = !exact && g_rebase.load(std::memory_order_relaxed);
+	if (!m_classified || rebase != m_rebase || exact != m_exact) {
 		m_classes    = rebase ? ClassifyUserData(plan) : UserDataClasses {};
 		m_classified = true;
 		m_rebase     = rebase;
+		m_exact      = exact;
+		m_exact_attempts = m_exact_hits = m_exact_cooldown = 0;
 		m_entries.clear();
 		m_index.clear();
 		m_hand = 0;
+	}
+	// Back off on volatile sources instead of paying for unproductive logging.
+	if (exact) {
+		if (m_exact_cooldown != 0) {
+			--m_exact_cooldown;
+			Bump(g_uncached);
+			return MaterializeResources(plan, runtime, snapshot, specialization);
+		}
+		if (m_exact_attempts == 64) {
+			const bool poor = m_exact_hits < 16;
+			m_exact_attempts = m_exact_hits = 0;
+			if (poor) {
+				m_exact_cooldown = 127;
+				m_entries.clear(); m_index.clear(); m_hand = 0;
+				Bump(g_uncached);
+				return MaterializeResources(plan, runtime, snapshot, specialization);
+			}
+		}
+		++m_exact_attempts;
 	}
 	BuildKey(runtime);
 	uint32_t slot = NoSlot;
@@ -347,6 +370,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 			if (rebased != RebaseResult::Failed) {
 				entry.referenced = true;
 				Bump(g_hits);
+				if (exact) ++m_exact_hits;
 				if (rebased == RebaseResult::Patched) Bump(g_rebased);
 				return true;
 			}
@@ -356,11 +380,12 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		}
 	} else {
 		Bump(g_misses);
-		if (TraceEnabled() && !m_entries.empty()) TraceMiss();
+		if (!exact && TraceEnabled() && !m_entries.empty()) TraceMiss();
 	}
 	bool ok = false;
 	{
-		const ScopedSrtReadLog scope(m_log, runtime);
+		m_log.max_value_bytes = exact ? 4096 : SrtReadLog::MaxValueBytes;
+		const ScopedSrtReadLog scope(m_log, runtime, exact);
 		ok = MaterializeResources(plan, scope.Runtime(), snapshot, specialization);
 	}
 	if (!ok) return false;
@@ -378,7 +403,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		grew |= (m_log.user_data_words[i] & ~m_user_data_words[i]) != 0u;
 		m_user_data_words[i] |= m_log.user_data_words[i];
 	}
-	if (grew) {
+	if (grew && !exact) {
 		m_entries.clear();
 		m_index.clear();
 		m_hand = 0;
