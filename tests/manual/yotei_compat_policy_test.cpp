@@ -1,6 +1,7 @@
 #include "graphics/shader/recompiler/backend/spirv/sampleOffsetPolicy.h"
 #include "graphics/shader/recompiler/backend/spirv/indirectFormatTable.h"
 #include "graphics/host_gpu/renderer/pipeline/bindlessFeedbackPolicy.h"
+#include "graphics/host_gpu/renderer/gpuHangCapturePolicy.h"
 #include "graphics/shader/recompiler/ir/BindlessRecordLayout.h"
 #include "graphics/shader/recompiler/ir/textureDescriptorPolicy.h"
 #include "graphics/shader/recompiler/frontend/decode/MemoryD16Policy.h"
@@ -172,7 +173,18 @@ static void CheckBindlessOrderedRuns() {
     live=2;
     assert(snapshot==1 && live==2);
 }
+static void CheckHangCapture() {
+    namespace P=GpuHangCapturePolicy;
+    static_assert(P::CanReuse(0,0));
+    static_assert(!P::CanReuse(256,255));
+    static_assert(P::CanReuse(256,256));
+    static_assert(!P::HasBreadcrumb(P::Unknown,1024));
+    static_assert(!P::HasBreadcrumb(1024,1024));
+    static_assert(P::HasBreadcrumb(0,1024));
+    static_assert(P::HasBreadcrumb(1023,1024));
+}
 int main(){
+    CheckHangCapture();
     CheckBindlessOrderedRuns();
     CheckYoteiTextureDescriptor();
     CheckCompactIndirectFormats();

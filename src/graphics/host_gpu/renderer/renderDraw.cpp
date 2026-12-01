@@ -5010,7 +5010,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	}
 	Common::PerfStats::Count(Common::PerfStats::Counter::Draws);
 	m_context.GetCommandScheduler().NoteWork();
-	if (Common::PerfStats::Enabled()) {
+	if (Common::PerfStats::Enabled() || m_context.GetCommandScheduler().Timer().Enabled()) {
 		const auto& named = state.ps_active ? state.ps_input_info.stage : state.vertex_info[0].stage;
 		const uint64_t indices = mesh_emulated ? uint64_t {emulated_mesh.index_count}
 		                                       : uint64_t {draw.index_count} * draw.instance_count;

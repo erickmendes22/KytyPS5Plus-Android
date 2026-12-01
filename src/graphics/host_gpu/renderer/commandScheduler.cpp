@@ -490,6 +490,8 @@ uint64_t CommandScheduler::Submit(SubmitInfo submit) {
 	pending.debug_arg3      = m_command.m_debug_arg3;
 	pending.debug_arg4      = m_command.m_debug_arg4;
 	pending.work            = m_work_since_submit;
+    // Publish the labels before a driver call/tracker can report device loss.
+    m_gpu_timer.Submitted(pending.tick);
 
 	if (m_submit_thread.joinable() && !external_semaphores) {
 		{
@@ -502,7 +504,6 @@ uint64_t CommandScheduler::Submit(SubmitInfo submit) {
 		DrainSubmitThread();
 		QueueSubmit(pending);
 	}
-	m_gpu_timer.Submitted(pending.tick);
 
 	m_command.m_buffer  = nullptr;
 	m_work_since_submit = 0;

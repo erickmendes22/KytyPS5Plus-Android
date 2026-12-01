@@ -1,5 +1,7 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/host_gpu/renderer/gpuTimer.h"
+#include "graphics/host_gpu/renderer/gpuHangCapturePolicy.h"
+#include <fmt/format.h>
 
 #include "common/assert.h"
 #include "common/logging/log.h"
@@ -128,8 +130,13 @@ uint32_t ParseCrumbKinds(const char* spec) {
 
 GpuTimer::GpuTimer(GraphicContext& graphics, MasterSemaphore& master)
     : m_graphics(graphics), m_master(master) {
-	m_light = !Common::PerfStats::Enabled() && UfcPerf::DsCostsEnabled();
-	if ((!Common::PerfStats::Enabled() && !m_light) || graphics.queue_family == static_cast<uint32_t>(-1)) {
+    // Capture the first unresolved GPU region on Yotei even with ordinary
+    // performance collection disabled. No periodic probes or cost maps.
+    const char* title=std::getenv("KYTY_YOTEI_COMPAT");
+    m_hang_only=!Common::PerfStats::Enabled() && title && std::strcmp(title,"1")==0 &&
+                EnvLong("KYTY_YOTEI_GPU_HANG_CAPTURE",1)!=0;
+	m_light = !m_hang_only && !Common::PerfStats::Enabled() && UfcPerf::DsCostsEnabled();
+	if ((!Common::PerfStats::Enabled() && !m_light && !m_hang_only) || graphics.queue_family == static_cast<uint32_t>(-1)) {
 		return;
 	}
 	const auto families = graphics.physical_device.getQueueFamilyProperties();
@@ -149,10 +156,12 @@ GpuTimer::GpuTimer(GraphicContext& graphics, MasterSemaphore& master)
 	m_last_dump_ns = Common::PerfStats::Detail::MonotonicNs();
 	m_start_ns     = m_last_dump_ns;
 	m_instance     = g_instances.fetch_add(1, std::memory_order_relaxed);
-	if (m_instance == 0) {
+	if (m_instance == 0 && !m_hang_only) {
 		CreateProbe();
 	}
-	if (EnvLong("KYTY_GPU_BREADCRUMBS", 0) != 0) {
+    if(m_hang_only)
+        Log::WriteToConsoleAndLog("[YOTEI_GPU_HANG_CAPTURE] enabled, periodic probe disabled\n");
+	if (EnvLong("KYTY_GPU_BREADCRUMBS", m_hang_only ? 1 : 0) != 0) {
 		CreateBreadcrumbs();
 	}
 	{
@@ -235,7 +244,7 @@ bool GpuTimer::CrumbKind(const char* kind) const {
 }
 
 void GpuTimer::WriteBreadcrumb(vk::CommandBuffer buffer, uint32_t value, bool fenced) {
-	if (m_crumbs == nullptr) {
+	if (m_crumbs == nullptr || m_current.crumb_slot >= kCrumbSlots) {
 		return;
 	}
 	if (!fenced) {
@@ -370,6 +379,12 @@ std::pair<vk::QueryPool, uint32_t> GpuTimer::AcquirePool() {
 		return pool;
 	}
 	if (m_light && m_all_pools.size() >= 4) return {nullptr, 0};
+    if(m_hang_only && m_all_pools.size()>=128) {
+        static std::atomic_flag reported;
+        if(!reported.test_and_set())
+            Log::WriteToConsoleAndLog("[YOTEI_GPU_HANG_CAPTURE] query pool budget exhausted\n");
+        return {nullptr,0};
+    }
 	vk::QueryPoolCreateInfo create {};
 	create.queryType  = vk::QueryType::eTimestamp;
 	create.queryCount = m_light ? 2u : kQueriesPerBuffer;
@@ -406,8 +421,15 @@ void GpuTimer::Begin(vk::CommandBuffer buffer) {
 	if (!m_light) m_current.labels.push_back({});
 	m_recording = true;
 	if (m_light) return;
-	m_current.crumb_slot = m_crumb_serial++ % kCrumbSlots;
-	WriteBreadcrumb(buffer, 0, CrumbKind("begin"));
+    if(m_crumbs!=nullptr) {
+        const auto slot=m_crumb_serial++ % kCrumbSlots;
+        if(GpuHangCapturePolicy::CanReuse(m_crumb_ticks[slot],m_master.KnownGpuTick())) {
+            m_crumb_ticks[slot]=m_master.CurrentTick();
+            m_current.crumb_slot=slot;
+            m_crumbs[slot]=GpuHangCapturePolicy::Unknown;
+            WriteBreadcrumb(buffer,0,CrumbKind("begin"));
+        }
+    }
 }
 
 void GpuTimer::Mark(vk::CommandBuffer buffer, const char* kind, uint64_t hash,
@@ -469,7 +491,7 @@ void GpuTimer::Collect() {
 			if (m_light) {
 				const auto ticks = (stamps[1] - stamps[0]) & m_valid_mask;
 				UfcPerf::NoteGpuSample(static_cast<uint64_t>(static_cast<double>(ticks) * m_period_ns));
-			} else {
+			} else if (!m_hang_only) {
 				Account(recording, stamps);
 			}
 		}
@@ -477,7 +499,7 @@ void GpuTimer::Collect() {
 		const std::lock_guard lock(m_pending_mutex);
 		m_pending.pop_front();
 	}
-	if (!m_light) {
+	if (!m_light && !m_hang_only) {
 		CollectProbes();
 		MaybeDump();
 	}
@@ -487,11 +509,11 @@ void GpuTimer::DumpInFlight(vk::Result result) {
 	const std::lock_guard lock(m_pending_mutex);
 	const auto now  = Common::PerfStats::Detail::MonotonicNs();
 	const auto last = m_master.LastProgressNs();
-	LOGF("[gpu-hang] timer%u %s: known_gpu_tick=%" PRIu64 " submitted_tick=%" PRIu64
-	     " last GPU progress %.0f ms ago, %zu timed command buffers in flight\n",
-	     m_instance, vk::to_string(result).c_str(), m_master.KnownGpuTick(),
-	     m_master.SubmittedTick(), last == 0 ? -1.0 : static_cast<double>(now - last) / 1e6,
-	     m_pending.size());
+    Log::WriteToConsoleAndLog(fmt::format(
+        "[gpu-hang] timer{} {}: known_gpu_tick={} submitted_tick={} "
+        "last GPU progress {:.0f} ms ago, {} timed command buffers in flight\n",
+        m_instance,vk::to_string(result),m_master.KnownGpuTick(),m_master.SubmittedTick(),
+        last==0?-1.0:static_cast<double>(now-last)/1e6,m_pending.size()));
 	uint32_t shown = 0;
 	for (const auto& recording: m_pending) {
 		if (recording.tick <= m_master.KnownGpuTick()) {
@@ -516,29 +538,35 @@ void GpuTimer::DumpInFlight(vk::Result result) {
 				}
 			}
 		}
-		if (!known && m_crumbs != nullptr) {
-			// The last breadcrumb the GPU wrote: every region up to it finished.
-			const uint32_t crumb = m_crumbs[recording.crumb_slot];
-			if (crumb < recording.count) {
-				first = crumb + 1u;
-			}
-			LOGF("[gpu-hang]  tick=%" PRIu64 " breadcrumb=%u\n", recording.tick, crumb);
-		}
-		const bool located = known || m_crumbs != nullptr;
-		LOGF("[gpu-hang]  tick=%" PRIu64 " regions=%u queries=%s first_unfinished=%u\n",
-		     recording.tick, recording.count - 1u, vk::to_string(query).c_str(), first);
-		const uint32_t begin = located && first > kHangContextBefore ? first - kHangContextBefore : 1u;
-		const uint32_t end   = located ? std::min(recording.count, first + kHangContextAfter)
-		                               : recording.count;
+        bool crumb_valid=false;
+        if(!known && m_crumbs!=nullptr && recording.crumb_slot<kCrumbSlots) {
+            const uint32_t crumb=m_crumbs[recording.crumb_slot];
+            crumb_valid=GpuHangCapturePolicy::HasBreadcrumb(crumb,recording.count);
+            if(crumb_valid) first=crumb+1u;
+            Log::WriteToConsoleAndLog(fmt::format(
+                "[gpu-hang] tick={} breadcrumb={} valid={}\n",recording.tick,crumb,crumb_valid));
+        }
+        const bool located=known || crumb_valid;
+        Log::WriteToConsoleAndLog(fmt::format(
+            "[gpu-hang] tick={} regions={} queries={} first_unfinished={} source={}\n",
+            recording.tick,recording.count-1u,vk::to_string(query),
+            located?std::to_string(first):std::string("unknown"),
+            known?"timestamp":crumb_valid?"breadcrumb-lower-bound":"unavailable"));
+        const uint32_t begin=located && first>kHangContextBefore ? first-kHangContextBefore:1u;
+        const uint32_t end=located ? std::min(recording.count,first+kHangContextAfter)
+                                  : std::min(recording.count,65u);
 		for (uint32_t i = std::max(begin, 1u); i < end; i++) {
 			const auto& label = recording.labels[i];
 			const bool  done  = known && i < first;
 			const auto  us    = done ? static_cast<double>((words[i * 2u] - words[(i - 1u) * 2u]) &
 			                                               m_valid_mask) * m_period_ns / 1e3
 			                         : -1.0;
-			LOGF("[gpu-hang]   %s#%u %s %.0fus\n", i == first ? ">>" : "  ", i,
-			     LabelName(label.kind != nullptr ? label.kind : "start", label.hash, label.pass).c_str(),
-			     us);
+            Log::WriteToConsoleAndLog(fmt::format(
+                "[gpu-hang] {}#{} {} {:.0f}us guest_submit={} groups={}x{}x{} indirect=0x{:x}\n",
+                located && i==first?">>":"  ",i,
+                LabelName(label.kind!=nullptr?label.kind:"start",label.hash,label.pass),
+                us,label.pass.guest_submit,label.pass.groups_x,label.pass.groups_y,
+                label.pass.groups_z,label.pass.indirect_address));
 		}
 	}
 }

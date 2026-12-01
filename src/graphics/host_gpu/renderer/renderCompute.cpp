@@ -7096,7 +7096,8 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 	Common::PerfStats::Count(Common::PerfStats::Counter::Dispatches);
 	m_context.GetCommandScheduler().NoteWork();
 
-	buffer.MarkGpu("cs", program.shader_hash);
+	buffer.MarkGpu("cs", program.shader_hash, {.guest_submit=submit_id,
+        .groups_x=thread_group_x,.groups_y=thread_group_y,.groups_z=thread_group_z});
 	RetagDsRecordedComputeWrites(m_context, bindings, ds_preparation_tick);
 	RememberDsBufferProducers(m_context, bindings, false, submit_id);
 
@@ -7590,7 +7591,9 @@ void RenderExecutor::DispatchIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	Common::PerfStats::Count(Common::PerfStats::Counter::Dispatches);
 	m_context.GetCommandScheduler().NoteWork();
 
-	buffer.MarkGpu("cs-indirect", program.shader_hash);
+	buffer.MarkGpu("cs-indirect", program.shader_hash, {.guest_submit=submit_id,
+        .groups_x=split_on_cpu?args.x:0u,.groups_y=split_on_cpu?args.y:0u,
+        .groups_z=split_on_cpu?args.z:0u,.indirect_address=args_addr});
 	RetagDsRecordedComputeWrites(m_context, bindings, ds_preparation_tick);
 	RememberDsBufferProducers(m_context, bindings, true, submit_id);
 	ShaderAccessBarrier(vk_buffer, vk::PipelineStageFlagBits::eComputeShader);

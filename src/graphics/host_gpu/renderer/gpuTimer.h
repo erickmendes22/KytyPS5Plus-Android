@@ -4,6 +4,7 @@
 #include "common/common.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -26,6 +27,9 @@ struct GpuPassInfo {
 	uint64_t indices = 0;
 	// A second shader hash shown after the label's (per-draw marks: the vertex shader).
 	uint64_t aux = 0;
+    uint64_t guest_submit = 0;
+    uint32_t groups_x = 0, groups_y = 0, groups_z = 0;
+    uint64_t indirect_address = 0;
 };
 
 // GPU execution time from Vulkan timestamps (--perf-stats only; inert otherwise). Every command
@@ -74,7 +78,7 @@ private:
 		uint32_t           count = 0;
 		uint64_t           tick  = 0;
 		std::vector<Label> labels; // labels[i] closes the region ending at query i
-		uint32_t           crumb_slot = 0;
+		uint32_t           crumb_slot = UINT32_MAX;
 	};
 	struct Cost {
 		uint64_t ns      = 0;
@@ -113,6 +117,7 @@ private:
 	MasterSemaphore&           m_master;
 	uint32_t                   m_sample_rng = 0x57ccf125u;
 	bool                       m_light       = false;
+    bool                       m_hang_only   = false;
 	bool                       m_enabled     = false;
 	double                     m_period_ns   = 1.0;
 	uint64_t                   m_valid_mask  = ~uint64_t {0};
@@ -143,6 +148,7 @@ private:
 	vk::DeviceMemory           m_crumb_memory = nullptr;
 	volatile uint32_t*         m_crumbs       = nullptr;
 	uint32_t                   m_crumb_serial = 0;
+    std::array<uint64_t,kCrumbSlots> m_crumb_ticks{};
 	uint32_t                   m_crumb_kinds  = ~0u; // bit per kind, see CrumbKind
 };
 
