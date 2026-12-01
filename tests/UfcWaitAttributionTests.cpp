@@ -1,0 +1,192 @@
+#include "common/perfWaits.h"
+#include "graphics/host_gpu/renderer/ufcPerf.h"
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <string_view>
+#include <thread>
+
+// Standalone host validation links the real ufcPerf.cpp and perfWaits.cpp.
+// Only the unrelated logging sink, submit tuning and perf-stats enabled flag
+// are supplied here; clocks/cause mapping/counters/formatting are production code.
+#if defined(KYTY_UFC_WAIT_STANDALONE_TEST)
+namespace Common::PerfStats::Detail { std::atomic<bool> g_enabled {false}; }
+namespace Log { void WriteToConsoleAndLog(std::string_view) {} }
+namespace Libs::Graphics::SubmitStats { uint32_t IdleMinWork() { return 32; } }
+#endif
+
+namespace {
+using namespace Libs::Graphics::UfcPerf;
+using Common::PerfStats::CurrentWaitSite;
+using Common::PerfStats::ScopedWaitSite;
+using Common::PerfStats::Wait;
+
+void Check(bool condition, const char* message) {
+    if (!condition) {
+        std::fprintf(stderr, "FAILED: %s\n", message);
+        std::abort();
+    }
+}
+struct FakeClock {
+    using duration = std::chrono::nanoseconds;
+    using rep = duration::rep;
+    using period = duration::period;
+    using time_point = std::chrono::time_point<FakeClock>;
+    static constexpr bool is_steady = true;
+    static inline time_point value {duration {1000}};
+    static inline uint64_t calls = 0;
+    static time_point now() { ++calls; return value; }
+    static void Advance(uint64_t ns) { value += duration {ns}; }
+};
+using Measured = BasicScoped<FakeClock, true>;
+
+const WaitFamilySnapshot& Family(const WaitSnapshot& snapshot, WaitFamily family) {
+    return snapshot.families[static_cast<size_t>(family)];
+}
+const WaitValue& Cause(const WaitSnapshot& snapshot, WaitFamily family, WaitCause cause) {
+    return Family(snapshot, family).causes[static_cast<size_t>(cause)];
+}
+void Equal(const WaitValue& value, uint64_t count, uint64_t ns, const char* message) {
+    Check(value.count == count && value.ns == ns, message);
+}
+void Empty(const WaitSnapshot& snapshot) {
+    for (const auto& family : snapshot.families) {
+        Equal(family.Total(), 0, 0, "snapshot was not reset");
+        Equal(family.current_tick_submit, 0, 0, "current-tick subset was not reset");
+    }
+}
+
+void Mapping() {
+    constexpr std::array waits {Wait::SemStreamBuffer, Wait::SemMeshRing, Wait::SemDownload,
+        Wait::SemReadFault, Wait::SemWriteFault, Wait::SemIndirectArgs, Wait::SemMetadata,
+        Wait::SemGc, Wait::SemFaultBuffer, Wait::SemSwapchain, Wait::SemDescriptors,
+        Wait::SemFlush, Wait::SemFinish, Wait::SemPriority, Wait::SemOther};
+    constexpr std::array causes {WaitCause::Stream, WaitCause::MeshRing, WaitCause::Download,
+        WaitCause::ReadFault, WaitCause::WriteFault, WaitCause::Indirect, WaitCause::Metadata,
+        WaitCause::Gc, WaitCause::FaultBuffer, WaitCause::Swapchain, WaitCause::Descriptors,
+        WaitCause::Flush, WaitCause::Finish, WaitCause::BackgroundPriority, WaitCause::Other};
+    for (size_t i = 0; i < waits.size(); ++i) {
+        const ScopedWaitSite site(waits[i]);
+        Check(AttributeWait(CurrentWaitSite()) == causes[i], "wrong caller attribution");
+    }
+    Check(AttributeWait(Wait::SemOther, WaitCause::Finish) == WaitCause::Finish,
+          "explicit Finish fallback lost");
+    Check(AttributeWait(Wait::SemReadFault, WaitCause::Flush) == WaitCause::ReadFault,
+          "Flush replaced the original fault cause");
+    Check(AttributeWait(Wait::GpuIdle) == WaitCause::Other, "unknown caller escaped Other");
+}
+
+void ScopesAndSubsets() {
+    Empty(TakeWaitAttribution());
+    const auto clocks_before = FakeClock::calls;
+    {
+        const ScopedWaitSite site(Wait::SemStreamBuffer);
+        Measured measured(Site::TimelineWait, {AttributeWait(CurrentWaitSite())});
+        FakeClock::Advance(125);
+    }
+    {
+        const ScopedWaitSite site(Wait::SemDownload);
+        Measured measured(Site::TimelineWait, {AttributeWait(CurrentWaitSite())});
+        measured.NoteCurrentTickSubmit();
+        FakeClock::Advance(32);
+    }
+    {
+        Measured measured(Site::TimelineWait);
+        measured.NoteCurrentTickSubmit();
+        FakeClock::Advance(17);
+    }
+    {
+        const ScopedWaitSite site(Wait::SemReadFault);
+        Measured measured(Site::TimelineWait, {AttributeWait(CurrentWaitSite())});
+        const ScopedWaitSite inner(Wait::SemFlush);
+        FakeClock::Advance(11);
+    }
+    { Measured already_complete(Site::TimelineWait); }
+    Check(FakeClock::calls - clocks_before == 10, "scopes added another timestamp");
+    const auto snapshot = TakeWaitAttribution();
+    Equal(Family(snapshot, WaitFamily::Timeline).Total(), 5, 185, "timeline total duplicated a subset");
+    Equal(Cause(snapshot, WaitFamily::Timeline, WaitCause::Stream), 1, 125, "stream elapsed wrong");
+    Equal(Cause(snapshot, WaitFamily::Timeline, WaitCause::Download), 1, 32, "current tick lost download cause");
+    Equal(Cause(snapshot, WaitFamily::Timeline, WaitCause::Flush), 1, 17, "current tick default cause wrong");
+    Equal(Cause(snapshot, WaitFamily::Timeline, WaitCause::ReadFault), 1, 11, "nested site changed captured cause");
+    Equal(Cause(snapshot, WaitFamily::Timeline, WaitCause::Other), 1, 0, "zero-duration call omitted");
+    Equal(Family(snapshot, WaitFamily::Timeline).current_tick_submit, 2, 49, "current tick subset wrong");
+    const auto line = FormatWaitAttribution(snapshot, 2.5);
+    Check(line.find("dt_s=2.500000") != std::string::npos &&
+          line.find("timeline_count=5 timeline_ns=185") != std::string::npos &&
+          line.find("current_tick_submit_count=2 current_tick_submit_ns=49") != std::string::npos &&
+          line.find("timeline_stream_count=1 timeline_stream_ns=125") != std::string::npos &&
+          line.find("sampled=0") != std::string::npos,
+          "report scaled or lost continuous raw counters");
+    Empty(TakeWaitAttribution());
+}
+
+void NestedFamilies() {
+    {
+        const ScopedWaitSite caller(Wait::SemGc);
+        Measured finish(Site::Finish, {AttributeWait(CurrentWaitSite(), WaitCause::Finish)});
+        const ScopedWaitSite finish_site(Wait::SemFinish);
+        FakeClock::Advance(10);
+        {
+            Measured priority(Site::PriorityWait, {AttributeWait(CurrentWaitSite())});
+            priority.NoteCurrentTickSubmit(); // must not mark a non-timeline family
+            FakeClock::Advance(20);
+        }
+        FakeClock::Advance(7);
+    }
+    const auto snapshot = TakeWaitAttribution();
+    Equal(Family(snapshot, WaitFamily::Timeline).Total(), 0, 0, "Finish changed legacy Timeline scope");
+    Equal(Cause(snapshot, WaitFamily::Finish, WaitCause::Gc), 1, 37, "Finish lost outer GC cause");
+    Equal(Cause(snapshot, WaitFamily::Priority, WaitCause::Finish), 1, 20, "priority scope attribution wrong");
+    Equal(Family(snapshot, WaitFamily::Priority).current_tick_submit, 0, 0, "priority marked as submit");
+    Check(FormatWaitAttribution(snapshot, 1).find("families_may_overlap=1") != std::string::npos,
+          "nested scopes presented as additive");
+}
+
+void ConcurrentCounts() {
+    constexpr uint64_t repetitions = 2000;
+    std::array<std::thread, 3> threads;
+    for (size_t i = 0; i < threads.size(); ++i) {
+        threads[i] = std::thread([i] {
+            const auto family = static_cast<Site>(std::array {Site::TimelineWait, Site::Finish, Site::PriorityWait}[i]);
+            for (uint64_t n = 0; n < repetitions; ++n)
+                Add(family, n + 1, {WaitCause::Metadata, i == 0 && (n & 1u) != 0});
+        });
+    }
+    for (auto& thread : threads) thread.join();
+    const auto snapshot = TakeWaitAttribution();
+    for (const auto& family : snapshot.families)
+        Equal(family.Total(), repetitions, repetitions * (repetitions + 1) / 2, "concurrent counts lost");
+    Equal(Family(snapshot, WaitFamily::Timeline).current_tick_submit,
+          repetitions / 2, (repetitions / 2) * (repetitions / 2 + 1), "concurrent subset lost");
+    Empty(TakeWaitAttribution());
+}
+}
+
+int main(int argc, char** argv) {
+    const bool disabled = argc > 1 && std::string_view(argv[1]) == "--disabled";
+#if defined(_WIN32)
+    _putenv_s("KYTY_UFC6_PERF", "0");
+    _putenv_s("KYTY_DS_PERF", disabled ? "0" : "1");
+#else
+    setenv("KYTY_UFC6_PERF", "0", 1);
+    setenv("KYTY_DS_PERF", disabled ? "0" : "1", 1);
+#endif
+    Common::PerfStats::Detail::g_enabled.store(false); // DS telemetry must work independently
+    Mapping();
+    if (disabled) {
+        { Measured measured(Site::TimelineWait); measured.NoteCurrentTickSubmit(); FakeClock::Advance(31); }
+        Add(Site::Finish, 99, {WaitCause::Gc});
+        Add(Site::PriorityWait, 77);
+        Check(FakeClock::calls == 0, "disabled scope queried the clock");
+        Empty(TakeWaitAttribution());
+    } else {
+        ScopesAndSubsets();
+        NestedFamilies();
+        ConcurrentCounts();
+    }
+    std::printf("ufc_wait_attribution_tests: passed mode=%s\n", disabled ? "disabled" : "enabled");
+}

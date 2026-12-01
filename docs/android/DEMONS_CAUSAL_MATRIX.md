@@ -4,13 +4,33 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## Recuperação — identidade de produção da #802
+## Lote serial sobre a base restaurada — integração em validação
 
-Esta revisão restaura integralmente `src`, `android`, `CMakeLists.txt` e
+A retirada do lote #804 foi publicada em `5905c3e` sem build. Essa revisão
+é o checkpoint de identidade da #802; a árvore ativa passa a incluir três
+mudanças novas, com validação própria, sem reativar o lote retirado.
+
+| Operação | Contrato ativo | Prova local | Verificação de integração |
+|---|---|---|---|
+| Receitas escalares (`5cd7899`) | Mesmos valores atuais, memo e ordem dos leitores; condições conservam suas fronteiras | Materializador real, ponteiros rotativos, branches, strict/stateful, falhas e orçamento de nós | Comparação da árvore combinada com a #802 congelada |
+| Replay do log exato (`f6c0f08`) | Prova limpa sobre intervalo de uma página; recusa conserva fragmentos originais, diferença de conteúdo invalida imediatamente | Mutex/ownership, gaps, mudança do último byte, ponteiro ancestral e churn/admissão | Hit e stale inicial/intermediário/final no caminho completo |
+| Leituras do miss (`564fe38`) | Somente cargas diretas independentes e ordinárias; bytes atuais, limites de página e ordem preservados | 6.480 comparações, tabelas grandes, logs completos, leitores com estado e sequência de memo | Composição com a validação exata e as receitas |
+| Atribuição de espera | Mesma ordem de Submit/Wait; causas particionam cada família e subconjunto de tick corrente | Relógio controlado, causas, nesting, reset, concorrência e modo desligado | CI, depois cobertura no aparelho |
+
+Nenhum novo ramo visual eliminado. Os certificados acima são locais. A
+build composta precisa confirmar cobertura, equivalência visual e redução
+do tempo total no aparelho. Contadores TLS amostrados distinguem receita,
+validação ampla e leituras amplas no miss; não são medidores de GPU busy.
+
+[Contratos e limites do conjunto](DEMONS_BOUNDED_RESOURCE_REVIEW.md).
+
+## Checkpoint histórico de recuperação — identidade de produção da #802
+
+A revisão `5905c3e` restaurou integralmente `src`, `android`, `CMakeLists.txt` e
 `tests` ao estado de `8862100` (continuidade documental em `7de897d`).
 Projeção da chave, capacidade adaptativa e folhas SRT GPU do lote #804 são
 retiradas em conjunto. A preparação serial, coerência e política exata da
-#802 voltam a ser a configuração ativa.
+#802 foram restabelecidas como base.
 
 O contrato de recuperação é identidade dos arquivos e dos 877 inputs
 nativos, não a atribuição de um custo individual a cada mudança retirada.

@@ -132,6 +132,7 @@ struct CleanSrtReplayPlan {
         Clear();
         compiled = true;
         if (!log.complete || log.merge_adjacent || (log.entries.size() & 1u) != 0u) return;
+        bool grouped = false;
         // Reject an uncommon shape as a whole; the existing matcher remains
         // the authority for map-only, host, failed and non-paired accesses.
         for (size_t i = 0; i < log.entries.size(); i += 2) {
@@ -159,12 +160,15 @@ struct CleanSrtReplayPlan {
                     ((end - run.address) & 3u) == 0u) {
                     run.bytes = static_cast<uint32_t>(end - run.address);
                     run.count += 2;
+                    grouped = true;
                     continue;
                 }
             }
             runs.push_back({read.address, read.bytes, static_cast<uint32_t>(i), 2});
         }
-        valid = true;
+        // No merged reads: keep the original matcher, without its 4KiB
+        // scratch buffer. compiled stays true to avoid rebuilding this plan.
+        valid = grouped;
     }
 };
 
@@ -174,7 +178,7 @@ bool MatchCompiledCleanSrtLog(const Log& log, const CleanSrtReplayPlan& plan,
     if (!log.complete || log.merge_adjacent) return false;
     if (!plan.valid) return MatchCleanSrtLog(log, read, mapped);
     struct View {
-        using Kind = typename Log::Kind;
+        using Kind [[maybe_unused]] = typename Log::Kind;
         bool complete = true, merge_adjacent = false;
         std::span<const typename Log::Entry> entries;
         std::span<const uint8_t> values;

@@ -215,7 +215,8 @@ void CommandScheduler::Flush(SubmitInfo& submit) {
 }
 
 void CommandScheduler::FlushAndWait() {
-	const UfcPerf::Scoped measured(UfcPerf::Site::TimelineWait);
+	const UfcPerf::AttributedScoped measured(UfcPerf::Site::TimelineWait,
+	    {UfcPerf::AttributeWait(Common::PerfStats::CurrentWaitSite(), UfcPerf::WaitCause::Flush)});
 	SubmitStats::NoteCaller(__builtin_return_address(0));
 	const Common::PerfStats::ScopedWaitSite site(Common::PerfStats::Wait::SemFlush);
 	const auto tick = Submit();
@@ -224,7 +225,8 @@ void CommandScheduler::FlushAndWait() {
 }
 
 void CommandScheduler::Finish() {
-	const UfcPerf::Scoped measured(UfcPerf::Site::Finish);
+	const UfcPerf::AttributedScoped measured(UfcPerf::Site::Finish,
+	    {UfcPerf::AttributeWait(Common::PerfStats::CurrentWaitSite(), UfcPerf::WaitCause::Finish)});
 	const Common::PerfStats::ScopedWaitSite site(Common::PerfStats::Wait::SemFinish);
 	CheckActive();
 	if (!m_command.IsInvalid()) {
@@ -238,10 +240,12 @@ void CommandScheduler::Finish() {
 
 void CommandScheduler::Wait(uint64_t tick) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Wait);
-	const UfcPerf::Scoped measured(UfcPerf::Site::TimelineWait);
+	UfcPerf::AttributedScoped measured(UfcPerf::Site::TimelineWait,
+	    {UfcPerf::AttributeWait(Common::PerfStats::CurrentWaitSite())});
 	EXIT_IF(tick > CurrentTick());
 	if (tick == CurrentTick()) {
 		CheckActive();
+		measured.NoteCurrentTickSubmit();
 		// A stream-buffer wrap can wait while a draw is being prepared through a reference to
 		// Current(). The wrapper stays stable while its pooled Vulkan buffer is retired. Deferred
 		// resources are released only at the next GPU operation boundary.
@@ -413,6 +417,8 @@ void CommandScheduler::WaitPriorityOperations(uint64_t tick) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Wait);
 	EXIT_IF(g_deferred_callback_scheduler == this);
 	if (m_priority_outstanding.load(std::memory_order_acquire) == 0) return;
+	const UfcPerf::AttributedScoped measured(UfcPerf::Site::PriorityWait,
+	    {UfcPerf::AttributeWait(Common::PerfStats::CurrentWaitSite())});
 	const Common::PerfStats::ScopedWait timing(Common::PerfStats::Wait::GpuPriority);
 	std::unique_lock lock(m_operation_mutex);
 	m_operation_available.wait(lock, [this, tick] {

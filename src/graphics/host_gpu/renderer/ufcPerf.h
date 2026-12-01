@@ -5,6 +5,10 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <type_traits>
+
+namespace Common::PerfStats { enum class Wait : uint8_t; }
 
 namespace Libs::Graphics::UfcPerf {
 // Low-overhead, UFC6-only telemetry. A single atomic pair per timed site,
@@ -13,10 +17,45 @@ namespace Libs::Graphics::UfcPerf {
 enum class Site : uint8_t {
     Pm4, GpuQueueBlocked, VkQueueSubmit, SubmitDrain, TimelineWait,
     Finish, DescriptorPrepare, DescriptorUpdate, GarbageCollect,
-    DrawPrimitive, DrawPrepare, DrawExecute, Pm4ThreadCpu, DrawShaderLookup, DrawTargetLookup, Count
+    DrawPrimitive, DrawPrepare, DrawExecute, Pm4ThreadCpu, DrawShaderLookup, DrawTargetLookup,
+    PriorityWait, Count
 };
 [[nodiscard]] bool Enabled();
 void Add(Site site, uint64_t duration_ns);
+
+// Continuous elapsed scopes, not GPU busy time or sampled handler estimates.
+// Causes partition each family; different families may be nested and must not
+// be added together. TimelineWait retains Submit/BeginNext when those run.
+enum class WaitCause : uint8_t {
+    Stream, MeshRing, Download, ReadFault, WriteFault, Indirect, Metadata, Gc,
+    FaultBuffer, Swapchain, Descriptors, Flush, Finish, BackgroundPriority, Other, Count
+};
+enum class WaitFamily : uint8_t { Timeline, Finish, Priority, Count };
+struct WaitTag {
+    WaitCause cause = WaitCause::Other;
+    bool current_tick_submit = false; // subset of Timeline: Wait(tick == CurrentTick())
+};
+struct WaitValue { uint64_t count = 0, ns = 0; };
+struct WaitFamilySnapshot {
+    std::array<WaitValue, static_cast<size_t>(WaitCause::Count)> causes {};
+    WaitValue current_tick_submit {};
+    [[nodiscard]] WaitValue Total() const {
+        WaitValue total;
+        for (const auto& value : causes) {
+            total.count += value.count;
+            total.ns += value.ns;
+        }
+        return total;
+    }
+};
+struct WaitSnapshot {
+    std::array<WaitFamilySnapshot, static_cast<size_t>(WaitFamily::Count)> families {};
+};
+[[nodiscard]] WaitCause AttributeWait(Common::PerfStats::Wait caller,
+                                     WaitCause fallback = WaitCause::Other);
+void Add(Site site, uint64_t duration_ns, WaitTag wait);
+[[nodiscard]] WaitSnapshot TakeWaitAttribution();
+[[nodiscard]] std::string FormatWaitAttribution(const WaitSnapshot& snapshot, double seconds);
 void NoteDescriptor(bool reused);
 void NoteSubmit(uint32_t work_items);
 void NoteBatch(uint32_t queued_command_buffers);
@@ -45,14 +84,17 @@ inline thread_local bool sampling_stages = false;
 // Counts from the same sampled packets as DS_COST, not lifetime totals or
 // per-plan timings. TLS increments avoid an atomic or timer on each lookup.
 enum class FastPath : uint8_t {
-    SrtGeneric, SrtProgram, ImageEmptyPage, ImageEmptyRange, ImageSearch, Count
+    SrtGeneric, SrtProgram, ImageEmptyPage, ImageEmptyRange, ImageSearch,
+    SrtRecipeRead, MemoWideAttempts, MemoWideReads, MemoWideWords,
+    SrtMissWideAttempts, SrtMissWideReads, SrtMissWideWords, SrtMissWideFields, Count
 };
 inline thread_local std::array<uint64_t, static_cast<size_t>(FastPath::Count)> sampled_fast_paths {};
-inline void NoteFastPath(FastPath path) {
+inline void NoteFastPath(FastPath path, uint64_t count = 1) {
 #if defined(__ANDROID__)
-    if (sampling_stages) ++sampled_fast_paths[static_cast<size_t>(path)];
+    if (sampling_stages) sampled_fast_paths[static_cast<size_t>(path)] += count;
 #else
     (void)path;
+    (void)count;
 #endif
 }
 Stage SwitchStage(Stage next);
@@ -80,24 +122,38 @@ private:
 void NoteGpuSample(uint64_t ns);
 void NoteFlipCompletion();
 
-class Scoped {
+template<class Clock = std::chrono::steady_clock, bool Attribution = false>
+class BasicScoped {
 public:
-    explicit Scoped(Site site): m_site(site) {
-        if (Enabled()) m_start = std::chrono::steady_clock::now();
+    explicit BasicScoped(Site site): m_site(site) {
+        if (Enabled()) m_start = Clock::now();
     }
-    ~Scoped() {
-        if (m_start != std::chrono::steady_clock::time_point{}) {
-            const auto elapsed = std::chrono::steady_clock::now() - m_start;
-            Add(m_site, static_cast<uint64_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count()));
+    BasicScoped(Site site, WaitTag wait) requires(Attribution) : BasicScoped(site) { m_wait = wait; }
+    ~BasicScoped() {
+        if (m_start != typename Clock::time_point{}) {
+            const auto elapsed = Clock::now() - m_start;
+            const auto ns = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
+            if constexpr (Attribution) Add(m_site, ns, m_wait);
+            else Add(m_site, ns);
         }
     }
-    Scoped(const Scoped&) = delete;
-    Scoped& operator=(const Scoped&) = delete;
+    // Called inside the existing submit branch; never queries the semaphore.
+    void NoteCurrentTickSubmit() requires(Attribution) {
+        if (m_site != Site::TimelineWait) return;
+        m_wait.current_tick_submit = true;
+        if (m_wait.cause == WaitCause::Other) m_wait.cause = WaitCause::Flush;
+    }
+    BasicScoped(const BasicScoped&) = delete;
+    BasicScoped& operator=(const BasicScoped&) = delete;
 private:
     Site m_site;
-    std::chrono::steady_clock::time_point m_start{};
+    struct NoWaitTag {};
+    [[no_unique_address]] std::conditional_t<Attribution, WaitTag, NoWaitTag> m_wait {};
+    typename Clock::time_point m_start{};
 };
+using Scoped = BasicScoped<>;
+using AttributedScoped = BasicScoped<std::chrono::steady_clock, true>;
 } // namespace Libs::Graphics::UfcPerf
 
 #endif

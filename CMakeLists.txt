@@ -685,6 +685,32 @@ add_executable(srt_clean_batch_tests EXCLUDE_FROM_ALL
 target_link_libraries(srt_clean_batch_tests fmt::fmt xbyak::xbyak)
 target_include_directories(srt_clean_batch_tests PRIVATE ${inc_headers})
 
+add_executable(srt_scalar_run_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/SrtScalarRunTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/guest_gpu/gpu_format.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/host_gpu/hostMemory.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/passes/ResourceMaterialization.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/passes/ResourceMemo.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/passes/ResourceMemoRebase.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/passes/SrtWalker.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/host_gpu/renderer/pipeline/walkReader.cpp"
+)
+target_compile_definitions(srt_scalar_run_tests PRIVATE SRT_WIDE_RUN_CANDIDATE=1)
+target_link_libraries(srt_scalar_run_tests fmt::fmt xbyak::xbyak)
+target_include_directories(srt_scalar_run_tests PRIVATE ${inc_headers})
+
+add_executable(ufc_wait_attribution_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/UfcWaitAttributionTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/host_gpu/renderer/ufcPerf.cpp"
+	"${KYTY_SOURCE_DIR}/common/perfWaits.cpp"
+)
+target_compile_definitions(ufc_wait_attribution_tests PRIVATE KYTY_UFC_WAIT_STANDALONE_TEST=1)
+target_link_libraries(ufc_wait_attribution_tests fmt::fmt ${CMAKE_DL_LIBS})
+if(LINUX)
+	target_link_libraries(ufc_wait_attribution_tests Threads::Threads)
+endif()
+target_include_directories(ufc_wait_attribution_tests PRIVATE ${inc_headers})
+
 add_executable(srt_arithmetic_program_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/SrtArithmeticProgramTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/guest_gpu/gpu_format.cpp"
@@ -924,6 +950,10 @@ if(BUILD_TESTING)
 	add_test(NAME guest_abi COMMAND $<TARGET_FILE:guest_abi_tests>)
 	add_test(NAME shader_vertex_metadata COMMAND $<TARGET_FILE:shader_vertex_metadata_tests>)
 	add_test(NAME resource_materialization COMMAND $<TARGET_FILE:resource_materialization_tests>)
+	add_test(NAME srt_clean_batch COMMAND $<TARGET_FILE:srt_clean_batch_tests>)
+	add_test(NAME srt_scalar_run COMMAND $<TARGET_FILE:srt_scalar_run_tests>)
+	add_test(NAME ufc_wait_attribution COMMAND $<TARGET_FILE:ufc_wait_attribution_tests>)
+	add_test(NAME ufc_wait_attribution_disabled COMMAND $<TARGET_FILE:ufc_wait_attribution_tests> --disabled)
 	add_test(NAME srt_arithmetic_program COMMAND $<TARGET_FILE:srt_arithmetic_program_tests>)
 	add_test(NAME demons_souls_idle_arm64 COMMAND $<TARGET_FILE:demons_souls_idle_arm64_tests>)
 	add_test(NAME resource_tracking COMMAND $<TARGET_FILE:resource_tracking_tests>)
@@ -1019,6 +1049,9 @@ if(BUILD_TESTING)
 		guest_abi_tests
 		shader_vertex_metadata_tests
 		resource_materialization_tests
+		srt_clean_batch_tests
+		srt_scalar_run_tests
+		ufc_wait_attribution_tests
 		srt_arithmetic_program_tests
 		resource_tracking_tests
 		event_queue_lifetime_tests

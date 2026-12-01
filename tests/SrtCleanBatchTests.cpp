@@ -280,7 +280,7 @@ void PlanGuards() {
     append(Base + 16, Kind::Branch);
     CleanSrtReplayPlan plan;
     plan.Compile(log);
-    Check(plan.valid && plan.runs.size() == 5, "order/kind boundary crossed");
+    Check(plan.compiled && !plan.valid && plan.runs.size() == 5, "order/kind boundary crossed or useless wide plan enabled");
     std::vector<Event> events;
     auto read = [&](uint64_t address, std::span<uint32_t> words) {
         events.push_back({address, uint32_t(words.size_bytes())});
@@ -326,7 +326,8 @@ void SparseGapControls() {
         }
         CleanSrtReplayPlan plan;
         plan.Compile(log);
-        Check(plan.valid && plan.runs.size() == expected_runs, "sparse gap incorrectly grouped");
+        Check(plan.compiled && plan.valid == (expected_wide != 0) && plan.runs.size() == expected_runs,
+              "sparse gap incorrectly grouped or useless wide plan enabled");
         uint64_t copied = 0, narrow_calls = 0, wide_calls = 0;
         const auto mapped = [](uint64_t address, uint64_t bytes) {
             return address >= Base && bytes && address - Base + bytes <= 4096;
@@ -352,6 +353,12 @@ void SparseGapControls() {
         Check(!MatchCompiledCleanSrtLog(log, plan, narrow, mapped, wide), "sparse final stale byte accepted");
         reinterpret_cast<uint8_t*>(backing.data())[*(offsets.end() - 1) + 3] ^= 1;
     };
+    SrtReadLog empty;
+    empty.merge_adjacent = false;
+    CleanSrtReplayPlan empty_plan;
+    empty_plan.Compile(empty);
+    Check(empty_plan.compiled && !empty_plan.valid && empty_plan.runs.empty(), "empty log enabled wide matcher");
+    run({0}, 1, 4, 0);                       // one DWORD keeps the original matcher
     run({0, 4092}, 2, 8, 0);                 // two reads never copy a 4KiB union
     run({0, 1024, 2048, 4092}, 4, 16, 0);    // four isolated reads copy exactly16B
     run({0, 64, 128, 192}, 1, 196, 1);       // measured stride64 path remains eligible

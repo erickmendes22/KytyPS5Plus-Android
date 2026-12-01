@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "common/logging/log.h"
+#include "common/perfWaits.h"
 
 #include <array>
 #include <atomic>
@@ -15,6 +16,22 @@ namespace {
 constexpr size_t N = static_cast<size_t>(Site::Count);
 std::array<std::atomic<uint64_t>, N> g_count{};
 std::array<std::atomic<uint64_t>, N> g_ns{};
+struct AtomicWaitValue { std::atomic<uint64_t> count {}, ns {}; };
+// Splitting the current-tick subset into a separate bucket avoids an extra
+// atomic pair on that path. Report totals are derived from these same buckets.
+constexpr size_t WaitFamilyCount = static_cast<size_t>(WaitFamily::Count);
+constexpr size_t WaitCauseCount = static_cast<size_t>(WaitCause::Count);
+std::array<std::array<std::array<AtomicWaitValue, 2>, WaitCauseCount>, WaitFamilyCount> g_waits {};
+constexpr std::array WaitSites {Site::TimelineWait, Site::Finish, Site::PriorityWait};
+static_assert(WaitSites.size() == WaitFamilyCount);
+constexpr WaitFamily FamilyFor(Site site) {
+    switch (site) {
+        case Site::TimelineWait: return WaitFamily::Timeline;
+        case Site::Finish: return WaitFamily::Finish;
+        case Site::PriorityWait: return WaitFamily::Priority;
+        default: return WaitFamily::Count;
+    }
+}
 std::atomic<uint64_t> g_reused{0}, g_written{0}, g_submits{0}, g_work{0};
 std::atomic<uint64_t> g_batches{0}, g_batch_buffers{0};
 std::atomic<uint64_t> g_fan_on{0}, g_fan_off{0};
@@ -110,7 +127,9 @@ static void ReportDsCosts(int64_t now) {
     for (size_t i = 0; i < StageCount; ++i)
         stages += fmt::format(" {}={:.3f}", names[i], stage_totals[i].exchange(0) * 1e-6);
     constexpr std::array fast_names{"srt_generic_calls", "srt_program_calls",
-        "image_page_hits", "image_range_hits", "image_searches"};
+        "image_page_hits", "image_range_hits", "image_searches", "srt_recipe_reads",
+        "memo_wide_attempts", "memo_wide_reads", "memo_wide_copy_words",
+        "srt_miss_wide_attempts", "srt_miss_wide_reads", "srt_miss_wide_copy_words", "srt_miss_wide_fields"};
     static_assert(fast_names.size() == static_cast<size_t>(FastPath::Count));
     std::string fast_paths;
     for (size_t i = 0; i < fast_names.size(); ++i)
@@ -123,11 +142,85 @@ static void ReportDsCosts(int64_t now) {
         (now-prior)*1e-9, flips.exchange(0), sampled_packets.exchange(0), sampled_cpu.exchange(0)*1e-6,
         gpu_count, gpu_ms, stages, fast_paths));
 }
-void Add(Site site, uint64_t ns) {
+WaitCause AttributeWait(Common::PerfStats::Wait caller, WaitCause fallback) {
+    using Wait = Common::PerfStats::Wait;
+    switch (caller) {
+        case Wait::SemStreamBuffer: return WaitCause::Stream;
+        case Wait::SemMeshRing: return WaitCause::MeshRing;
+        case Wait::SemDownload: return WaitCause::Download;
+        case Wait::SemReadFault: return WaitCause::ReadFault;
+        case Wait::SemWriteFault: return WaitCause::WriteFault;
+        case Wait::SemIndirectArgs: return WaitCause::Indirect;
+        case Wait::SemMetadata: return WaitCause::Metadata;
+        case Wait::SemGc: return WaitCause::Gc;
+        case Wait::SemFaultBuffer: return WaitCause::FaultBuffer;
+        case Wait::SemSwapchain: return WaitCause::Swapchain;
+        case Wait::SemDescriptors: return WaitCause::Descriptors;
+        case Wait::SemFlush: return WaitCause::Flush;
+        case Wait::SemFinish: return WaitCause::Finish;
+        case Wait::SemPriority: return WaitCause::BackgroundPriority;
+        default: return fallback;
+    }
+}
+void Add(Site site, uint64_t ns) { Add(site, ns, {}); }
+void Add(Site site, uint64_t ns, WaitTag wait) {
     if (!Enabled()) return;
+    const auto family = FamilyFor(site);
+    if (family != WaitFamily::Count) {
+        const auto cause = wait.cause < WaitCause::Count ? wait.cause : WaitCause::Other;
+        const bool current = family == WaitFamily::Timeline && wait.current_tick_submit;
+        auto& bucket = g_waits[static_cast<size_t>(family)][static_cast<size_t>(cause)][current];
+        bucket.count.fetch_add(1, std::memory_order_relaxed);
+        bucket.ns.fetch_add(ns, std::memory_order_relaxed);
+        return;
+    }
     const auto i = static_cast<size_t>(site);
     g_count[i].fetch_add(1, std::memory_order_relaxed);
     g_ns[i].fetch_add(ns, std::memory_order_relaxed);
+}
+WaitSnapshot TakeWaitAttribution() {
+    WaitSnapshot snapshot;
+    for (size_t family = 0; family < WaitFamilyCount; ++family) {
+        auto& result = snapshot.families[family];
+        for (size_t cause = 0; cause < WaitCauseCount; ++cause) {
+            for (size_t current = 0; current < 2; ++current) {
+                auto& bucket = g_waits[family][cause][current];
+                const auto count = bucket.count.exchange(0, std::memory_order_relaxed);
+                const auto ns = bucket.ns.exchange(0, std::memory_order_relaxed);
+                result.causes[cause].count += count;
+                result.causes[cause].ns += ns;
+                if (current != 0) {
+                    result.current_tick_submit.count += count;
+                    result.current_tick_submit.ns += ns;
+                }
+            }
+        }
+    }
+    return snapshot;
+}
+std::string FormatWaitAttribution(const WaitSnapshot& snapshot, double seconds) {
+    constexpr std::array families {"timeline", "finish", "priority"};
+    constexpr std::array causes {"stream", "mesh_ring", "download", "read_fault", "write_fault",
+        "indirect", "metadata", "gc", "fault_buffer", "swapchain", "descriptors", "flush",
+        "finish", "background_priority", "other"};
+    static_assert(families.size() == WaitFamilyCount && causes.size() == WaitCauseCount);
+    auto line = fmt::format("[DS_WAIT] dt_s={:.6f} scope=elapsed_calls sampled=0 families_may_overlap=1", seconds);
+    for (size_t family = 0; family < WaitFamilyCount; ++family) {
+        const auto total = snapshot.families[family].Total();
+        line += fmt::format(" {}_count={} {}_ns={}", families[family], total.count, families[family], total.ns);
+    }
+    const auto& current = snapshot.families[static_cast<size_t>(WaitFamily::Timeline)].current_tick_submit;
+    line += fmt::format(" current_tick_submit_count={} current_tick_submit_ns={}", current.count, current.ns);
+    for (size_t family = 0; family < WaitFamilyCount; ++family) {
+        for (size_t cause = 0; cause < WaitCauseCount; ++cause) {
+            const auto& value = snapshot.families[family].causes[cause];
+            if (value.count == 0 && value.ns == 0) continue;
+            line += fmt::format(" {}_{}_count={} {}_{}_ns={}", families[family], causes[cause], value.count,
+                families[family], causes[cause], value.ns);
+        }
+    }
+    line += '\n';
+    return line;
 }
 void NoteDescriptor(bool reused) {
     if (!Enabled()) return;
@@ -215,6 +308,15 @@ void ReportMaybe() {
         counts[i] = g_count[i].exchange(0, std::memory_order_relaxed);
         total[i] = g_ns[i].exchange(0, std::memory_order_relaxed);
     }
+    // Derive the legacy totals and the new cause report from one collection:
+    // every cause is counted once, with no second timer or sample scaling.
+    const auto wait_snapshot = TakeWaitAttribution();
+    for (size_t family = 0; family < WaitFamilyCount; ++family) {
+        const auto value = wait_snapshot.families[family].Total();
+        const auto site = static_cast<size_t>(WaitSites[family]);
+        counts[site] = value.count;
+        total[site] = value.ns;
+    }
     const auto ms = [&](Site s) { return total[static_cast<size_t>(s)] * 1e-6 / seconds; };
     const auto calls = [&](Site s) { return counts[static_cast<size_t>(s)] / seconds; };
     const auto reuse = g_reused.exchange(0, std::memory_order_relaxed);
@@ -262,10 +364,11 @@ void ReportMaybe() {
         const auto index = static_cast<size_t>(s);
         return counts[index] ? static_cast<double>(total[index]) / counts[index] / 1000.0 : 0.0;
     };
+    if (EnvEnabled("KYTY_DS_PERF")) Log::WriteToConsoleAndLog(FormatWaitAttribution(wait_snapshot, seconds));
     Log::WriteToConsoleAndLog(fmt::format(
         "[{}] dt={:.2f}s pm4_cpu={:.1f}ms/s blocked={:.1f}ms/s "
         "submit_driver={:.1f}ms/s({:.1f}/s) submit_drain={:.1f}ms/s "
-        "timeline_wait={:.1f}ms/s finish={:.1f}ms/s descriptor_prepare={:.1f}ms/s "
+        "timeline_wait={:.1f}ms/s finish={:.1f}ms/s priority_wait={:.1f}ms/s descriptor_prepare={:.1f}ms/s "
         "descriptor_update={:.1f}ms/s gc={:.1f}ms/s sets_reused={} sets_written={} "
         "submits={} work={} batches={} batch_buffers={} fan_on={} fan_off={} "
         "pipe_on={} pipe_off={} pending_deferred={} draw_restart={:.2f}us/{} "
@@ -275,7 +378,7 @@ void ReportMaybe() {
         EnvEnabled("KYTY_DS_PERF") ? "DS_PERF" : "UFC6_PERF",
         seconds, ms(Site::Pm4), ms(Site::GpuQueueBlocked),
         ms(Site::VkQueueSubmit), calls(Site::VkQueueSubmit), ms(Site::SubmitDrain),
-        ms(Site::TimelineWait), ms(Site::Finish), ms(Site::DescriptorPrepare),
+        ms(Site::TimelineWait), ms(Site::Finish), ms(Site::PriorityWait), ms(Site::DescriptorPrepare),
         ms(Site::DescriptorUpdate), ms(Site::GarbageCollect),
         reuse, write, submits, work, batches, batch_buffers, fanon, fanoff, pipeon, pipeoff, deferred,
         draw_us(Site::DrawPrimitive), counts[static_cast<size_t>(Site::DrawPrimitive)],

@@ -4,14 +4,38 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## Recuperação — retorno ao contrato executável da #802
+## Lote serial composto — operação testemunha atual
 
-O lote #804 deixa de ser a configuração ativa. Esta revisão restaura os
+Entrada: o mesmo plano de recursos, as mesmas palavras de userdata e os
+mesmos bytes atuais dos leitores. Saída: snapshot, especialização e decisões
+de validade equivalentes à base restaurada. A receita troca decodificação
+repetida por estrutura imutável. As cópias amplas trocam provas repetidas
+por uma prova de ownership sobre uma união limitada; dados antigos nunca
+são reaproveitados por equivalência de endereço.
+
+A revisão `5905c3e` restaurou a #802. As revisões `5cd7899`, `f6c0f08` e
+`564fe38` compõem as novas operações. Os testes comparam a operação completa,
+incluindo cache invalidado, admissão recusada e nova materialização.
+
+- MATCH local: conservar o contrato e medir a cobertura/custo no aparelho.
+- DIVERGENCE local: corrigir a primeira operação diferente antes da build.
+- Baixa cobertura ou piora global: revisar o caminho realmente exercitado;
+  percentuais host não autorizam declarar um ganho de FPS Android.
+
+Nenhum ramo visual novo foi eliminado. Não há mudança de shader, culling,
+iluminação, política de filas, tamanho de rings ou chave/capacidade do memo.
+A instrumentação de espera separa causas sem modificar o scheduler.
+
+[Contrato detalhado](DEMONS_BOUNDED_RESOURCE_REVIEW.md).
+
+## Checkpoint histórico de recuperação — retorno ao contrato executável da #802
+
+O lote #804 deixou de ser a configuração ativa. A revisão `5905c3e` restaurou os
 mesmos arquivos de produção e testes da #802, incluindo a materialização
 serial e o cache exato anteriores. As três frentes do lote são retiradas
 juntas; não se atribui a regressão global a um componente sem prova local.
 
-O contrato desta entrega é conferir a identidade de código/bibliotecas da
+O contrato desse checkpoint foi conferir a identidade de código/bibliotecas da
 referência e a integridade do APK de atualização. Os certificados visuais
 históricos conservam seu alcance. Nenhum novo ramo visual eliminado.
 

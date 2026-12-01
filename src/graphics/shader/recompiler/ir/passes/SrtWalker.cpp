@@ -225,7 +225,14 @@ bool SrtReadLogMatches(const SrtReadLog& log, const SrtRuntime& runtime,
                 }, [&](uint64_t address, uint64_t bytes) {
                     return runtime.mapped != nullptr && runtime.mapped(address, bytes);
                 }, [&](uint64_t address, std::span<uint32_t> words) {
-                    return runtime.read_clean_run(runtime.userdata, address, words);
+                    using namespace ::Libs::Graphics::UfcPerf;
+                    NoteFastPath(FastPath::MemoWideAttempts);
+                    const bool ok = runtime.read_clean_run(runtime.userdata, address, words);
+                    if (ok) {
+                        NoteFastPath(FastPath::MemoWideReads);
+                        NoteFastPath(FastPath::MemoWideWords, words.size());
+                    }
+                    return ok;
                 });
         }
 		return MatchCleanSrtLog(log,
@@ -1957,6 +1964,7 @@ bool SrtWalker::EvaluateArithmetic(uint16_t root, uint64_t& result) {
 				}
 				case Kind::ShaderBase: value = m_runtime.shader_base; break;
 				case Kind::AddressRead: {
+					::Libs::Graphics::UfcPerf::NoteFastPath(::Libs::Graphics::UfcPerf::FastPath::SrtRecipeRead);
 					const uint64_t base = ((frame.operands[1] << 32u) |
 					                      static_cast<uint32_t>(frame.operands[0])) & AddressMask;
 					const auto relative = std::bit_cast<int64_t>(node.operands[3].immediate) +
@@ -2098,8 +2106,13 @@ size_t SrtWalker::RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot,
 			const auto mapped = m_runtime.mapped == LoggedMapped && t_read_source
 			    ? t_read_source->mapped : m_runtime.mapped;
 			std::array<uint32_t, 1024> words;
+			if (batch >= 2) ::Libs::Graphics::UfcPerf::NoteFastPath(
+			    ::Libs::Graphics::UfcPerf::FastPath::SrtMissWideAttempts);
 			if (batch >= 2 && mapped && mapped(address, bytes) &&
 			    m_runtime.read_clean_run(m_runtime.userdata, address, {words.data(), bytes / 4u})) {
+				::Libs::Graphics::UfcPerf::NoteFastPath(::Libs::Graphics::UfcPerf::FastPath::SrtMissWideReads);
+				::Libs::Graphics::UfcPerf::NoteFastPath(::Libs::Graphics::UfcPerf::FastPath::SrtMissWideWords, bytes / 4u);
+				::Libs::Graphics::UfcPerf::NoteFastPath(::Libs::Graphics::UfcPerf::FastPath::SrtMissWideFields, batch);
 				m_context.values.resize(m_program.evaluation_value_count);
 				NoteUserDataRead(pair);
 				NoteUserDataRead(pair + 1u);

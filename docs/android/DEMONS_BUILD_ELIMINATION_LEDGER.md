@@ -4,14 +4,29 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## Recuperação — retirada integral do lote #804
+## Lote serial composto — aguardando build e execução no aparelho
+
+- Checkpoint de recuperação: `5905c3e`, sem APK intermediário.
+- `5cd7899`: extensão de receitas escalares seriais, conservando callbacks e fallback do orçamento original.
+- `f6c0f08`: replay estrutural dos logs exatos com intervalos limpos limitados, incluindo limite de gap e recusa de publicação pendente.
+- `564fe38`: agrupamento de cargas diretas no miss, com prova limpa, limite de página e preservação do orçamento/ordem do log.
+- Os três commits usam `[skip ci]`; o APK será da integração e não de cada push.
+- Contrato local: snapshots, especialização e decisões do memo equivalentes à referência, com bytes atuais e leitores obrigatórios preservados.
+- Os testes negativos cobrem invalidação inicial/intermediária/final, campos distantes, mudança de ponteiro, falha de leitura, strict/stateful, limites de nós e log de 1.024 campos.
+- O custo frio das receitas aumenta nos planos estendidos; o custo é documentado e não é tratado como zero.
+- Nenhum novo ramo visual eliminado. A verificação host não comprova Vulkan, ganho de FPS, ausência de regressão visual ou duração de frame no aparelho.
+- Próxima decisão: validar o conjunto e conferir a identidade do APK; no aparelho, comparar tempo total e cobertura dos caminhos na mesma cena/configuração.
+
+[Provas e limites](DEMONS_BOUNDED_RESOURCE_REVIEW.md).
+
+## Checkpoint histórico de recuperação — retirada integral do lote #804
 
 - Estado restaurado: produção e testes idênticos à #802, núcleo de referência `8862100`.
 - Retirados em conjunto: chave projetada (`f403e19`), capacidade adaptativa (`24d1a97`), leitura SRT híbrida (`a1f7a04`) e sua ativação Android.
 - Prova local: modos, caminhos e blobs dos 877 inputs nativos são idênticos à referência; nenhum resíduo das novas ativações permanece em produção.
 - A recuperação não seleciona um culpado individual e não mistura outro experimento de desempenho.
 - O cache nativo segue o algoritmo original de compatibilidade e valida os hashes das bibliotecas. Se houver reutilização, a revisão do núcleo continua sendo a origem real do binário, distinta do commit de empacotamento.
-- O APK de recuperação e sua assinatura serão registrados após conclusão do CI.
+- Esse checkpoint não gerou APK; a entrega seguinte é do conjunto serial descrito acima.
 - Nenhum novo ramo visual eliminado. Restaurar a referência não certifica desempenho ou equivalência visual de uma execução ainda não realizada.
 
 ## Build #804 — cache exato e leitura coerente
