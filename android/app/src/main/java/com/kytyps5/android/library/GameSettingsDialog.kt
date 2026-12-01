@@ -88,6 +88,18 @@ class GameSettingsDialog(
             textSize = 14f
             isChecked = current.demonsSoulsIdleBackoff
         }
+        val reservePm4 = Switch(activity).apply {
+            text = "Reservar os núcleos principais para a PM4"
+            isChecked = current.reservePm4
+        }
+        val projectSrt = Switch(activity).apply {
+            text = "Reutilizar tabelas SRT com registradores equivalentes"
+            isChecked = current.projectSrt
+        }
+        val scalarReadback = Switch(activity).apply {
+            text = "Ler apenas os bytes SRT necessários e medir downloads"
+            isChecked = current.scalarReadback
+        }
         val ds1080p = Switch(activity).apply {
             text = "Demon's Souls: internal 1080p (WantsPerf; reversible file backup)"
             textSize = 14f
@@ -196,6 +208,9 @@ class GameSettingsDialog(
                 addView(firstBoot)
                 addView(label("Bluepoint worker fix: preserves the original empty-job poll and sleeps only when no work is available. Reversible; ARM64 FEX HLE host trap.", secondary = true))
                 addView(idleBackoff)
+                addView(reservePm4)
+                addView(projectSrt)
+                addView(scalarReadback)
                 addView(ds1080p)
                 addView(label("Controls the game\u0027s own PS5 renderconfig files, not just the window. Originals are preserved alongside each file. Does not fix black geometry by itself.", secondary = true))
                 addView(label("Diagnóstico avançado (opcional)", bold = true))
@@ -253,6 +268,9 @@ class GameSettingsDialog(
                         demonsSoulsSkipPrompts = titleId.equals("PPSA01341", ignoreCase = true) && firstBoot.isChecked && !nexusRoute.isChecked,
                         demonsSoulsPcFrameSync = titleId.equals("PPSA01341", ignoreCase = true) && pcFrameSync.isChecked,
                         demonsSoulsIdleBackoff = titleId.equals("PPSA01341", ignoreCase = true) && idleBackoff.isChecked,
+                        reservePm4 = reservePm4.isChecked,
+                        projectSrt = projectSrt.isChecked,
+                        scalarReadback = scalarReadback.isChecked,
                         demonsSouls1080p = titleId.equals("PPSA01341", ignoreCase = true) && ds1080p.isChecked,
                         demonsSoulsPixelTrace = titleId.equals("PPSA01341", ignoreCase = true) && dsPixelTrace.isChecked,
                         demonsSoulsPerFaceBias = titleId.equals("PPSA01341", ignoreCase = true) && dsFaceBias.isChecked,

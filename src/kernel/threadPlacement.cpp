@@ -68,6 +68,15 @@ std::atomic<bool>    g_pipelined {false};      // NotePipelined: split mode appl
 std::atomic<void*>   g_session {nullptr};
 HintApi              g_hint;
 
+int32_t g_pm4_tid = 0;
+bool ReservePm4() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_DS_RESERVE_PM4");
+		return value && std::string_view(value) == "1";
+	}();
+	return enabled;
+}
+
 int64_t NowNs() {
 	return std::chrono::duration_cast<std::chrono::nanoseconds>(
 	           std::chrono::steady_clock::now().time_since_epoch())
@@ -163,7 +172,7 @@ bool IsCritical(int32_t tid) {
 }
 
 // Every thread of the process that is not critical: all cores, or `others` (exclusive).
-void PlaceOthers(bool exclusive, const cpu_set_t& others) {
+void PlaceOthers(bool exclusive, const cpu_set_t& others, bool only_pm4) {
 	const auto& cpus = GetCpus();
 	DIR*        dir  = opendir("/proc/self/task");
 	if (dir == nullptr) {
@@ -171,7 +180,7 @@ void PlaceOthers(bool exclusive, const cpu_set_t& others) {
 	}
 	while (const auto* entry = readdir(dir)) {
 		const auto tid = static_cast<int32_t>(std::strtol(entry->d_name, nullptr, 10));
-		if (tid > 0 && !IsCritical(tid)) {
+		if (tid > 0 && (only_pm4 ? tid != g_pm4_tid : !IsCritical(tid))) {
 			SetAffinity(tid, exclusive ? others : cpus.all);
 		}
 	}
@@ -231,11 +240,12 @@ void Apply(int mode) {
 	for (const auto tid: g_critical) {
 		SetAffinity(tid, (split || prefer_prime) ? cpus.prime : (pin ? cpus.fast : cpus.all));
 	}
-	const bool exclusive = split || (pin && (mode & kExclusive) != 0);
-	if (exclusive || (g_applied_mode & (kExclusive | kSplit)) != 0) {
-		PlaceOthers(exclusive, split ? cpus.non_prime : cpus.rest);
+	const bool reserve = prefer_prime && g_pm4_tid > 0 && ReservePm4();
+	const bool exclusive = reserve || split || (pin && (mode & kExclusive) != 0);
+	if (exclusive || g_others_split || (g_applied_mode & (kExclusive | kSplit)) != 0) {
+		PlaceOthers(exclusive, (split || reserve) ? cpus.non_prime : cpus.rest, reserve);
 	}
-	g_others_split = split;
+	g_others_split = split || reserve;
 	const bool hint_now    = (mode & kHint) != 0;
 	const bool hint_before = (g_applied_mode & kHint) != 0;
 	if (hint_before && (!hint_now || g_applied_critical != g_critical.size())) {
@@ -302,6 +312,7 @@ void RegisterCurrentThread(Role role, std::string_view name) {
 		g_mode.store(StartMode());
 	}
 	const auto tid = Tid();
+	if (role == Role::GpuCommand) g_pm4_tid = tid;
 	if (critical) {
 		if (!IsCritical(tid)) {
 			g_critical.push_back(tid);

@@ -48,10 +48,21 @@ struct WaitFamilySnapshot {
         return total;
     }
 };
+// Preserve the requesting reader across a synchronous command sent to the GPU thread.
+class ScopedDownloadReader {
+public:
+    explicit ScopedDownloadReader(uint32_t reader);
+    ~ScopedDownloadReader();
+    ScopedDownloadReader(const ScopedDownloadReader&) = delete;
+    ScopedDownloadReader& operator=(const ScopedDownloadReader&) = delete;
+private:
+    int previous;
+};
+
 struct WaitSnapshot {
     std::array<WaitFamilySnapshot, static_cast<size_t>(WaitFamily::Count)> families {};
     // Subset of the timeline Download cause, collected only in attribution mode.
-    std::array<WaitValue, 256> downloads_by_opcode {};
+    std::array<WaitValue, 259> downloads_by_opcode {};
 };
 [[nodiscard]] WaitCause AttributeWait(Common::PerfStats::Wait caller,
                                      WaitCause fallback = WaitCause::Other);

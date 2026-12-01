@@ -34,6 +34,9 @@ data class GameSettings(
     val demonsSoulsPcFrameSync: Boolean = false,
     val demonsSoulsIdleBackoff: Boolean = true,
     val demonsSouls1080p: Boolean = true,
+    val reservePm4: Boolean = false,
+    val projectSrt: Boolean = true,
+    val scalarReadback: Boolean = true,
     val demonsSoulsPixelTrace: Boolean = false,
     val demonsSoulsPerFaceBias: Boolean = false,
     val demonsSoulsPcDpp: Boolean = false,
@@ -57,6 +60,9 @@ data class GameSettings(
         // V2 resets the previous unproven frame-fence experiment to OFF on upgrade.
         .put("demonsSoulsPcFrameSyncV2", demonsSoulsPcFrameSync)
         .put("demonsSoulsIdleBackoff", demonsSoulsIdleBackoff)
+        .put("reservePm4", reservePm4)
+        .put("projectSrt", projectSrt)
+        .put("scalarReadback", scalarReadback)
         .put("demonsSouls1080p", demonsSouls1080p)
         .put("demonsSoulsPixelTrace", demonsSoulsPixelTrace)
         .put("demonsSoulsPerFaceBias", demonsSoulsPerFaceBias)
@@ -91,6 +97,9 @@ data class GameSettings(
                     // Ignore V1 saved default=true (Action #242); do not carry it into the new CPU-poll test.
                     demonsSoulsPcFrameSync = obj.optBoolean("demonsSoulsPcFrameSyncV2", false),
                     demonsSoulsIdleBackoff = obj.optBoolean("demonsSoulsIdleBackoff", true),
+                    reservePm4 = obj.optBoolean("reservePm4", false),
+                    projectSrt = obj.optBoolean("projectSrt", true),
+                    scalarReadback = obj.optBoolean("scalarReadback", true),
                     demonsSouls1080p = obj.optBoolean("demonsSouls1080p", true),
                     demonsSoulsPixelTrace = obj.optBoolean("demonsSoulsPixelTrace", false),
                     demonsSoulsPerFaceBias = obj.optBoolean("demonsSoulsPerFaceBias", false),

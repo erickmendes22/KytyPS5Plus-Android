@@ -194,12 +194,15 @@ void DownloadOpcodes() {
 int main(int argc, char** argv) {
     const auto mode = argc > 1 ? std::string_view(argv[1]) : std::string_view{};
     const bool disabled = mode == "--disabled";
+    const bool scalar = mode == "--scalar-readback";
     const bool details = mode == "--pm4-attribution";
 #if defined(_WIN32)
+    _putenv_s("KYTY_DS_SCALAR_READBACK", scalar ? "1" : "0");
     _putenv_s("KYTY_UFC6_PERF", "0");
     _putenv_s("KYTY_DS_PERF", disabled ? "0" : "1");
     _putenv_s("KYTY_DS_PM4_ATTRIBUTION", details ? "1" : "0");
 #else
+    setenv("KYTY_DS_SCALAR_READBACK", scalar ? "1" : "0", 1);
     setenv("KYTY_UFC6_PERF", "0", 1);
     setenv("KYTY_DS_PERF", disabled ? "0" : "1", 1);
     setenv("KYTY_DS_PM4_ATTRIBUTION", details ? "1" : "0", 1);
@@ -216,7 +219,17 @@ int main(int argc, char** argv) {
         ScopesAndSubsets();
         NestedFamilies();
         ConcurrentCounts();
-        if (details) DownloadOpcodes();
+        if (details || scalar) {
+            DownloadOpcodes();
+            {
+                ScopedDownloadReader guest(Common::PerfStats::kReaderGuestRead);
+                { ScopedDownloadReader nested(0x25); Add(Site::TimelineWait, 12, {WaitCause::Download}); }
+                Add(Site::TimelineWait, 20, {WaitCause::Download});
+            }
+            const auto snap = TakeWaitAttribution();
+            Equal(snap.downloads_by_opcode[256], 1, 20, "guest origin lost across nested command");
+            Equal(snap.downloads_by_opcode[0x25], 1, 12, "nested command attributed to guest");
+        }
     }
     std::printf("ufc_wait_attribution_tests: passed mode=%s\n", disabled ? "disabled" : details ? "pm4-attribution" : "enabled");
 }

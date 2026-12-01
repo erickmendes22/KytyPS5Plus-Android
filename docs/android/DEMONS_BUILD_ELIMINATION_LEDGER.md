@@ -166,3 +166,7 @@ histórica. O mesmo conteúdo pode ser recuperado no checkout com:
 ```sh
 git show aabb78e4fe074bfc543651183632fd22e822235a:docs/android/DEMONS_BUILD_ELIMINATION_LEDGER.md
 ```
+
+## PPSA01341 — opções de desempenho após a captura 810
+
+Sete janelas, 136 flips em 35,479 s. A atribuição de download por opcode e a leitura escalar de bytes de um produtor concluído são selecionáveis por jogo. A projeção de registradores da chave exata e a reserva do grupo prime da PM4 têm controles independentes. A reserva inicia desligada. Nenhum ramo de divergência visual foi eliminado por esta alteração. A captura 810 não registra os consumidores por opcode, a residência por núcleo ou o ganho destas opções.

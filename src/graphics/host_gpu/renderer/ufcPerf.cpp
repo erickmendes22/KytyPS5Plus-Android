@@ -45,7 +45,8 @@ std::atomic<uint64_t> g_bind_issued{0}, g_bind_skipped{0};
 std::array<std::atomic<uint64_t>, 256> g_pm4_opcode_ns {};
 std::array<std::atomic<uint64_t>, 256> g_pm4_opcode_samples {};
 std::array<AtomicWaitValue, 256> g_cpu_by_opcode {};
-std::array<AtomicWaitValue, 256> g_downloads_by_opcode {};
+thread_local int g_download_reader = -1;
+std::array<AtomicWaitValue, 259> g_downloads_by_opcode {};
 std::atomic<int64_t> g_last{0};
 int64_t NowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -68,6 +69,12 @@ bool DsCostsEnabled() {
 }
 static bool DetailedAttributionEnabled() {
     static const bool enabled = EnvEnabled("KYTY_DS_PERF") && EnvEnabled("KYTY_DS_PM4_ATTRIBUTION");
+    return enabled;
+}
+
+static bool DownloadAttributionEnabled() {
+    static const bool enabled = DetailedAttributionEnabled() ||
+        (EnvEnabled("KYTY_DS_PERF") && EnvEnabled("KYTY_DS_SCALAR_READBACK"));
     return enabled;
 }
 
@@ -220,6 +227,15 @@ WaitCause AttributeWait(Common::PerfStats::Wait caller, WaitCause fallback) {
         default: return fallback;
     }
 }
+ScopedDownloadReader::ScopedDownloadReader(uint32_t reader) : previous(g_download_reader) {
+    using namespace Common::PerfStats;
+    if (reader == kReaderGuestRead) g_download_reader = 256;
+    else if (reader == kReaderGuestWrite) g_download_reader = 257;
+    else if (reader == kReaderOther) g_download_reader = 258;
+    else g_download_reader = reader & 0xffu;
+}
+ScopedDownloadReader::~ScopedDownloadReader() { g_download_reader = previous; }
+
 void Add(Site site, uint64_t ns) { Add(site, ns, {}); }
 void Add(Site site, uint64_t ns, WaitTag wait) {
     if (!Enabled()) return;
@@ -230,9 +246,9 @@ void Add(Site site, uint64_t ns, WaitTag wait) {
         auto& bucket = g_waits[static_cast<size_t>(family)][static_cast<size_t>(cause)][current];
         bucket.count.fetch_add(1, std::memory_order_relaxed);
         bucket.ns.fetch_add(ns, std::memory_order_relaxed);
-        if (family == WaitFamily::Timeline && cause == WaitCause::Download && DetailedAttributionEnabled()) {
+        if (family == WaitFamily::Timeline && cause == WaitCause::Download && DownloadAttributionEnabled()) {
             // Zero includes callers outside PM4 and cases without live opcode context.
-            auto& source = g_downloads_by_opcode[Common::PerfStats::CurrentPm4Opcode() & 0xffu];
+            auto& source = g_downloads_by_opcode[g_download_reader >= 0 ? static_cast<unsigned>(g_download_reader) : (Common::PerfStats::CurrentPm4Opcode() & 0xffu)];
             source.count.fetch_add(1, std::memory_order_relaxed);
             source.ns.fetch_add(ns, std::memory_order_relaxed);
         }
@@ -244,7 +260,7 @@ void Add(Site site, uint64_t ns, WaitTag wait) {
 }
 WaitSnapshot TakeWaitAttribution() {
     WaitSnapshot snapshot;
-    if (DetailedAttributionEnabled()) {
+    if (DownloadAttributionEnabled()) {
         for (size_t op = 0; op < g_downloads_by_opcode.size(); ++op) {
             snapshot.downloads_by_opcode[op] = {g_downloads_by_opcode[op].count.exchange(0),
                                                 g_downloads_by_opcode[op].ns.exchange(0)};
@@ -291,8 +307,12 @@ std::string FormatWaitAttribution(const WaitSnapshot& snapshot, double seconds) 
     }
     for (size_t op = 0; op < snapshot.downloads_by_opcode.size(); ++op) {
         const auto& bucket = snapshot.downloads_by_opcode[op];
-        if (bucket.count != 0 || bucket.ns != 0)
-            line += fmt::format(" download_op_{:02x}={}/{}", op, bucket.ns, bucket.count);
+        if (bucket.count == 0 && bucket.ns == 0) continue;
+        if (op < 256) line += fmt::format(" download_op_{:02x}={}/{}", op, bucket.ns, bucket.count);
+        else {
+            constexpr std::array readers {"guest_read", "guest_write", "other"};
+            line += fmt::format(" download_{}={}/{}", readers[op - 256], bucket.ns, bucket.count);
+        }
     }
     line += '\n';
     return line;

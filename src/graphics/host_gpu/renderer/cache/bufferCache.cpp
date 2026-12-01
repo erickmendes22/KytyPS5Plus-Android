@@ -1024,6 +1024,10 @@ bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* 
 	// the requested bytes. VMA isolates each noncoherent allocation by atom.
 	const auto wait_tick = buffer.IsCoherent() ? writer :
 	    WriterTick(buffer.CpuAddress() + invalidate_begin, buffer.CpuAddress() + invalidate_end);
+	static const bool scalar_readback = [] {
+		const char* value = std::getenv("KYTY_DS_SCALAR_READBACK");
+		return value && std::string_view(value) == "1";
+	}();
 	const bool wait_for_writer = wait_tick > known;
 	if (wait_for_writer) {
 		static const bool wait_submitted = [] {
@@ -1032,7 +1036,7 @@ bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* 
 		}();
 		// The open command buffer must never be submitted by this path. Wait
 		// only for an earlier writer whose command buffer has already closed.
-		if (!allow_wait || !wait_submitted || wait_tick >= m_scheduler.CurrentTick()) return false;
+		if (!allow_wait || (!wait_submitted && !scalar_readback) || wait_tick >= m_scheduler.CurrentTick()) return false;
 	} else {
 		UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCompletedWriter);
 	}
@@ -1045,8 +1049,13 @@ bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* 
 	m_gpu_modified_ranges.ForEachInRange(page, PageSize, [&](uint64_t begin, uint64_t end) {
 		if (page_writer <= required_tick) page_writer = std::max(page_writer, WriterTick(begin, end));
 	});
-	if (page_writer <= required_tick) return false;
-	UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCompletedPageWait);
+	if (page_writer > required_tick) {
+		UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCompletedPageWait);
+	} else if (!scalar_readback || !allow_wait || wait_for_writer) {
+		return false;
+	}
+	// Ordinary SRT consumer with an already visible exact writer can copy the
+	// scalar without publishing this page. Guest faults retain normal publication.
 
 	const auto view = buffer.ReadbackView();
 	if (offset > view.size() || size > view.size() - offset) return false;
@@ -1153,6 +1162,7 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 		if (is_write && !IsRegionRegistered(vaddr, size)) {
 			return;
 		}
+		const UfcPerf::ScopedDownloadReader download_reader(reader);
 		m_readback_reader = reader;
 		auto& buffer = m_slot_buffers[FindBuffer(vaddr, size)];
 

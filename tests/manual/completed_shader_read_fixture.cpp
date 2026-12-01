@@ -354,6 +354,17 @@ void NativeSrtCases() {
 int main(int argc,char** argv){
  try{
   setenv("KYTY_DS_BVH_SRT_COHERENCE","1",1);
+  unsetenv("KYTY_DS_SCALAR_READBACK");
+  if(argc>1 && std::string_view(argv[1])=="--scalar-consumer"){
+   setenv("KYTY_DS_SCALAR_READBACK","1",1);
+   Harness h; Setup(h); h.m_scheduler.Wait(42);
+   const auto dirty=h.Dirty(); const auto backing=h.backing; uint32_t got=0;
+   Check(!h.TryReadShaderBytesBeforePagePublication(Buffer::Base+64,&got,4,false),"clean validator bypassed publication");
+   Check(h.ExactCompleted(64,4,&got) && got==0x12345678,"scalar ownership or bytes differ");
+   Check(h.Dirty()==dirty && h.backing==backing,"scalar read published guest backing");
+   h.OldRead(64,4); Check(h.Back(64)==got,"later page publication differs");
+   std::puts("{\"case\":\"scalar_consumer\",\"status\":\"pass\"}");return 0;
+  }
   unsetenv("KYTY_DS_SRT_COMPLETED_READ");
   unsetenv("KYTY_DS_SRT_WAIT_EXACT_WRITER");
   unsetenv("KYTY_DS_SRT_NONCOHERENT_READ");

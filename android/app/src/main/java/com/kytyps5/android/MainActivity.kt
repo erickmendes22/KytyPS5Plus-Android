@@ -692,6 +692,9 @@ class MainActivity : Activity() {
             shadowScale = options.shadowScale,
             inlineWaitSubmit = options.env.find { it.key == "KYTY_DS_INLINE_WAIT_SUBMIT" }
                 ?.let { it.value == "1" } ?: true,
+            reservePm4 = perGame.reservePm4,
+            projectSrt = perGame.projectSrt,
+            scalarReadback = perGame.scalarReadback,
             nativeSrtSnapshot = options.env.find { it.key == "KYTY_DS_NATIVE_SRT_SNAPSHOT" }
                 ?.let { it.value == "1" } ?: true,
         )

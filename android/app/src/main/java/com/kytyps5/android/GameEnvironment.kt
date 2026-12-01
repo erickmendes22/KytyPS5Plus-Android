@@ -39,6 +39,9 @@ object GameEnvironment {
 
     internal val demonsSoulsPresetKeys = setOf(
         "KYTY_DS_START_INSTANCE_SGPR", "KYTY_DS_PC_RENDER_PARITY", "KYTY_DS_INLINE_WAIT_SUBMIT",
+        "KYTY_DS_RESERVE_PM4",
+        "KYTY_DS_SRT_PROJECT_USER_DATA",
+        "KYTY_DS_SCALAR_READBACK",
         "KYTY_DS_NATIVE_SRT_SNAPSHOT",
     )
 

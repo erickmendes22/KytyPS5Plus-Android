@@ -159,7 +159,7 @@ def run(args, output):
         if compiled.returncode:
             raise RuntimeError(f"Compile failed: {output / (name + '-compile.log')}")
         if name == "production":
-            argv_cases = [[], ["--disabled"], ["--other-title"], ["--submitted-writer"], ["--noncoherent"], ["--native-srt"]]
+            argv_cases = [[], ["--disabled"], ["--other-title"], ["--submitted-writer"], ["--noncoherent"], ["--native-srt"], ["--scalar-consumer"]]
         elif name == "skip_exact_wait":
             argv_cases = [["--submitted-writer"]]
         elif name == "ignore_atom_writers":
@@ -189,8 +189,8 @@ def run(args, output):
         print(name + ": " + ("PASS" if name == "production" else "rejected as required"), flush=True)
     # Leave the exact production body available when an output directory is kept.
     (output / "production-extract.inc").write_text(extracted, encoding="utf-8")
-    if controls != 63:
-        raise RuntimeError(f"Expected 63 production controls, observed {controls}")
+    if controls != 64:
+        raise RuntimeError(f"Expected 64 production controls, observed {controls}")
     sources = [cpp, memory, memory_header, pipeline, fixture, Path(__file__).resolve(), *units, repo / "src/graphics/host_gpu/memoryTracker.h",
                repo / "src/graphics/host_gpu/pageManager.h", repo / "src/graphics/host_gpu/regionManager.h",
                repo / "src/graphics/host_gpu/rangeSet.h", repo / "src/kernel/addressFold.h",
