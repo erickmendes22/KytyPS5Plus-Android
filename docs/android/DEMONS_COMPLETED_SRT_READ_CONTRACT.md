@@ -2,7 +2,7 @@
 
 ## Operação e limite do contrato
 
-`TryReadCompletedShaderBytes` atende uma leitura explícita da SRT de 1–64 bytes
+`TryReadShaderBytesBeforePagePublication` atende uma leitura explícita da SRT de 1–64 bytes
 quando seu último escritor GPU já terminou e a publicação normal da página
 esperaria por outro escritor de bytes diferentes. A saída é copiada diretamente
 da alocação nativa coerente para o chamador. O backing guest, os intervalos dirty,
@@ -14,10 +14,12 @@ e verifica a convergência quando ocorre posteriormente um fault guest ou uma
 escrita CPU. Não é uma prova de desempenho no Android, de visibilidade de um
 driver Vulkan real ou de cobertura em uma captura de gameplay.
 
-O ponto de integração é exclusivamente o ramo `image_sync` de
-`TryReadShaderResourceBacking` que já escolheu um buffer GPU-dirty. O caminho de
-imagem, a resolução de proprietários conflitantes, os faults guest e as leituras
-clean/strict conservam suas regras.
+O ponto de integração é o ramo `image_sync` de `TryReadShaderResourceBacking`
+que já escolheu um buffer GPU-dirty e recebeu `ShaderResourceRead::OrdinaryScalar`.
+O checkpoint anterior chamava a otimização antes de distinguir os leitores do
+mesmo gateway. O opt-in explícito do leitor escalar separa a operação das
+leituras de branch, especialização, reconciliação de material e diagnósticos do
+processador de comandos. Esses chamadores conservam a publicação anterior.
 
 ## Condições necessárias
 
@@ -29,12 +31,20 @@ clean/strict conservam suas regras.
 | Pedido não vazio, no máximo 64 bytes, sem wrap/fold descontínuo e dentro de uma página | Evita ampliar implicitamente a unidade de autoridade. A dobra do endereço usa `AddressFold::FoldSpan`. |
 | Buffer residente válido, contendo o pedido e `HOST_COHERENT` | Não cria, migra, carrega ou invalida alocações. A invalidação não coerente poderia alcançar átomos com outros escritores. |
 | A página ainda é GPU-owned e `RangeSet::Contains` cobre todo o pedido | Não mistura bytes CPU e GPU nem libera uma página protegida parcialmente. |
-| `WriterTick(request)` é diferente de zero e não supera `KnownGpuTick()` | Usa apenas progresso já observado; entradas ausentes ou podadas recusam a otimização. Não consulta Vulkan por leitura. |
+| `WriterTick(request)` é diferente de zero | Entradas ausentes ou podadas recusam a otimização. No modo padrão, a leitura usa apenas progresso já observado. |
 | Nenhuma publicação de backing nem callback de prioridade pendente | Impede ultrapassar callbacks antigos ou depender de uma fila de publicação cuja instrumentação pode estar desligada. |
 | Algum intervalo dirty da página tem writer posterior ao progresso conhecido | Só mantém a página dirty quando a publicação original exigiria essa espera adicional. Se todos terminaram, a publicação original limpa a página normalmente. |
 
 Qualquer recusa devolve `false` e mantém o readback original. A obtenção de uma
 vista host pode mapear uma alocação existente; não muda a autoridade dos bytes.
+
+Com `KYTY_DS_SRT_WAIT_EXACT_WRITER=1`, o caminho também admite um escritor
+ainda em execução cujo command buffer já fechou. A publicação da página precisa
+depender de um tick estritamente posterior a esse escritor. O scheduler espera
+pelo escritor exato sem submeter o command buffer aberto. É indispensável provar
+a alocação coerente e obter a vista host antes da espera. Se um byte do pedido
+depende do tick corrente, a operação segue pelo readback completo. A opção
+permanece desligada até haver resultado de gameplay.
 
 ## Escritores, visibilidade e threads
 
@@ -63,8 +73,10 @@ intercalar uma nova inserção feita por essa própria thread. A recusa de qualq
 callback pendente é conservadora e também cobre callbacks de imagem. O ledger
 de publicação por intervalo permanece como uma segunda recusa.
 
-O memcpy não chama `WriteBacking`, `NoteBackingWrite`, `Subtract`, liberação de
-proteção, `Wait`, `Flush` ou a fila de publicação. Um fault CPU posterior continua
+O memcpy conserva backing, intervalos dirty, proteção e fila de publicação.
+O modo opcional chama apenas `Wait` com um tick anterior. Nessa condição o
+scheduler espera pelo sinal e conserva o command buffer aberto, sem chamar
+`Submit` ou `BeginNext`. Um fault CPU posterior continua
 encontrando a página protegida. O caminho original publica todos os bytes GPU e,
 em um write fault, transfere a página para CPU por `TakeGpuPagesForCpu` antes de a
 escrita CPU prosseguir. Os controles preservam o valor do vizinho GPU nessa
@@ -99,8 +111,9 @@ estimativas de milissegundos economizados:
 | `SrtCompletedTry` | Pedido SRT dirty que passou pelos guards de configuração, thread e endereço. |
 | `SrtCompletedWriter` | Buffer coerente/dirty válido com escritor exato não zero e concluído. |
 | `SrtCompletedPageWait` | A publicação da página encontraria outro escritor dirty ainda pendente. |
-| `SrtCompletedRead` | Pedido efetivamente atendido na vista nativa. |
+| `SrtCompletedRead` | Pedido efetivamente atendido na vista nativa, incluindo os da espera antecipada opcional. |
 | `SrtCompletedBytes` | Bytes desses pedidos atendidos. |
+| `SrtExactWriterWait` | Subconjunto atendido depois da espera exclusiva pelo escritor anterior. |
 
 ## Teste reprodutível
 
@@ -114,7 +127,7 @@ headers já existentes. `--output-dir` conserva os resultados, logs e hashes de
 origem; sem a opção, o teste usa e remove um diretório temporário. O runner não
 usa capturas nem qualquer arquivo privado.
 
-O teste extrai os corpos atuais de `TryReadCompletedShaderBytes`, `SetWriteTick`,
+O teste extrai os corpos atuais de `TryReadShaderBytesBeforePagePublication`, `SetWriteTick`,
 `WriterTick`, `ReadBackInPlace` e da coleta de páginas de `DownloadBufferMemory`.
 Usa as implementações reais de `MemoryTracker`, `RegionManager`, `PageManager`,
 `RangeSet`, `MultiLevelPageTable` e `AddressFold`. A troca do nome da classe é a
@@ -167,7 +180,17 @@ real do sistema operacional nem medição Android.
 | `configuration_opt_out` | Opção explícita zero desabilita o candidato. |
 | `configuration_other_title` | Sem flag DS, o caminho permanece desabilitado. |
 
-Três variantes temporárias inseguras devem falhar no mesmo comparador:
-`incomplete_writer` remove a condição de conclusão; `pending_publication` ignora
-as filas de publicação; `lost_dirty_bytes` remove bytes dirty sem publicá-los.
-Elas não alteram a fonte de produção.
+Os dez controles adicionais exercitam o roteamento do leitor comum e do
+padrão, a espera pelo tick 41 em vez de 42 com o vizinho aberto ou já submetido,
+publicação posterior, escritor corrente, datas de escrita iguais, publicação
+pendente, pedido com parte ainda em voo, vista ausente e escrita corrente sem
+stamp. O comparador verifica os bytes de saída, a sequência de ticks, o estado
+do command buffer e o backing final após a publicação posterior.
+
+Quatro variantes temporárias inseguras devem falhar no comparador:
+`incomplete_writer` omite o tratamento de escritor em voo,
+`pending_publication` ignora a fase de publicação, `lost_dirty_bytes` descarta
+dirty sem publicar, e `skip_exact_wait` deixa a leitura avançar antes do tick
+do escritor. O runner recompila a fixture usando o corpo de produção.
+O teste modela os ticks e preserva a mesma política de contenção, mas a
+cobertura, a latência e a execução Vulkan dependem do aparelho.

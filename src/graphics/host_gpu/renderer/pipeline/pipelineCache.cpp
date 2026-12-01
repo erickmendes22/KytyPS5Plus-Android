@@ -212,7 +212,8 @@ bool ReadShaderScalarMemory(void*, uint64_t address, std::span<uint32_t> values)
 	const bool coherent = DsCoherentSrtEnabled() && GuestGpu::IsGpuThread();
 	const bool ok = coherent
 	    ? Libs::LibKernel::Memory::TryReadShaderResourceBacking(
-	          address, values.data(), values.size_bytes(), true)
+	          address, values.data(), values.size_bytes(), true,
+		          Libs::LibKernel::Memory::ShaderResourceRead::OrdinaryScalar)
 	    : Libs::LibKernel::Memory::TryReadBacking(
 	          address, values.data(), values.size_bytes());
 	if (!ok) {

@@ -76,10 +76,10 @@ public:
 		return m_memory_tracker.MarkCleanPagesCpuModified(Kernel::AddressFold::Fold(vaddr), size);
 	}
 	void                   ReadMemory(uint64_t vaddr, uint64_t size, bool is_write = false);
-	// Explicit serial SRT read only. Returns completed coherent native bytes to
-	// the caller without publishing backing or releasing the protected page.
-	// False has no ownership effects and retains the ordinary readback path.
-	[[nodiscard]] bool TryReadCompletedShaderBytes(uint64_t vaddr, void* data, uint64_t size);
+	// Serial SRT only. Reads coherent native bytes while preserving backing
+	// and page ownership. An opt-in may wait for a closed writer command buffer
+	// when normal publication would wait for a newer writer on the same page.
+	[[nodiscard]] bool TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* data, uint64_t size);
 	// KYTY_GUEST_READ_WAIT (live knob guest_rb; default on for Android, =0 opts out): a guest
 	// thread's read fault waits for the GPU writer of the page itself, so the GPU thread only
 	// copies the bytes (see ReadMemory).

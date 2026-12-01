@@ -1223,7 +1223,7 @@ static void ReadGuestForSrt(uint64_t vaddr, void* data, size_t size) {
 // layout, retain the original buffer read behavior and report the limitation;
 // do not silently replace the image with an arbitrary competing backing.
 bool TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,
-                                  bool image_sync) {
+                                  bool image_sync, ShaderResourceRead read_mode) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::CoherentRead);
 	vaddr = Kernel::AddressFold::Fold(vaddr);
 	bool image_publication_attempted = false;
@@ -1235,7 +1235,9 @@ bool TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,
 		auto& buffers = renderer.GetBufferCache();
 		const auto dirty_generation = buffers.GpuDirtyGeneration();
 		if (buffers.HasGpuDirtyBytes(vaddr, size)) {
-			if (buffers.TryReadCompletedShaderBytes(vaddr, data, size)) return true;
+			// Branch and specialization readers retain their usual page publication.
+			if (read_mode == ShaderResourceRead::OrdinaryScalar &&
+			    buffers.TryReadShaderBytesBeforePagePublication(vaddr, data, size)) return true;
 			static std::atomic_uint32_t dirty_buffer {0};
 			const auto n = dirty_buffer.fetch_add(1u, std::memory_order_relaxed) + 1u;
 			if (n <= 12u || (n & (n - 1u)) == 0u) {

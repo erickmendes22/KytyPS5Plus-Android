@@ -10,7 +10,7 @@ An isolated temporary directory is used unless --output-dir is specified.
 
 The fixture uses real MemoryTracker, RegionManager, PageManager, RangeSet,
 MultiLevelPageTable and AddressFold. It extracts the complete production
-SetWriteTick, WriterTick, ReadBackInPlace and TryReadCompletedShaderBytes bodies,
+SetWriteTick, WriterTick, ReadBackInPlace and TryReadShaderBytesBeforePagePublication bodies,
 plus the page collector from DownloadBufferMemory. GPU execution, native bytes,
 guest backing, protection syscalls, buffer slots and scheduler are modeled.
 This proves host decisions/ownership effects, not Vulkan visibility or gameplay
@@ -18,8 +18,9 @@ coverage, timing or FPS. Source hashes and results are written to manifest.json.
 Preserving dirty ranges may increase ResourceMemo misses until ordinary page
 publication. The test does not measure this tradeoff or relax clean/strict reads.
 
-Three mutations must fail: accepting an incomplete writer, ignoring pending
-publication, and discarding unpublished dirty bytes. Sources stay untouched.
+Four mutations must fail: accepting an incomplete writer, ignoring pending
+publication, discarding unpublished dirty bytes, and copying before the closed
+writer wait. Sources stay untouched.
 """
 
 import argparse
@@ -27,6 +28,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import tempfile
@@ -65,14 +67,33 @@ def run(args, output):
     repo = Path(__file__).resolve().parents[2]
     cpp = repo / "src/graphics/host_gpu/renderer/cache/bufferCache.cpp"
     source = cpp.read_text(encoding="utf-8")
+    memory = repo / "src/kernel/memory.cpp"
+    memory_header = memory.with_suffix(".h")
+    pipeline = repo / "src/graphics/host_gpu/renderer/pipeline/pipelineCache.cpp"
+    header = memory_header.read_text(encoding="utf-8")
+    read_mode, = re.findall(r"enum class ShaderResourceRead \{[^{}]+\};", header)
+    default_mode, = re.findall(r"ShaderResourceRead read = (ShaderResourceRead::\w+)", header)
+    resource_reader = extract(memory.read_text(encoding="utf-8"),
+                              "bool TryReadShaderResourceBacking(",
+                              "\nbool TryReadCleanShaderResourceBacking(")
+    # Compile the real dispatch guard with the same cache body below. Other
+    # ownership decisions and legacy publication are exercised by the fixture.
+    dispatch, = re.findall(
+        r"if \(read_mode[^;{}]+TryReadShaderBytesBeforePagePublication[^;{}]+;",
+        resource_reader)
+    pipeline_source = pipeline.read_text(encoding="utf-8")
+    reader = extract(pipeline_source, "bool ReadShaderScalarMemory(", "\n// A clean VkBuffer")
+    scalar_policy = "ShaderResourceRead::OrdinaryScalar"
+    if reader.count(scalar_policy) != 1 or pipeline_source.count(scalar_policy) != 1:
+        raise ValueError("Only the ordinary scalar reader should opt in")
     boundaries = {
         "SetWriteTick": ("void BufferCache::SetWriteTick", "\nuint64_t BufferCache::WriterTick"),
         "WriterTick": ("uint64_t BufferCache::WriterTick", "\nnamespace {\n\n// VK_EXT_device_fault"),
         "ReadBackInPlace": (
             "Common::PerfStats::ReadbackMode\nBufferCache::ReadBackInPlace",
             "\nbool BufferCache::ShaderWriteRetickEnabled"),
-        "TryReadCompletedShaderBytes": (
-            "bool BufferCache::TryReadCompletedShaderBytes", "\nvoid BufferCache::ReadMemory"),
+        "TryReadShaderBytesBeforePagePublication": (
+            "bool BufferCache::TryReadShaderBytesBeforePagePublication", "\nvoid BufferCache::ReadMemory"),
     }
     parts = {name: extract(source, *boundary) for name, boundary in boundaries.items()}
     download = extract(source, "bool BufferCache::DownloadBufferMemory",
@@ -80,8 +101,14 @@ def run(args, output):
     prefix = download[download.index("{") + 1:download.index("\n\tif (copies.empty())")]
     collector = ("std::vector<vk::BufferCopy> Harness::CollectPage(uint64_t vaddr,uint64_t size) {"
                  + prefix + "\nreturn copies;\n}")
+    route = (
+        f"{read_mode}\n"
+        f"bool FastReadForKernel(Harness& buffers, uint64_t vaddr, void* data, uint64_t size,"
+        f" ShaderResourceRead read_mode = {default_mode}) {{\n"
+        f"{dispatch}\nreturn false;\n}}"
+    )
     extracted = "\n\n".join(body.replace("BufferCache::", "Harness::")
-                             for body in parts.values()) + "\n\n" + collector + "\n"
+                             for body in parts.values()) + "\n\n" + collector + route + "\n"
     output.mkdir(parents=True, exist_ok=True)
     (output / "cmake_config.h").write_text(CONFIG, encoding="utf-8")
     fixture = Path(__file__).with_name("completed_shader_read_fixture.cpp")
@@ -97,8 +124,8 @@ def run(args, output):
     variants = {
         "production": extracted,
         "incomplete_writer": replace_once(
-            extracted, "if (writer == 0 || writer > known) return false;",
-            "if (writer == 0) return false;"),
+            extracted, "const bool wait_for_writer = writer > known;",
+            "const bool wait_for_writer = false;"),
         "pending_publication": replace_once(
             extracted,
             "if (m_scheduler.HasOutstandingPriorityOperations() ||\n\t    HasPendingBackingPublication(vaddr, size)) return false;",
@@ -107,6 +134,9 @@ def run(args, output):
             extracted, "std::memcpy(data, view.data() + offset, static_cast<size_t>(size));",
             "std::memcpy(data, view.data() + offset, static_cast<size_t>(size));\n"
             "\tm_gpu_modified_ranges.Subtract(vaddr, size);"),
+        "skip_exact_wait": replace_once(
+            extracted, "m_scheduler.Wait(writer);\n\t\tUfcPerf::NoteFastPath",
+            "UfcPerf::NoteFastPath"),
     }
     results = {}
     controls = 0
@@ -118,7 +148,12 @@ def run(args, output):
                                       stderr=subprocess.STDOUT, timeout=120)
         if compiled.returncode:
             raise RuntimeError(f"Compile failed: {output / (name + '-compile.log')}")
-        argv_cases = [[], ["--disabled"], ["--other-title"]] if name == "production" else [[]]
+        if name == "production":
+            argv_cases = [[], ["--disabled"], ["--other-title"], ["--submitted-writer"]]
+        elif name == "skip_exact_wait":
+            argv_cases = [["--submitted-writer"]]
+        else:
+            argv_cases = [[]]
         rows = []
         (output / (name + "-results.log")).write_text("", encoding="utf-8")
         for argv in argv_cases:
@@ -140,9 +175,9 @@ def run(args, output):
         print(name + ": " + ("PASS" if name == "production" else "rejected as required"), flush=True)
     # Leave the exact production body available when an output directory is kept.
     (output / "production-extract.inc").write_text(extracted, encoding="utf-8")
-    if controls != 40:
-        raise RuntimeError(f"Expected 40 production controls, observed {controls}")
-    sources = [cpp, fixture, Path(__file__).resolve(), *units, repo / "src/graphics/host_gpu/memoryTracker.h",
+    if controls != 50:
+        raise RuntimeError(f"Expected 50 production controls, observed {controls}")
+    sources = [cpp, memory, memory_header, pipeline, fixture, Path(__file__).resolve(), *units, repo / "src/graphics/host_gpu/memoryTracker.h",
                repo / "src/graphics/host_gpu/pageManager.h", repo / "src/graphics/host_gpu/regionManager.h",
                repo / "src/graphics/host_gpu/rangeSet.h", repo / "src/kernel/addressFold.h",
                repo / "src/graphics/host_gpu/renderer/cache/multiLevelPageTable.h"]
@@ -156,7 +191,7 @@ def run(args, output):
         "scope": "Production host control flow with real tracker/index/folding. GPU, scheduler, native/backing/protection modeled. No device timing or gameplay coverage.",
     }
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print("40 controls passed; three unsafe mutations rejected; no Android timing or coverage claim.")
+    print(f"{controls} controls passed; {len(variants) - 1} unsafe mutations rejected.")
 
 
 def main():

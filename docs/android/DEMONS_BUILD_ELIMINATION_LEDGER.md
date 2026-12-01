@@ -28,9 +28,11 @@ Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 - Recusas repetidas aumentaram o custo host de alguns agrupamentos em 6–9%.
   Os agrupamentos novos são opt-in. O padrão permite medir o readback concluído
   com os acessores inline. A aceitação de desempenho depende de captura pareada.
-- Compilação, assinatura, auditoria do binário e identidade final do APK
-  pendentes. Próxima decisão: confirmar cobertura, equivalência visual e menor
-  tempo total por flip com a mesma cena e configuração.
+- Checkpoint `eb7ed70` publicado sem disparar APK. A revisão seguinte separa
+  branch e especialização do readback escalar e testa a espera pelo produtor
+  anterior, com o novo caso opt-in. Cinquenta controles e quatro mutações
+  exercitam o contrato local. A captura anterior não identifica o último
+  escritor de cada pedido, de modo que nenhum ganho na cena foi medido.
 
 [Provas públicas, caminhos dos testes e limites](DEMONS_807_RESOURCE_REVIEW.md).
 

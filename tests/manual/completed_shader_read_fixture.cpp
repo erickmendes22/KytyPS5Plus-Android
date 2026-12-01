@@ -57,7 +57,7 @@ void Count(Counter,uint64_t=1){}
 namespace GuestGpu {bool on_gpu=true;bool IsGpuThread(){return on_gpu;}}
 namespace GpuPipeline {bool enabled=false,created=false;bool Enabled(){return enabled;}void* BackIfCreated(){return created?&created:nullptr;}}
 namespace UfcPerf {
-enum class FastPath { SrtCompletedTry,SrtCompletedWriter,SrtCompletedPageWait,SrtCompletedRead,SrtCompletedBytes,Count };
+enum class FastPath { SrtCompletedTry,SrtCompletedWriter,SrtCompletedPageWait,SrtCompletedRead,SrtCompletedBytes,SrtExactWriterWait,Count };
 std::array<uint64_t,static_cast<size_t>(FastPath::Count)> counts{};
 void NoteFastPath(FastPath path,uint64_t n=1){counts[static_cast<size_t>(path)]+=n;}
 }
@@ -136,7 +136,7 @@ struct Harness {
  uint64_t WriterTick(uint64_t,uint64_t)const;
  Common::PerfStats::ReadbackMode ReadBackInPlace(Buffer&,const std::vector<std::pair<uint64_t,uint64_t>>&,uint64_t);
  std::vector<vk::BufferCopy> CollectPage(uint64_t,uint64_t);
- bool TryReadCompletedShaderBytes(uint64_t,void*,uint64_t);
+ bool TryReadShaderBytesBeforePagePublication(uint64_t,void*,uint64_t);
  void Write(uint64_t offset,uint32_t value,uint64_t tick){
   const auto addr=Buffer::Base+offset;
   m_gpu_modified_ranges.Add(addr,4);
@@ -160,7 +160,7 @@ struct Harness {
  }
  // The actual candidate method below is extracted unchanged from production.
  bool ExactCompleted(uint64_t offset,uint64_t size,void* output,bool explicit_srt=true){
-  return explicit_srt&&TryReadCompletedShaderBytes(Buffer::Base+offset,output,size);
+  return explicit_srt&&TryReadShaderBytesBeforePagePublication(Buffer::Base+offset,output,size);
  }
  uint32_t Back(uint64_t off)const{uint32_t x;std::memcpy(&x,backing.data()+off,4);return x;}
  std::vector<std::pair<uint64_t,uint64_t>> Dirty()const{
@@ -203,10 +203,60 @@ static void CoreCase(uint32_t value,bool cpu_overwrite,bool guest_fault){
  const char* mode=cpu_overwrite?"cpu_overwrite":guest_fault?"guest_fault":"direct";
  std::printf("{\"case\":\"completed_exact_%u_%s\",\"baseline_wait_tick\":42,\"candidate_waits\":0,\"read_value\":%u,\"status\":\"pass\"}\n",value,mode,got);
 }
+static void SubmittedWriterCases() {
+ const auto address=Buffer::Base+64;
+ for (const bool neighbor_submitted : {false, true}) {
+  Harness baseline, candidate;
+  baseline.m_scheduler.current=candidate.m_scheduler.current=neighbor_submitted?43:42;
+  Setup(baseline,0x12345678,41);
+  Setup(candidate,0x12345678,41);
+  baseline.OldRead(64,4);
+  const auto dirty=candidate.Dirty();
+  const auto protection_before=protection_calls;
+  uint32_t value=0;
+  Check(candidate.ExactCompleted(64,4,&value)&&value==baseline.Back(64),
+        "closed writer must be waited before copying its coherent bytes");
+  Check(candidate.m_scheduler.waits==std::vector<uint64_t>{41},
+        "exact read waited for more than its own writer");
+  Check(baseline.m_scheduler.waits==std::vector<uint64_t>{42},
+        "baseline read did not wait for the whole page");
+  Check(candidate.m_scheduler.current==(neighbor_submitted?43u:42u),
+        "a read of a closed writer submitted the current command buffer");
+  Check(candidate.Dirty()==dirty&&candidate.publications.empty()&&protection_calls==protection_before,
+        "exact wait changed publication, ownership or protection");
+  candidate.OldRead(64,4);
+  Check(candidate.backing==baseline.backing&&candidate.Dirty()==baseline.Dirty(),
+        "later guest publication diverged");
+  std::printf("{\"case\":\"exact_wait_neighbor_%s\",\"baseline_tick\":42,\"candidate_tick\":41,\"status\":\"pass\"}\n",
+              neighbor_submitted?"submitted":"open");
+ }
+
+ for (const auto mode : {0,1,2,3,4,5}) {
+  Harness h;
+  Setup(h,0x12345678,mode==0?42:41);
+  uint64_t size=4;
+  if(mode==1)h.SetWriteTick(Buffer::Base+192,Buffer::Base+196,41);
+  if(mode==2)h.pending_publication=true;
+  if(mode==3){h.Write(68,0xff00ff00,42);size=8;}
+  if(mode==4)h.buffer.host_visible=false;
+  if(mode==5)h.m_pending_writes.emplace_back(address,address+4);
+  uint64_t value=0;
+  Check(!h.ExactCompleted(64,size,&value)&&h.m_scheduler.waits.empty(),
+        "exact wait admitted a current writer, invalid view, pending publication or page with no benefit");
+  std::printf("{\"case\":\"exact_wait_refused_%d\",\"status\":\"pass\"}\n",mode);
+ }
+}
+
 int main(int argc,char** argv){
  try{
   setenv("KYTY_DS_BVH_SRT_COHERENCE","1",1);
   unsetenv("KYTY_DS_SRT_COMPLETED_READ");
+  unsetenv("KYTY_DS_SRT_WAIT_EXACT_WRITER");
+  if(argc>1&&std::string_view(argv[1])=="--submitted-writer"){
+   setenv("KYTY_DS_SRT_WAIT_EXACT_WRITER","1",1);
+   SubmittedWriterCases();
+   return 0;
+  }
   if(argc>1){
    if(std::string_view(argv[1])=="--disabled")setenv("KYTY_DS_SRT_COMPLETED_READ","0",1);
    else unsetenv("KYTY_DS_BVH_SRT_COHERENCE");
@@ -217,6 +267,22 @@ int main(int argc,char** argv){
    return 0;
   }
   for(uint32_t value:{0u,0x12345678u,0xffffffffu})for(int mode=0;mode<3;++mode)CoreCase(value,mode==1,mode==2);
+  {
+   Harness h;Setup(h);uint32_t word=0;
+   Check(!FastReadForKernel(h,Buffer::Base+64,&word,4)&&h.m_scheduler.waits.empty(),
+         "the default branch/specialization reader entered the ordinary SRT shortcut");
+   h.OldRead(64,4);
+   Check(h.Back(64)==0x12345678&&h.m_scheduler.waits==std::vector<uint64_t>{42},
+         "the default reader lost full publication");
+   std::puts("{\"case\":\"kernel_default_read_keeps_publication\",\"status\":\"pass\"}");
+  }
+  {
+   Harness h;Setup(h);uint32_t word=0;
+   Check(FastReadForKernel(h,Buffer::Base+64,&word,4,ShaderResourceRead::OrdinaryScalar)&&
+             word==0x12345678&&h.m_scheduler.waits.empty()&&h.publications.empty(),
+         "the ordinary reader lost access to already completed bytes");
+   std::puts("{\"case\":\"kernel_ordinary_scalar_uses_exact_bytes\",\"status\":\"pass\"}");
+  }
   for(int reason=0;reason<22;++reason){
    static constexpr const char* names[]={
     "own_writer_unfinished","own_write_unstamped","noncoherent_allocation",
@@ -266,10 +332,10 @@ int main(int argc,char** argv){
   }
   {
    Harness h;Setup(h);uint32_t got=0;
-   Check(h.TryReadCompletedShaderBytes(Buffer::Base+64+Kernel::AddressFold::kFoldSize,&got,4),"folded exact address refused");
+   Check(h.TryReadShaderBytesBeforePagePublication(Buffer::Base+64+Kernel::AddressFold::kFoldSize,&got,4),"folded exact address refused");
    Check(got==0x12345678,"folded exact address wrong value");
-   Check(!h.TryReadCompletedShaderBytes(UINT64_MAX-1,&got,4),"wrapped address admitted");
-   Check(!h.TryReadCompletedShaderBytes(Kernel::AddressFold::kFoldSize-1,&got,4),"cross-fold span admitted");
+   Check(!h.TryReadShaderBytesBeforePagePublication(UINT64_MAX-1,&got,4),"wrapped address admitted");
+   Check(!h.TryReadShaderBytesBeforePagePublication(Kernel::AddressFold::kFoldSize-1,&got,4),"cross-fold span admitted");
    std::puts("{\"case\":\"folded_and_invalid_spans\",\"status\":\"pass\"}");
   }
   {
@@ -323,6 +389,6 @@ int main(int argc,char** argv){
    Check(h.Back(64)==0x12345678&&h.m_scheduler.waits==std::vector<uint64_t>{42},"replacement copy fallback lost its wait");
    std::puts("{\"case\":\"pending_buffer_migration\",\"status\":\"pass\"}");
   }
-  std::puts("readback dependency repro: 38 production-body controls passed; modeled GPU, no device timing");
+  std::puts("readback dependency repro: default controls passed; modeled GPU, no device timing");
  }catch(const std::exception& e){std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}
 }

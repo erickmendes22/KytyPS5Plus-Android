@@ -125,8 +125,10 @@ bool                   TryReadBufferBacking(uint64_t vaddr, void* data, uint64_t
 // GPU-command-thread resource-table read for titles whose scalar descriptors can be
 // produced by prior GPU image or buffer passes. Reconciles an unambiguous native
 // image owner before reading dirty buffer bytes; never guesses an image alias.
-bool                   TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,
-                                                    bool image_sync);
+enum class ShaderResourceRead { PublishPage, OrdinaryScalar };
+bool                   TryReadShaderResourceBacking(
+    uint64_t vaddr, void* data, uint64_t size, bool image_sync,
+    ShaderResourceRead read = ShaderResourceRead::PublishPage);
 // Like TryReadBufferBacking, but fails instead of reading back GPU-written bytes (no GPU wait).
 bool                   TryReadCleanBufferBacking(uint64_t vaddr, void* data, uint64_t size);
 bool                   TryReadCleanShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size);

@@ -964,7 +964,7 @@ uint64_t BufferCache::PrepareGuestRead(uint64_t vaddr, uint64_t size) {
 	return writer;
 }
 
-bool BufferCache::TryReadCompletedShaderBytes(uint64_t vaddr, void* data, uint64_t size) {
+bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* data, uint64_t size) {
 	static const bool enabled = [] {
 		const char* option = std::getenv("KYTY_DS_SRT_COMPLETED_READ");
 		if (option != nullptr) return option[0] == '1' && option[1] == '\0';
@@ -998,28 +998,50 @@ bool BufferCache::TryReadCompletedShaderBytes(uint64_t vaddr, void* data, uint64
 	if (!buffer.IsCoherent() || !buffer.IsInBounds(vaddr, size) ||
 	    !m_memory_tracker.IsRegionGpuModified(vaddr, size)) return false;
 
-	const std::shared_lock dirty_lock(m_gpu_modified_mutex);
+	std::shared_lock dirty_lock(m_gpu_modified_mutex);
 	if (!m_gpu_modified_ranges.Contains(vaddr, size)) return false;
 	const auto known = m_scheduler.GetMasterSemaphore().KnownGpuTick();
 	const auto writer = WriterTick(vaddr, vaddr + size);
 	// WriterTick includes pending shader writes and buffer migration copies.
 	// Missing/pruned entries are deliberately not sufficient for this path.
-	if (writer == 0 || writer > known) return false;
-	UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCompletedWriter);
+	if (writer == 0) return false;
+	const bool wait_for_writer = writer > known;
+	if (wait_for_writer) {
+		static const bool wait_submitted = [] {
+			const char* option = std::getenv("KYTY_DS_SRT_WAIT_EXACT_WRITER");
+			return option != nullptr && option[0] == '1' && option[1] == '\0';
+		}();
+		// The open command buffer must never be submitted by this path. Wait
+		// only for an earlier writer whose command buffer has already closed.
+		if (!wait_submitted || writer >= m_scheduler.CurrentTick()) return false;
+	} else {
+		UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCompletedWriter);
+	}
 
 	// Ordinary readback publishes all dirty bytes of the page before releasing
 	// its protection. Avoid that wait only if another dirty range needs a newer
 	// tick; otherwise publish normally so repeated SRT reads become clean.
+	const auto required_tick = std::max(known, writer);
 	uint64_t page_writer = 0;
 	m_gpu_modified_ranges.ForEachInRange(page, PageSize, [&](uint64_t begin, uint64_t end) {
-		if (page_writer <= known) page_writer = std::max(page_writer, WriterTick(begin, end));
+		if (page_writer <= required_tick) page_writer = std::max(page_writer, WriterTick(begin, end));
 	});
-	if (page_writer <= known) return false;
+	if (page_writer <= required_tick) return false;
 	UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCompletedPageWait);
 
 	const auto view = buffer.ReadbackView();
 	const auto offset = buffer.Offset(vaddr);
 	if (offset > view.size() || size > view.size() - offset) return false;
+	if (wait_for_writer) {
+		// Ownership cannot change on this serial GPU thread during the wait.
+		// The submission thread advances only the already closed command buffer.
+		dirty_lock.unlock();
+		const auto site = Common::PerfStats::CurrentWaitSite();
+		const Common::PerfStats::ScopedWaitSite wait_site(
+		    site == Common::PerfStats::Wait::SemOther ? Common::PerfStats::Wait::SemDownload : site);
+		m_scheduler.Wait(writer);
+		UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtExactWriterWait);
+	}
 	// Submit ends with the targeted-readback host barrier. Its completed writer
 	// and coherent mapping make these exact bytes visible without invalidation.
 	// Keep every dirty interval, pending writer and protected page unchanged:
