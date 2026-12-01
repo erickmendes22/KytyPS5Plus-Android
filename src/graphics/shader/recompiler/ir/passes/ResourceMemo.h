@@ -66,6 +66,8 @@ private:
 		ResourceSnapshot       snapshot;
 		ResourceSpecialization specialization;
 		bool                   referenced = false; // hit since the clock hand last passed
+		uint8_t                clean_retry = 0; // per key, after an actual clean-reader refusal
+		uint8_t                clean_refusals = 0;
 		std::vector<DescriptorValue> value_raw;    // raw values of the value sources
 		std::vector<uint8_t>         value_active; // active sources of the walk (empty = all)
 	};

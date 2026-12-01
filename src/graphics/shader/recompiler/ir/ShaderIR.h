@@ -904,6 +904,9 @@ struct ResourcePlan {
 	uint64_t                      shader_hash     = 0;
 	uint32_t                      user_data_base  = 0;
 	uint32_t                      user_data_count = 64;
+	// Only extracted plans can narrow the exact key. Retained GetUserData
+	// instructions include both sides of branches and descriptor address inputs.
+	uint64_t                      resource_user_data_mask = UINT64_MAX;
 	std::list<Inst>                     value_storage;
 	std::vector<MemoryInfo>             memory_info;
 	std::vector<DescriptorSource>       descriptor_sources;
@@ -925,6 +928,7 @@ struct ResourcePlan {
 	};
 	// Indexed by SRT slot; populated only for exact scalar address reads.
 	std::vector<DirectAddressRead>       srt_direct_reads;
+	bool                                srt_has_nested_address = false;
 	SrtArithmeticProgram               srt_arithmetic;
 	std::vector<uint8_t>                sources_outside_blocks;
 	std::unordered_map<const Inst*, std::vector<uint32_t>> control_phi_predecessors;

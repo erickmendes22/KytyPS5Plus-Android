@@ -1010,6 +1010,12 @@ struct PipelineCache::ProgramCache {
 		}();
 		if (exact_memo && DemonsCausalMatrix::Mode() == DemonsCausalMatrix::Control &&
 		    DsCoherentSrtEnabled() && GuestGpu::IsGpuThread()) {
+			static const bool project_user_data = [] {
+				const char* value = std::getenv("KYTY_DS_SRT_PROJECT_USER_DATA");
+				return value != nullptr && value[0] == '1' && value[1] == '\0';
+			}();
+			// ShaderParams owns the copied SGPRs for this call.
+			runtime.project_exact_user_data = project_user_data;
 			runtime.read_clean_memory = ReadShaderCleanReplay;
             runtime.read_clean_run = +[](void*, uint64_t addr, std::span<uint32_t> words) {
                 return !words.empty() && Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(

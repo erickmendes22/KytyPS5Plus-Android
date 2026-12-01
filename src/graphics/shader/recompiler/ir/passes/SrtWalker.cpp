@@ -132,7 +132,7 @@ void HostRead(uint64_t address, void* data, size_t size) {
 }
 
 void NoteUserDataRead(size_t index) {
-	// Exact memo keys already contain every user-data word.
+	// Exact keys already cover every retained GetUserData operand.
 	if (t_read_log != nullptr && t_read_log->merge_adjacent) t_read_log->NoteUserData(index);
 }
 
@@ -226,32 +226,31 @@ SrtRuntime ScopedSrtReadLog::Runtime() const {
 }
 
 bool SrtReadLogMatches(const SrtReadLog& log, const SrtRuntime& runtime,
-                       const CleanSrtReplayPlan* compiled) {
+                       const CleanSrtReplayPlan* compiled, bool* clean_read_refused) {
 	if (!log.complete) return false;
 	if (runtime.read_clean_memory != nullptr) {
-        if (compiled != nullptr && compiled->valid && runtime.read_clean_run != nullptr) {
-            return MatchCompiledCleanSrtLog(log, *compiled,
-                [&](uint64_t address, std::span<uint32_t> words) {
-                    return runtime.read_clean_memory(runtime.userdata, address, words);
-                }, [&](uint64_t address, uint64_t bytes) {
-                    return runtime.mapped != nullptr && runtime.mapped(address, bytes);
-                }, [&](uint64_t address, std::span<uint32_t> words) {
-                    using namespace ::Libs::Graphics::UfcPerf;
-                    NoteFastPath(FastPath::MemoWideAttempts);
-                    const bool ok = runtime.read_clean_run(runtime.userdata, address, words);
-                    if (ok) {
-                        NoteFastPath(FastPath::MemoWideReads);
-                        NoteFastPath(FastPath::MemoWideWords, words.size());
-                    }
-                    return ok;
-                });
-        }
-		return MatchCleanSrtLog(log,
-		    [&](uint64_t address, std::span<uint32_t> words) {
-		        return runtime.read_clean_memory(runtime.userdata, address, words);
-		    }, [&](uint64_t address, uint64_t bytes) {
-		        return runtime.mapped != nullptr && runtime.mapped(address, bytes);
-		    });
+		const auto read = [&](uint64_t address, std::span<uint32_t> words) {
+			const bool ok = runtime.read_clean_memory(runtime.userdata, address, words);
+			if (!ok && clean_read_refused) *clean_read_refused = true;
+			return ok;
+		};
+		const auto mapped = [&](uint64_t address, uint64_t bytes) {
+			return runtime.mapped != nullptr && runtime.mapped(address, bytes);
+		};
+		if (compiled != nullptr && compiled->valid && runtime.read_clean_run != nullptr) {
+			return MatchCompiledCleanSrtLog(log, *compiled, read, mapped,
+			    [&](uint64_t address, std::span<uint32_t> words) {
+				    using namespace ::Libs::Graphics::UfcPerf;
+				    NoteFastPath(FastPath::MemoWideAttempts);
+				    const bool ok = runtime.read_clean_run(runtime.userdata, address, words);
+				    if (ok) {
+					    NoteFastPath(FastPath::MemoWideReads);
+					    NoteFastPath(FastPath::MemoWideWords, words.size());
+				    }
+				    return ok;
+			    });
+		}
+		return MatchCleanSrtLog(log, read, mapped);
 	}
 	thread_local std::vector<uint32_t> scratch;
 	for (const auto& entry: log.entries) {
@@ -1024,6 +1023,7 @@ void CompileSrtWalker(ResourcePlan& program) {
 	// Decode immutable operands once. Unlike the native host-only walk below,
 	// this also works with a coherent callback and preserves SRT slot order.
 	program.srt_direct_reads.clear();
+	program.srt_has_nested_address = false;
 	for (size_t slot = 0; slot < program.srt_reads.size(); ++slot) {
 		const auto* inst = program.srt_reads[slot].value.ResolveInstruction();
 		if (inst == nullptr || inst->GetOpcode() != ValueOpcode::LoadAddressU32 ||
@@ -1041,6 +1041,8 @@ void CompileSrtWalker(ResourcePlan& program) {
 		direct = {inst, handle->Arg(0), handle->Arg(1), relative};
 		const auto* lo = direct.low.Resolve().TryInstruction();
 		const auto* hi = direct.high.Resolve().TryInstruction();
+		program.srt_has_nested_address |= (lo && lo->GetOpcode() == ValueOpcode::LoadAddressU32) ||
+		                                 (hi && hi->GetOpcode() == ValueOpcode::LoadAddressU32);
 		direct.result_slot = inst->EvaluationIndex(program.evaluation_value_count);
 		if (lo) direct.low_slot = lo->EvaluationIndex(program.evaluation_value_count);
 		if (hi) direct.high_slot = hi->EvaluationIndex(program.evaluation_value_count);
@@ -1337,6 +1339,20 @@ bool SrtWalker::EvaluateWide(Value value, uint64_t& result,
 		}
 		index = inst->EvaluationIndex(m_program.evaluation_value_count);
 	}
+	return EvaluateSlot(index, result, [&](uint64_t& out) {
+		// Decide before executing any operand. Crossing the stack budget uses the
+		// original evaluator with the same memo; no completed prefix is restarted.
+		const auto arithmetic = m_arithmetic != nullptr && *m_arithmetic_budget < SrtArithmeticProgram::MaxReentry
+		    ? m_arithmetic->Root(index) : SrtArithmeticProgram::NoNode;
+		return direct != nullptr && direct->inst == inst && m_active_mask.IsEmpty()
+		    ? EvaluateDirectAddress(*direct, out)
+		    : arithmetic != SrtArithmeticProgram::NoNode ? EvaluateArithmetic(arithmetic, out)
+		                                                : EvaluateInst(*inst, out);
+	});
+}
+
+template<class Compute>
+bool SrtWalker::EvaluateSlot(uint32_t index, uint64_t& result, Compute&& compute) {
 	if (index >= m_context.values.size()) {
 		m_context.values.resize(m_program.evaluation_value_count);
 	}
@@ -1353,14 +1369,7 @@ bool SrtWalker::EvaluateWide(Value value, uint64_t& result,
 	}
 	m_context.values[index].generation = m_context.generation | 1u;
 	uint64_t out = 0;
-	// Decide before executing any operand. Crossing the stack budget uses the
-	// original evaluator with the same memo; no completed prefix is restarted.
-	const auto arithmetic = m_arithmetic != nullptr && *m_arithmetic_budget < SrtArithmeticProgram::MaxReentry
-	    ? m_arithmetic->Root(index) : SrtArithmeticProgram::NoNode;
-	const bool evaluated = direct != nullptr && direct->inst == inst && m_active_mask.IsEmpty()
-	    ? EvaluateDirectAddress(*direct, out)
-	    : arithmetic != SrtArithmeticProgram::NoNode ? EvaluateArithmetic(arithmetic, out)
-	                                                : EvaluateInst(*inst, out);
+	const bool evaluated = compute(out);
 	// Recursive evaluation may grow the dense memo vector.
 	auto& memo = m_context.values[index];
 	if (!evaluated) {
@@ -2267,6 +2276,15 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 #endif
 		// A table the native walk rejects (e.g. a null pointer) falls back to the evaluator.
 	}
+	static const bool ordered_flat = [] {
+		const char* v = std::getenv("KYTY_DS_SRT_ORDERED_FLAT");
+		return v && v[0] == '1' && v[1] == '\0';
+	}();
+	// Direct-only plans already batch cheaply. Keep the separate dispatch
+	// for the nested tables that benefit when their individual reads run.
+	const bool use_coherent_slots = ordered_flat && m_program.srt_has_nested_address &&
+	                                m_runtime.read_clean_memory != nullptr &&
+	                                m_runtime.read_memory != nullptr && m_active_mask.IsEmpty();
 	const auto refresh = [&](uint32_t slot) {
 		if (slot >= m_program.srt_reads.size()) return false;
 		const auto& read = m_program.srt_reads[slot];
@@ -2286,7 +2304,15 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 			const auto& direct = m_program.srt_direct_reads[slot];
 			if (direct.inst != nullptr) {
 				uint64_t wide = 0;
-				if (!evaluator.EvaluateWide(read.value, wide, &direct)) return false;
+				// Execute the predecoded slot at its original position. It
+				// still uses the ordinary mapping/ownership reader, including
+				// any required publication and zero/failure semantics.
+				const bool ok = use_coherent_slots
+				    ? EvaluateSlot(direct.result_slot, wide, [&](uint64_t& out) {
+				        return EvaluateDirectAddress(direct, out);
+				      })
+				    : evaluator.EvaluateWide(read.value, wide, &direct);
+				if (!ok) return false;
 				flat[read.flat_offset] = static_cast<uint32_t>(wide);
 				return true;
 			}

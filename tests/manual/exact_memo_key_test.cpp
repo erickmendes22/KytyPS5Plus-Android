@@ -8,12 +8,13 @@
 
 using Libs::Graphics::ShaderRecompiler::IR::ExactMemoKey;
 
-// Independent oracle: the previous ResourceMemo::BuildKey serialization and
-// HashWords implementation. Keep it separate from the view's implementation.
+// Independent oracle: the full layout and a linear scan for a projected key.
 static std::vector<uint32_t> ReferenceKey(const ExactMemoKey& input) {
     std::vector<uint32_t> key;
     key.push_back(static_cast<uint32_t>(input.user_data.size()));
-    key.insert(key.end(), input.user_data.begin(), input.user_data.end());
+    for (size_t i = 0; i < input.user_data.size(); ++i)
+        if (!input.IsProjected() || ((input.user_data_mask >> i) & 1u))
+            key.push_back(input.user_data[i]);
     key.push_back(static_cast<uint32_t>(input.shader_base));
     key.push_back(static_cast<uint32_t>(input.shader_base >> 32u));
     key.push_back(static_cast<uint32_t>(input.indirect_args_address));
@@ -40,13 +41,21 @@ int main() {
     for (size_t trial = 0; trial < 200000; ++trial) {
         for (auto& word : user) word = static_cast<uint32_t>(random());
         for (auto& word : groups) word = static_cast<uint32_t>(random());
-        const ExactMemoKey view{std::span(user).first(trial % 65u), random(), random(),
-                                std::span(groups).first(trial % 9u)};
+        const auto count = trial % 65u;
+        const auto present = count == 64 ? UINT64_MAX : (uint64_t{1} << count) - 1u;
+        const auto mask = trial % 2 ? random() & present : UINT64_MAX;
+        const ExactMemoKey view{std::span(user).first(count), random(), random(),
+                                std::span(groups).first(trial % 9u), mask};
         auto expected = ReferenceKey(view);
         view.Assign(stored);
         assert(stored == expected);
         assert(view.Hash() == ReferenceHash(expected));
         assert(view.Matches(expected));
+        for (size_t i = 0; i < count; ++i) {
+            user[i] ^= 1u;
+            assert(view.Matches(expected) == (view.IsProjected() && ((mask >> i) & 1u) == 0));
+            user[i] ^= 1u;
+        }
         // Equality must reject every changed word independently of hashing,
         // including sizes, both address halves and every dispatch dimension.
         for (auto& word : expected) {

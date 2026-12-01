@@ -1635,7 +1635,19 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 	}
 	CompileSrtWalker(plan);
 	// Every memo slot now, so walks only read the indices (they may run concurrently).
-	for (const auto& inst: plan.value_storage) (void)inst.EvaluationIndex(plan.evaluation_value_count);
+	plan.resource_user_data_mask = 0;
+	for (const auto& inst: plan.value_storage) {
+		(void)inst.EvaluationIndex(plan.evaluation_value_count);
+		if (inst.GetOpcode() != ValueOpcode::GetUserData) continue;
+		if (inst.NumArgs() != 1 || inst.Arg(0).GetType() != Type::ScalarReg) {
+			plan.resource_user_data_mask = UINT64_MAX;
+			continue;
+		}
+		const auto reg = RegIndex(inst.Arg(0).ScalarRegister());
+		const auto index = reg - plan.user_data_base;
+		if (reg >= plan.user_data_base && index < 64u)
+			plan.resource_user_data_mask |= uint64_t{1} << index;
+	}
 	// Match the renderer's exact-SRT policy at preparation time too: other
 	// runtimes keep empty vectors rather than retaining programs they never use.
 	static const bool exact_srt = [] {

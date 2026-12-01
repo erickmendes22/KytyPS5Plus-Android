@@ -366,6 +366,107 @@ void TestExactMemoAdmissionAndCooldown() {
   ResourceMemo::SetEnabled(false);
 }
 
+void TestExactMemoProjectsResourceUserData() {
+  using namespace Libs::Graphics::ShaderRecompiler::IR;
+
+  uint32_t tables[2]{0x11111111u, 0x22222222u};
+  auto program = SrtProgram(0);
+  auto& block = *program.blocks[0];
+  auto& address = *program.srt_reads[0].value.Instruction()->Arg(0).Instruction();
+  address.SetArg(0, Value(&block.AppendNewInst(ValueOpcode::GetUserData, {Value(ScalarReg(5))})));
+  address.SetArg(1, Value(&block.AppendNewInst(ValueOpcode::GetUserData, {Value(ScalarReg(11))})));
+  const auto plan = ExtractResourcePlan(program);
+  Check(plan.resource_user_data_mask == ((1ull << 5) | (1ull << 11)), "missing sparse address SGPR");
+  struct State {
+    uint32_t ordinary = 0, clean = 0;
+    bool refuse = false;
+  } state;
+  std::array<uint32_t, 16> user{};
+  const auto use_table = [&](size_t index) {
+    const auto pointer = reinterpret_cast<uint64_t>(&tables[index]);
+    user[5] = static_cast<uint32_t>(pointer);
+    user[11] = static_cast<uint32_t>(pointer >> 32u);
+  };
+  SrtRuntime runtime{
+      .user_data = user,
+      .read_memory = +[](void* data, uint64_t addr, std::span<uint32_t> words) {
+        ++static_cast<State*>(data)->ordinary;
+        std::memcpy(words.data(), reinterpret_cast<const void*>(addr), words.size_bytes());
+        return true;
+      },
+      .userdata = &state,
+      .mapped = +[](uint64_t, uint64_t) { return true; },
+      .read_clean_memory = +[](void* data, uint64_t addr, std::span<uint32_t> words) {
+        auto& s = *static_cast<State*>(data);
+        ++s.clean;
+        if (s.refuse) return false;
+        std::memcpy(words.data(), reinterpret_cast<const void*>(addr), words.size_bytes());
+        return true;
+      },
+      .project_exact_user_data = true};
+  ResourceMemo memo;
+  ResourceSnapshot snapshot;
+  ResourceSpecialization spec;
+  ResourceMemo::SetEnabled(true);
+  (void)ResourceMemo::TakeStats();
+  const auto check = [&](uint32_t expected, bool walks) {
+    const auto ordinary = state.ordinary;
+    Check(memo.Materialize(plan, runtime, snapshot, spec), "projected exact memo failed");
+    Check(state.ordinary == ordinary + static_cast<uint32_t>(walks),
+          "projected exact memo performed the wrong walk");
+    Check(snapshot.flattened_srt == std::vector<uint32_t>{expected}, "projected exact memo used stale bytes");
+    Check(std::ranges::equal(snapshot.user_data, user), "emitted SGPRs differ from the current draw");
+  };
+  use_table(0);
+  check(tables[0], true);
+  user[2] = 42;
+  user[15] = 99;
+  check(tables[0], false);
+  Check(state.clean == 1, "a memory-backed hit skipped validation");
+  tables[0] = 0;
+  check(0, true);
+  state.refuse = true;
+  check(0, true);
+  state.refuse = false;
+  check(0, false); // A single refusal must not delay a subsequent clean hit.
+  state.refuse = true;
+  check(0, true);
+  check(0, true); // A second consecutive refusal delays only this key.
+  state.refuse = false;
+  use_table(1);
+  check(tables[1], true);
+  check(tables[1], false);
+  use_table(0);
+  const auto clean_before_retry = state.clean;
+  user[2] = 11;
+  check(0, true);
+  Check(state.clean == clean_before_retry, "refused key kept repeating the ownership proof");
+  check(0, false);
+  const auto stats = ResourceMemo::TakeStats();
+  Check(stats.hits == 4 && stats.stale == 4 && stats.misses == 2 && stats.uncached == 1,
+        "projected key confused used and unused SGPR changes");
+
+  const auto register_plan = UserDataBufferPlan();
+  ResourceMemo register_memo;
+  const State before = state;
+  user[0] = 0x1000;
+  for (uint32_t i = 0; i < 24; ++i) {
+    user[3] = i;
+    ResourceSnapshot direct;
+    ResourceSpecialization direct_spec;
+    Check(register_memo.Materialize(register_plan, runtime, snapshot, spec) &&
+              MaterializeResources(register_plan, runtime, direct, direct_spec) &&
+              snapshot.buffers == direct.buffers && snapshot.user_data == direct.user_data && spec == direct_spec,
+          "register-only memo did not reproduce the current draw");
+  }
+  Check(state.clean == before.clean && state.ordinary == before.ordinary,
+        "a register-only hit accessed guest memory");
+  const auto register_stats = ResourceMemo::TakeStats();
+  Check(register_stats.misses == 1 && register_stats.hits == 23,
+        "register-only memo missed when only an unused SGPR changed");
+  ResourceMemo::SetEnabled(false);
+}
+
 void TestExactMemoCapturesKeyBeforeReaders() {
   using namespace Libs::Graphics::ShaderRecompiler::IR;
   uint32_t memory = 0x11223344u;
@@ -2340,6 +2441,7 @@ int main() {
   TestResourceMemoKeysOnReadUserData();
   TestResourceMemoRebasesValueWords();
   TestExactMemoAdmissionAndCooldown();
+  TestExactMemoProjectsResourceUserData();
   TestExactMemoCapturesKeyBeforeReaders();
   TestAddressUserDataIsNotAValueWord();
   TestCoherentScalarRuns();

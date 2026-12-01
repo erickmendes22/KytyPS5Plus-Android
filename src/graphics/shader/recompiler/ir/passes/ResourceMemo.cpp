@@ -322,6 +322,8 @@ void ResourceMemo::Forget(uint32_t index) {
 	}
 	entry.key.clear();
 	entry.referenced = false;
+	entry.clean_retry = 0;
+	entry.clean_refusals = 0;
 }
 
 bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runtime,
@@ -373,8 +375,15 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 			++m_exact_attempts;
 		}
 	}
+	uint64_t user_data_mask = UINT64_MAX;
+	if (exact && runtime.project_exact_user_data && runtime.read_memory != nullptr &&
+	    runtime.user_data.size() < 64u) {
+		const auto present = (uint64_t{1} << runtime.user_data.size()) - 1u;
+		const auto used = plan.resource_user_data_mask & present;
+		if (used != present) user_data_mask = used;
+	}
 	const ExactMemoKey exact_key {runtime.user_data, runtime.shader_base,
-	                              runtime.indirect_args_address, runtime.workgroup_counts};
+	                             runtime.indirect_args_address, runtime.workgroup_counts, user_data_mask};
 	if (exact) m_hash = exact_key.Hash();
 	else BuildKey(runtime);
 	uint32_t slot = NoSlot;
@@ -385,15 +394,24 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	}
 	if (slot != NoSlot) {
 		auto& entry = m_entries[slot];
-        // One-shot keys do not pay for compiling a validation program. Build
-        // it only on the first matching key and retain it with this exact log.
-        if (exact && runtime.read_clean_run != nullptr && !entry.clean_replay.compiled)
-            entry.clean_replay.Compile(entry.log);
-		if (SrtReadLogMatches(entry.log, runtime, &entry.clean_replay)) {
+		if (entry.clean_retry != 0) {
+			--entry.clean_retry;
+			Bump(g_uncached);
+			return MaterializeResources(plan, runtime, snapshot, specialization);
+		}
+		// Compile validation only on the first matching key that reads memory.
+		const bool memory_free = entry.log.complete && entry.log.entries.empty();
+		if (!memory_free && exact && runtime.read_clean_run != nullptr && !entry.clean_replay.compiled)
+			entry.clean_replay.Compile(entry.log);
+		bool refused = false;
+		if (memory_free || SrtReadLogMatches(entry.log, runtime, &entry.clean_replay,
+		                                    exact_key.IsProjected() ? &refused : nullptr)) {
+			entry.clean_refusals = 0;
 			snapshot       = entry.snapshot;
 			specialization = entry.specialization;
 			// The snapshot carries all user data, including words the walk did not read.
-			if (!exact) snapshot.user_data.assign(runtime.user_data.begin(), runtime.user_data.end());
+			if (!exact || exact_key.IsProjected())
+				snapshot.user_data.assign(runtime.user_data.begin(), runtime.user_data.end());
 			const auto rebased = exact ? RebaseResult::Same : Rebase(plan, runtime, entry, snapshot);
 			if (rebased != RebaseResult::Failed) {
 				entry.referenced = true;
@@ -408,6 +426,14 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 			Bump(g_rebase_fail);
 		} else {
 			Bump(g_stale);
+			if (refused) {
+				// Projecting the key can expose a dirty entry on every draw.
+				// Retry a one-off refusal on the next draw. Back off only
+				// after repeated refusals of this key, up to 31 opportunities.
+				entry.clean_retry = (1u << entry.clean_refusals) - 1u;
+				if (entry.clean_refusals < 5u) ++entry.clean_refusals;
+				return MaterializeResources(plan, runtime, snapshot, specialization);
+			}
 		}
 	} else {
 		if (exact && !collect) {
@@ -480,8 +506,11 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	std::swap(entry.log, m_log);
 	if (!same_read_shape) entry.clean_replay.Clear();
 	entry.snapshot       = snapshot;
+	// An exact projected hit always emits user data from the current draw.
+	if (exact_key.IsProjected()) entry.snapshot.user_data.clear();
 	entry.specialization = specialization;
 	entry.referenced     = false;
+	entry.clean_refusals = 0;
 	if (!m_classes.Empty()) {
 		// The raw values of the value sources this walk produced, to rebase from on a hit.
 		entry.value_active.assign(plan.active_sources().begin(), plan.active_sources().end());

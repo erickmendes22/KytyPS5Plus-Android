@@ -67,6 +67,9 @@ struct SrtRuntime {
 	// Optional non-mutating copy of a mapped clean interval within one 4 KiB page.
 	// Unlike scalar runs, exact validation can include gaps between logged reads.
 	SrtMemoryReader read_clean_run = nullptr;
+	// The exact memo may omit user SGPRs outside the extracted resource plan.
+	// Only callers with stable, caller-owned user_data and coherent readers opt in.
+	bool project_exact_user_data = false;
 };
 
 // Every input one resource materialization took from outside its plan, in order: guest memory
@@ -119,8 +122,10 @@ private:
 
 // Re-reads every logged access, in order, through `runtime` (the unwrapped runtime of the logged
 // walk) and the SRT host read. True when each one returns what the log holds.
+// Marks clean_read_refused if the exact reader refused an original range.
 [[nodiscard]] bool SrtReadLogMatches(const SrtReadLog& log, const SrtRuntime& runtime,
-                                     const CleanSrtReplayPlan* compiled = nullptr);
+                                    const CleanSrtReplayPlan* compiled = nullptr,
+                                    bool* clean_read_refused = nullptr);
 
 // Routes this thread's SRT host reads (native walk, ordinary raw reads) through `reader` while
 // alive, instead of SetSrtHostRead's process-wide reader.
@@ -256,6 +261,8 @@ private:
 	static float Float32(uint64_t bits);
 	bool EvaluateWide(Value value, uint64_t& result,
 	                  const ResourcePlan::DirectAddressRead* direct = nullptr);
+	template<class Compute>
+	bool EvaluateSlot(uint32_t index, uint64_t& result, Compute&& compute);
 	bool EvaluateDirectAddress(const ResourcePlan::DirectAddressRead& direct, uint64_t& result);
 	bool CurrentDirectBase(const ResourcePlan::DirectAddressRead& direct, uint64_t& base) const;
 	size_t RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot, size_t count, size_t& attempted);
