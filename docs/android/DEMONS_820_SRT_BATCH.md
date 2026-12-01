@@ -45,3 +45,5 @@ Local GCC and Clang ASan/UBSan: 300000 synthetic replay outcomes
 group probes in the model (not device trace), retry schedule, 2048 image
 policy combinations. Existing actual graph and mixed-copy tests retained.
 No claim of FPS or real coverage before integrated CI and gameplay.
+
+The independent Android toggle Validar SRT em lotes defaults on and exports its explicit environment setting. The stencil-association check matches the ordinary selector; unrelated padded stencil overlaps no longer block an exact read-only owner. The fast-regression job includes both new local policy tests, and the head commit requests the full native regression job as well.

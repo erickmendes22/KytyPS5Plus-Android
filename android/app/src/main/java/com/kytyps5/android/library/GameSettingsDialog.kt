@@ -108,6 +108,10 @@ class GameSettingsDialog(
             text = "Contador de dispatch na GPU (experimental)"
             isChecked = current.deferCounterGate
         }
+        val srtBatchCompare = Switch(activity).apply {
+            text = "Validar SRT em lotes (experimental)"
+            isChecked = current.srtBatchCompare
+        }
         val dsResolution = spinner(listOf(
             "Original do jogo",
             "WantsPerf: 900p interno / 1080p apresentação",
@@ -237,6 +241,8 @@ class GameSettingsDialog(
                 addView(label("Aprende leituras lentas de DISPATCH_INDIRECT e envia o produtor mais cedo; conserva as esperas necessárias. Desligue para comparar.", secondary = true))
                 addView(deferCounterGate)
                 addView(label("Evita a espera CPU do contador quando os recursos e a propriedade da memória são comprovados. Desligue para comparar.", secondary = true))
+                addView(srtBatchCompare)
+                addView(label("Compara os bytes atuais em lotes, sem reutilizar dados antigos. Desligue para comparar.", secondary = true))
                 addView(label("Resolução interna do jogo", bold = true))
                 addView(dsResolution)
                 addView(label("720p experimental altera dois pontos verificados do executável 1.07 apenas em RAM; mantém a apresentação e a interface do WantsPerf. Configs originais preservadas.", secondary = true))
@@ -304,6 +310,7 @@ class GameSettingsDialog(
                         scalarReadback = scalarReadback.isChecked,
                         readbackLead = readbackLead.isChecked,
                         deferCounterGate = deferCounterGate.isChecked,
+                        srtBatchCompare = srtBatchCompare.isChecked,
                         demonsSouls1080p = titleId.equals("PPSA01341", ignoreCase = true) && dsResolution.selectedItemPosition != 0,
                         demonsSouls720p = titleId.equals("PPSA01341", ignoreCase = true) && dsResolution.selectedItemPosition == 2,
                         demonsSoulsLitePostFx = titleId.equals("PPSA01341", ignoreCase = true) && dsLitePostFx.isChecked,

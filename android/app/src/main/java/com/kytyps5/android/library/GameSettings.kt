@@ -47,6 +47,7 @@ data class GameSettings(
     val demonsSouls720p: Boolean = false,
     val readbackLead: Boolean = false,
     val deferCounterGate: Boolean = true,
+    val srtBatchCompare: Boolean = true,
     val demonsSoulsLitePostFx: Boolean = false,
     val demonsSoulsLiteLighting: Boolean = false,
     val demonsSoulsLiteGeometry: Boolean = false,
@@ -73,6 +74,7 @@ data class GameSettings(
         .put("demonsSouls720p", demonsSouls720p)
         .put("readbackLead", readbackLead)
         .put("deferCounterGate", deferCounterGate)
+        .put("srtBatchCompare", srtBatchCompare)
         .put("demonsSoulsLitePostFx", demonsSoulsLitePostFx)
         .put("demonsSoulsLiteLighting", demonsSoulsLiteLighting)
         .put("demonsSoulsLiteGeometry", demonsSoulsLiteGeometry)
@@ -116,6 +118,7 @@ data class GameSettings(
                     demonsSouls720p = obj.optBoolean("demonsSouls720p", false),
                     readbackLead = obj.optBoolean("readbackLead", false),
                     deferCounterGate = obj.optBoolean("deferCounterGate", true),
+                    srtBatchCompare = obj.optBoolean("srtBatchCompare", true),
                     demonsSoulsLitePostFx = obj.optBoolean("demonsSoulsLitePostFx", false),
                     demonsSoulsLiteLighting = obj.optBoolean("demonsSoulsLiteLighting", false),
                     demonsSoulsLiteGeometry = obj.optBoolean("demonsSoulsLiteGeometry", false),

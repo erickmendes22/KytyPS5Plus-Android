@@ -2633,9 +2633,21 @@ const char* TextureCache::DeferredImageRefusal(const ImageDesc& desc,bool exact_
     for(const auto id:ids){
         const auto* image=m_slot_images.try_get(id);
         if(!image||!image->registered){facts.ambiguous_selection=true;continue;}
-        // A stencil association can take precedence over a SameBacking
-        // result; keep it out of the conservative proof.
-        if(image->depth_id){facts.ambiguous_selection=true;continue;}
+        // Match the stencil-association selection in FindImage. A stencil
+        // owner at an unrelated padded overlap cannot preempt a color/depth
+        // match; an eligible stencil association remains a hard refusal.
+        if(image->depth_id){
+            const auto* depth=m_slot_images.try_get(image->depth_id);
+            const bool stencil_match=depth&&image->info.data==desc.info.data&&
+                depth->info.samples==desc.info.samples&&image->info.extent==desc.info.extent&&
+                image->info.type==desc.info.type&&image->info.resources.levels>=desc.info.resources.levels&&
+                image->info.resources.layers>=desc.info.resources.layers&&desc.info.bytes_per_block==1&&
+                desc.info.guest_format==Prospero::BufferFormat::k8UInt;
+            if(stencil_match||SameBacking(image->info,desc.info,exact_format)||
+               (image->SafeToDownload()&&BcAlias::Matches(desc.info,image->info)))
+                facts.ambiguous_selection=true;
+            continue;
+        }
         if(SameBacking(image->info,desc.info,exact_format)){
             if(selected)facts.ambiguous_selection=true;
             selected=image;
