@@ -452,7 +452,8 @@ jobs:
           /tmp/address-fold-saros
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Isrc tests/manual/yotei_soft_fp64_test.cpp -o /tmp/yotei-soft-fp64
           /tmp/yotei-soft-fp64
-          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Isrc tests/manual/yotei_compat_policy_test.cpp -o /tmp/yotei-compat-policy
+          cmake -DOUTPUT_DIR="$RUNNER_TEMP/kyty-host-test-config" -P tests/manual/configure_host_test.cmake
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Isrc -I"$RUNNER_TEMP/kyty-host-test-config" tests/manual/yotei_compat_policy_test.cpp -o /tmp/yotei-compat-policy
           /tmp/yotei-compat-policy
       - name: Validate launch policies, Vulkan batch and GPU-side dispatch evidence
         run: |
