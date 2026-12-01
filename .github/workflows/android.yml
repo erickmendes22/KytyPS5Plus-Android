@@ -29,6 +29,9 @@ env:
 
 jobs:
   apk:
+    # Test-harness repairs may validate the identical runtime without another APK.
+    # Combine [native-only] with [native regressions] for a host-only push.
+    if: ${{ !contains(github.event.head_commit.message, '[native-only]') }}
     name: Build APK
     needs: fast-regressions  # Only focused DS/UFC checks gate an installable test APK
     runs-on: ubuntu-24.04

@@ -410,7 +410,8 @@ void TestDependencyUnion() {
     f.plan.uniform_fill.element_count = external.User(3);
     f.plan.uniform_fill.values[0] = external.User(4);
     f.plan.control_flow.push_back({.condition = external.User(5)});
-    f.plan.descriptor_sources[0].indirect_descriptor.emplace();
+    f.plan.descriptor_sources[0].indirect_descriptor.emplace(
+        DescriptorSource::IndirectDescriptor{});
     f.plan.descriptor_sources[0].indirect_descriptor->selector_mask = external.User(6);
     auto phi = external.Emit(ValueOpcode::Phi);
     phi.Instruction()->AddPhiOperand(nullptr, external.User(7));
