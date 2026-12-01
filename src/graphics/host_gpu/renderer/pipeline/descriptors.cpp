@@ -823,7 +823,8 @@ const char* DeferredDsCounterRefusal(RenderContext& context,
         if(!range.Valid())return "image_invalid_range";
         if(const auto* refusal=images.DeferredImageRefusal(desc,entry.shader_conversion)){
             static thread_local unsigned reports=0;
-            if(reports++<16)Log::WriteToConsoleAndLog(fmt::format(
+            const auto n = ++reports;
+            if(n<=16 || (n & (n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
                 "[DS_COUNTER_IMAGE] index={} address=0x{:x} bytes={} storage={} format={} exact={} reason={}\n",
                 i,range.address,range.bytes,resource.written,static_cast<uint32_t>(desc.info.pixel_format),
                 entry.shader_conversion,refusal));

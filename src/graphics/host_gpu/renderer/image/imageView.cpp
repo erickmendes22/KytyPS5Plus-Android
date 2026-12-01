@@ -326,21 +326,25 @@ vk::ImageView Image::CurrentBackingView(vk::ImageView view) {
 	return FindView(info);
 }
 
+void Image::NormalizeViewFormatAspect(vk::Format& format, vk::ImageAspectFlags& aspect) const {
+	const auto image_aspect = FullAspectMask(backing.format);
+	if (image_aspect & vk::ImageAspectFlagBits::eDepth &&
+	    ImageViewOps::IsFormatDepthCompatible(format)) {
+		format = backing.format;
+		aspect = vk::ImageAspectFlagBits::eDepth;
+	}
+	if (image_aspect & vk::ImageAspectFlagBits::eStencil &&
+	    IsStencilViewFormat(format)) {
+		format = backing.format;
+		aspect = vk::ImageAspectFlagBits::eStencil;
+	}
+}
+
 vk::ImageView Image::FindView(const ImageViewInfo& view_info) {
 	const auto& image      = backing;
 	auto        normalized = view_info;
 	const bool  is_storage = static_cast<bool>(normalized.usage & vk::ImageUsageFlagBits::eStorage);
-	const auto  image_aspect = FullAspectMask(image.format);
-	if (image_aspect & vk::ImageAspectFlagBits::eDepth &&
-	    ImageViewOps::IsFormatDepthCompatible(normalized.format)) {
-		normalized.format = image.format;
-		normalized.aspect = vk::ImageAspectFlagBits::eDepth;
-	}
-	if (image_aspect & vk::ImageAspectFlagBits::eStencil &&
-	    IsStencilViewFormat(normalized.format)) {
-		normalized.format = image.format;
-		normalized.aspect = vk::ImageAspectFlagBits::eStencil;
-	}
+	NormalizeViewFormatAspect(normalized.format, normalized.aspect);
 	normalized.usage = is_storage ? vk::ImageUsageFlagBits::eStorage : vk::ImageUsageFlags {};
 	for (const auto& cached: views) {
 		if (cached.info == normalized) {

@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -6,6 +7,31 @@
 
 namespace Libs::Graphics::DemonsCounterGate {
 inline constexpr uint64_t Shader = 0xdbdf1d552109bd9dull;
+// #821 guest prefix: load pointer from [s0:s1]+8, fetch the buffer at
+// pointer+32, then compare unsigned s2 < buffer[1]. A zero RHS sends
+// every workgroup straight to S_ENDPGM, for every possible s2.
+template<class BufferDescriptor, class Read>
+bool EmptyDispatch(uint64_t hash, std::span<const uint32_t> code,
+                   std::span<const uint32_t> sgprs, Read read) {
+    constexpr std::array<uint32_t,12> prefix{
+        0xbfa00003,0xf4040700,0xfa000008,0xbf8cc07f,0xf408010e,0xfa000020,
+        0xbf8cc07f,0xf4201a82,0xfa000004,0xbf8cc07f,0xbf0a6a02,0xbf84020b};
+    if (hash != Shader || sgprs.size() < 2 || code.size() != 536 ||
+        code.back() != 0xbf810000 || !std::equal(prefix.begin(), prefix.end(), code.begin()))
+        return false;
+    const auto pointer = [](uint32_t low, uint32_t high) { return (uint64_t{high} << 32) | low; };
+    const auto valid = [](uint64_t p) { return p && !(p & 3) && p < (uint64_t{1} << 48); };
+    const auto root = pointer(sgprs[0], sgprs[1]);
+    std::array<uint32_t,2> table{};
+    if (!valid(root) || !read(root+8, table.data(), sizeof(table))) return false;
+    const auto base = pointer(table[0],table[1]);
+    BufferDescriptor buffer{};
+    if (!valid(base) || !read(base+32, buffer.fields, sizeof(buffer.fields)) ||
+        buffer.Type() || buffer.SwizzleEnabled() || buffer.GetSize() < 8 ||
+        !valid(buffer.Base48())) return false;
+    uint32_t counter;
+    return read(buffer.Base48()+4, &counter, sizeof(counter)) && counter == 0;
+}
 // Exact resource graph from #817, including ordered SRT slots. Each block
 // encodes conditional, successor count/list, source count/list, slot count/list.
 inline constexpr std::array<uint8_t,240> CapturedGraph{

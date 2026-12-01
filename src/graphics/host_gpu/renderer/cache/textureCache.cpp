@@ -2719,10 +2719,16 @@ const char* TextureCache::DeferredImageRefusal(const ImageDesc& desc,bool exact_
         // In PC parity the sampled HTile clear path is disabled. A depth
         // view of the already current exact owner is non-writing; don't
         // reject it merely because the owner also has stencil/HTile metadata.
-        facts.depth_safe=DemonsPcRenderParity::Enabled()&&
-            bool(desc.view_info.aspect&vk::ImageAspectFlagBits::eDepth)&&
-            !(selected->info.HasStencil()&&desc.info.data.address>=selected->info.stencil.address&&
-              desc.info.data.End()<=selected->info.stencil.End());
+        if (facts.native_depth && !facts.storage && DemonsPcRenderParity::Enabled()) {
+            auto format = desc.view_info.format;
+            auto aspect = desc.view_info.aspect;
+            selected->NormalizeViewFormatAspect(format, aspect);
+            const auto& stencil = selected->info.stencil;
+            const bool overlaps_stencil = selected->info.HasStencil() &&
+                desc.info.data.address < stencil.End() && stencil.address < desc.info.data.End();
+            facts.depth_safe = format == selected->backing.format &&
+                aspect == vk::ImageAspectFlagBits::eDepth && !overlaps_stencil;
+        }
         facts.storage_ready=selected->usage.storage&&selected->IsGpuModified()&&
             !selected->info.IsDepth()&&!selected->info.HasStencil()&&selected->stencil_ids.empty();
     }

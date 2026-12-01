@@ -176,3 +176,7 @@ Sete janelas, 136 flips em 35,479 s. A atribuição de download por opcode e a l
 ## Seguimento do diagnóstico 820 (d4ceee5)
 
 Seis janelas da cena contêm 138 esperas do contador (29,10 ms/flip). Leituras de 0x2d somam 10,69 ms/flip. O candidato usa o seletor de sobreposição normal com recusa antes de qualquer mutação e reconhece o plano de stencil corrente do mesmo proprietário. O teste usa os dois pares endereço/tamanho observados com estados de cache modelados; o ZIP não identifica os candidatos vivos. Leituras SRT adjacentes no mesmo grupo podem compartilhar uma comparação dos bytes atuais. Para o PS d9a54cb7, a tentativa limitada aceita leitura ordinária já concluída sem esperar; controle, especialização e validação continuam exigindo dados limpos. Nenhum ramo de defeito visual eliminado. Cobertura e tempo por flip do candidato continuam sem captura.
+
+## Espera do contador após a captura 821
+
+O índice 1 passou no modelo de leitura R32Sfloat de profundidade. Em gameplay, confrontar admissões com contagem de esperas e ms/flip de 0x16. Se a tentativa for recusada, seguir a primeira razão registrada e o índice correspondente. Nenhum ramo visual fechado.

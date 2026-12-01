@@ -31,8 +31,15 @@ enum class FastPath { UniqueImageOwner };
 void NoteFastPath(FastPath) {}
 }
 namespace Prospero { enum class BufferFormat { k8UInt }; }
-namespace DemonsPcRenderParity { bool Enabled() { return true; } }
+namespace DemonsPcRenderParity { bool enabled=true; bool Enabled() { return enabled; } }
 namespace vk::ImageAspectFlagBits { constexpr unsigned eStencil=2,eDepth=1; }
+namespace vk {
+using ImageAspectFlags=unsigned;
+enum class Format { eUndefined, eR32Sfloat, eD32Sfloat, eR32Uint, eD16Unorm, eR16Unorm, eD32SfloatS8Uint, eR8Uint, eR8Unorm, eS8Uint };
+}
+unsigned FullAspectMask(vk::Format f) {
+    return f==vk::Format::eD32Sfloat ? 1 : f==vk::Format::eD32SfloatS8Uint ? 3 : 4;
+}
 struct Range {
     uint64_t address=0, size=0;
     bool operator==(const Range&) const = default;
@@ -63,7 +70,8 @@ struct Image {
     ImageId depth_id=0;
     bool registered=true, dirty=false, cpu=false;
     uint64_t gpu_write_order=0, tick_accessed_last=0;
-    struct Backing { void* image=reinterpret_cast<void*>(1); } backing;
+    void NormalizeViewFormatAspect(vk::Format&, vk::ImageAspectFlags&) const;
+    struct Backing { vk::Format format{}; void* image=reinterpret_cast<void*>(1); } backing;
     struct Binding { bool needs_rebind=false; } binding;
     std::vector<ImageId> stencil_ids;
     struct Usage { bool storage=false,render_target=false; } usage;
@@ -89,7 +97,7 @@ struct TextureCache {
     enum class BindingType { Texture, Storage, RenderTarget, DepthTarget, VideoOut };
     struct ImageDesc {
         ImageInfo info;
-        struct View { uint32_t aspect=0,base_layer=0, base_level=0, level_count=1, layer_count=1; } view_info;
+        struct View { vk::Format format{}; uint32_t aspect=0,base_layer=0, base_level=0, level_count=1, layer_count=1; } view_info;
         BindingType type=BindingType::Texture;
     };
     struct UniqueImageHint { ImageId image=0; uint64_t registration_epoch=0; };
@@ -179,6 +187,29 @@ int main() {
         tc.m_slot_images[parent].binding.needs_rebind=false;
         tc.m_slot_images[parent].stencil_ids.clear();assert(tc.DeferredImageRefusal(stencil_desc,false));
     }
+    for (const auto [address,size] : {std::pair{0x282b60000ull,6815744u},std::pair{0x284c80000ull,15728640u}}) {
+        for (const auto native : {vk::Format::eD32Sfloat,vk::Format::eD32SfloatS8Uint}) {
+            TextureCache tc; TextureCache::ImageDesc view{};
+            view.info.data={address,size}; view.view_info.format=vk::Format::eR32Sfloat;
+            view.view_info.aspect=4;
+            Image owner{}; owner.info=view.info; owner.info.depth=true; owner.backing.format=native;
+            const auto id=tc.Add(owner);
+            auto& live=tc.m_slot_images[id];
+            auto fmt=view.view_info.format; auto aspect=view.view_info.aspect;
+            live.NormalizeViewFormatAspect(fmt,aspect);
+            assert(fmt==native && aspect==vk::ImageAspectFlagBits::eDepth);
+            assert(!tc.DeferredImageRefusal(view,false));
+            view.view_info.format=vk::Format::eR8Uint; assert(tc.DeferredImageRefusal(view,false));
+            view.view_info.format=vk::Format::eR32Sfloat;
+            live.cpu=true; assert(tc.DeferredImageRefusal(view,false)); live.cpu=false;
+            view.type=TextureCache::BindingType::Storage; assert(tc.DeferredImageRefusal(view,false));
+            view.type=TextureCache::BindingType::Texture;
+            DemonsPcRenderParity::enabled=false; assert(tc.DeferredImageRefusal(view,false));
+            DemonsPcRenderParity::enabled=true;
+            live.info.has_stencil=true; live.info.stencil={address+2048,4096};
+            assert(tc.DeferredImageRefusal(view,false));
+        }
+    }
     TextureCache untouched;
     desc.info.depth=true;
     const auto depth=untouched.Add({desc.info});
@@ -191,19 +222,26 @@ def main():
     start = source.index("template<class ImageDescT>\nstatic bool MatchesStencilPlane")
     end = source.index("\nvoid TextureCache::UpdateImage", start)
     gate = source[source.index("const char* TextureCache::DeferredImageRefusal"):source.index("bool TextureCache::HasCachedImageOverlap")]
-    body = source[start:end] + gate
+    image = (ROOT / "src/graphics/host_gpu/renderer/image/imageView.cpp").read_text()
+    header = (ROOT / "src/graphics/host_gpu/renderer/image/imageView.h").read_text()
+    compat = header[header.index("[[nodiscard]] inline bool IsFormatDepthCompatible"):header.index("} // namespace ImageViewOps")]
+    stencil = image[image.index("[[nodiscard]] bool IsStencilViewFormat"):image.index("[[nodiscard]] bool IsValidViewType")]
+    normalize = image[image.index("void Image::NormalizeViewFormatAspect"):image.index("vk::ImageView Image::FindView(const ImageViewInfo&")]
+    body = "namespace ImageViewOps {" + compat + "}\n" + stencil + normalize + source[start:end] + gate
     assert body.strip().endswith("}")
     with tempfile.TemporaryDirectory() as tmp:
         cpp = Path(tmp) / "test.cpp"
         binary = Path(tmp) / "test"
-        for expected_pass, code in ((True, body), (False, body.replace(" && hint->registration_epoch == epoch", ""))):
+        for expected_pass, code in ((True, body), (False, body.replace("selected->NormalizeViewFormatAspect(format, aspect);", "")), (False, body.replace(" && hint->registration_epoch == epoch", ""))):
             assert expected_pass or code != body
             cpp.write_text(SHIM + code + TEST)
             subprocess.run([*shlex.split(os.environ.get("CXX", "c++")), "-std=c++20", "-O2",
                             "-I", str(ROOT / "src"), str(cpp), "-o", str(binary)], check=True)
             result = subprocess.run([binary], cwd=tmp, capture_output=True)
             assert (result.returncode == 0) == expected_pass, result.stderr.decode()
-            if not expected_pass:
+            if not expected_pass and "selected->NormalizeViewFormatAspect(format, aspect);" not in code:
+                assert b"!tc.DeferredImageRefusal(view,false)" in result.stderr
+            elif not expected_pass:
                 assert b"FindImage(desc,false,&hint)==rival" in result.stderr
     print("PASS: exact image owner reuse, registration and ownership changes, capacity and depth controls")
 

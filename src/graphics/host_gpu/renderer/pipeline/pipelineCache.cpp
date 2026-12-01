@@ -1,3 +1,4 @@
+#include "graphics/host_gpu/renderer/gpuPipeline.h"
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/host_gpu/renderer/demonsCounterGate.h"
@@ -189,6 +190,17 @@ bool DsCoherentSrtEnabled() {
 	std::string title;
 	return Loader::SystemContentParamSfoGetString("TITLE_ID", &title) &&
 	       title == "PPSA01341";
+}
+
+bool DsOptionEnabled(const char* name) {
+    const auto* v = std::getenv(name);
+    return v && std::strcmp(v, "1") == 0;
+}
+
+void ReportShaderTrial(const char* stage, bool omitted, uint64_t& count) {
+    const auto n = ++count;
+    if (n <= 4 || (n & (n-1)) == 0)
+        PipelineCacheLog("[DS_SHADER_TRIAL] stage={} skipped={} count={}", stage, omitted, n);
 }
 
 bool ReadShaderGuestMemory(void*, uint64_t address, std::span<uint32_t> values) {
@@ -2373,6 +2385,12 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 	ShaderParams pixel_params;
 	if (pixel_active) {
 		pixel_params      = PrepareProgram(pixel_regs, sh, target_export_mapping, pixel_info);
+        static const bool omit_pixel = DsOptionEnabled("KYTY_DS_OMIT_PIXEL");
+        if (omit_pixel && pixel_params.hash == 0xd9a54cb7b549b1b9ull && DsCoherentSrtEnabled()) {
+            static thread_local uint64_t skipped = 0;
+            ReportShaderTrial("ps_d9a54cb7", true, skipped);
+            return GraphicsPrograms{.ready=false};
+        }
 		pixel_info.object_primitive_id = object_primitive_id;
 		for (uint32_t export_index = 0; export_index < 8u; export_index++) {
 			const auto slot = ShaderPixelExportTarget(pixel_info.target_shader_mask, export_index);
@@ -2564,10 +2582,24 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 
 ShaderProgram PipelineCache::GetComputeProgram(const HW::ComputeShaderInfo& regs,
                                                const HW::ShaderRegisters&   sh,
-                                               ShaderComputeInputInfo&      input_info) {
+                                               ShaderComputeInputInfo&      input_info, bool* omitted_empty) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Pipeline);
 	input_info.host_subgroup_size = m_graphics.SupportsComputeWave64() ? 64u : 32u;
 	const auto        params      = PrepareProgram(regs, sh, input_info);
+    if (omitted_empty) {
+        *omitted_empty = false;
+        static const bool omit_empty = DsOptionEnabled("KYTY_DS_OMIT_EMPTY_COMPUTE");
+        if (omit_empty && params.hash == DemonsCounterGate::Shader && !input_info.async_compute &&
+            DsCoherentSrtEnabled() && GuestGpu::IsGpuThread() && !GpuPipeline::Enabled() &&
+            !GpuPipeline::BackIfCreated()) {
+            *omitted_empty = DemonsCounterGate::EmptyDispatch<ShaderBufferResource>(
+                params.hash, params.code, std::span(params.user_data).first(params.user_data_count),
+                Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking);
+            static thread_local uint64_t skipped = 0, kept = 0;
+            ReportShaderTrial("cs_dbdf1d55", *omitted_empty, *omitted_empty ? skipped : kept);
+            if (*omitted_empty) return {};
+        }
+    }
 	input_info.lds_storage = input_info.lds_size_dwords * 4u >
 	    m_graphics.GetPhysicalDeviceProperties().limits.maxComputeSharedMemorySize;
 	uint32_t          push_data_cursor = 0;

@@ -7293,8 +7293,10 @@ void RenderExecutor::DispatchIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	}
 	const auto pass2_input = input_info; // rt_half=2 pass 2 starts from the same inputs
 	PipelineProbe::BeginItem();
+	bool omitted_empty = false;
 	const auto compute_program = m_context.GetPipelineCache().GetComputeProgram(
-	    cs_regs, buffer.GetRegisters().GetShaderRegisters(), input_info);
+	    cs_regs, buffer.GetRegisters().GetShaderRegisters(), input_info, &omitted_empty);
+	if (omitted_empty) return;
 	NoteComputeItem(input_info);
 	const PipelineProbe::ScopedRecordPhase record_phase;
 	LogHotSrtProducer(input_info,m_context.GetCommandScheduler().CurrentTick(),submit_id,args_addr,cpu_args,

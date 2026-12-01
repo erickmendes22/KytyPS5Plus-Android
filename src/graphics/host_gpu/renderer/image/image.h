@@ -76,6 +76,7 @@ public:
 		scale_blocked = true;
 	}
 
+	void NormalizeViewFormatAspect(vk::Format& format, vk::ImageAspectFlags& aspect) const;
 	[[nodiscard]] vk::ImageView FindView(const ImageViewInfo& view_info);
 	// --render-scale: `view`, made on either backing, as the same view on the current one. A
 	// SetScaled after a binding resolved its view leaves that view on the other-size backing

@@ -108,6 +108,14 @@ class GameSettingsDialog(
             text = "Contador de dispatch na GPU (experimental)"
             isChecked = current.deferCounterGate
         }
+        val omitEmptyCompute = Switch(activity).apply {
+            text = "0x16 · Omitir compute com contador zero confirmado (experimental)"
+            isChecked = current.omitEmptyCompute
+        }
+        val omitPixel = Switch(activity).apply {
+            text = "0x2d · Omitir draw do pixel shader (pode remover efeitos visuais) (experimental)"
+            isChecked = current.omitPixel
+        }
         val srtBatchCompare = Switch(activity).apply {
             text = "Validar SRT em lotes (experimental)"
             isChecked = current.srtBatchCompare
@@ -240,6 +248,8 @@ class GameSettingsDialog(
                 addView(readbackLead)
                 addView(label("Aprende leituras lentas de DISPATCH_INDIRECT e envia o produtor mais cedo; conserva as esperas necessárias. Desligue para comparar.", secondary = true))
                 addView(deferCounterGate)
+                addView(omitEmptyCompute)
+                addView(omitPixel)
                 addView(label("Evita a espera CPU do contador quando os recursos e a propriedade da memória são comprovados. Desligue para comparar.", secondary = true))
                 addView(srtBatchCompare)
                 addView(label("Compara os bytes atuais em lotes, sem reutilizar dados antigos. Desligue para comparar.", secondary = true))
@@ -310,6 +320,8 @@ class GameSettingsDialog(
                         scalarReadback = scalarReadback.isChecked,
                         readbackLead = readbackLead.isChecked,
                         deferCounterGate = deferCounterGate.isChecked,
+                        omitEmptyCompute = omitEmptyCompute.isChecked,
+                        omitPixel = omitPixel.isChecked,
                         srtBatchCompare = srtBatchCompare.isChecked,
                         demonsSouls1080p = titleId.equals("PPSA01341", ignoreCase = true) && dsResolution.selectedItemPosition != 0,
                         demonsSouls720p = titleId.equals("PPSA01341", ignoreCase = true) && dsResolution.selectedItemPosition == 2,
