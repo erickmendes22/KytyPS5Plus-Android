@@ -964,6 +964,15 @@ static int Main(int argc, char* argv[]) {
 	}
 #endif
 
+#if defined(__ANDROID__)
+	// The per-game environment reaches this process before the native launcher.
+	// Expose the existing readback profile independently of normal timing runs.
+	if (const auto* profile = std::getenv("KYTY_DS_READBACK_PROFILE");
+	    profile != nullptr && profile[0] == '1' && profile[1] == '\0') {
+		Common::PerfStats::Start();
+	}
+#endif
+
 	Libs::Graphics::VulkanDriver::ApplyGpuClockPolicy();
 	Run(options);
 

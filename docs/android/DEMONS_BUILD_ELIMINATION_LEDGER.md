@@ -4,6 +4,36 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Build #807 — lote serial com certificados locais
+
+- Publicados sem build intermediária: `54799b7` (capacidade através de capture),
+  `4b4743c` (30 definições IR idênticas disponíveis para inline) e `c90941b`
+  (leitura SRT concluída) e `2467ba5` (agrupamento aninhado).
+- Operação ativa: mesma materialização, com snapshot, especialização, log
+  semântico, contexto de ponteiro e autoridade dos bytes preservados.
+- Capture e nested: testes públicos de rotação, falhas, wrappers/logging,
+  leitores stateful, políticas distintas, memo parcial/stale/Visiting/Unknown e
+  callbacks que alteram userdata. Ponteiros não são avaliados antecipadamente.
+- Inline: os 30 corpos e o layout permanecem idênticos; regressões de
+  materialização, programa aritmético e clean batch passaram nos dois modos
+  exatos. Isso não determina a decisão de inline de todo compilador.
+- Readback: 40 controles e três mutações inseguras rejeitadas; memórias não
+  coerentes, writers não concluídos, publicações e recorder paralelo recusam o
+  caminho. Dirty, backing e proteção permanecem para o fault/publicação original.
+- **Nenhum novo ramo visual eliminado.** Os certificados são host e locais;
+  não comprovam cobertura, visibilidade Vulkan ou ganho de FPS no aparelho.
+- Risco de composição: dirty persistente pode aumentar misses/rematerialização
+  da memo. Clean/strict não são relaxados. `SrtCapturedFields` e
+  `SrtNestedFields` podem se sobrepor e não devem ser somados.
+- Recusas repetidas aumentaram o custo host de alguns agrupamentos em 6–9%.
+  Os agrupamentos novos são opt-in. O padrão permite medir o readback concluído
+  com os acessores inline. A aceitação de desempenho depende de captura pareada.
+- Compilação, assinatura, auditoria do binário e identidade final do APK
+  pendentes. Próxima decisão: confirmar cobertura, equivalência visual e menor
+  tempo total por flip com a mesma cena e configuração.
+
+[Provas públicas, caminhos dos testes e limites](DEMONS_807_RESOURCE_REVIEW.md).
+
 ## Build #806 — conjunto serial compilado e auditado
 
 - Checkpoint de recuperação: `5905c3e`, sem APK intermediário.

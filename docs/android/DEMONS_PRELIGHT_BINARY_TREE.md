@@ -4,6 +4,35 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Build #807 — operação testemunha da integração serial
+
+Entrada: o mesmo plano, userdata, contexto de avaliação e bytes atuais. Saída:
+snapshot, especialização e sequência semântica equivalentes. A integração
+compõe quatro certificados locais, sem ampliar certificados visuais anteriores:
+
+- Capture encaminha capacidades puras e conserva os intervalos observados.
+- Agrupamento aninhado usa somente ponteiro já concluído no contexto atual;
+  memo parcial, stale, Visiting/Unknown ou de outro leitor conserva fallback.
+- Inline IR move 30 definições idênticas para o header, mantendo sua semântica.
+- Readback concluído lê bytes próprios já prontos, preservando dirty, backing e
+  proteção para a publicação original posterior.
+
+Os testes públicos comparam as mesmas operações e incluem controles de
+recusa, efeitos de callbacks e publicação. O readback tem 40 controles e três
+mutações inseguras rejeitadas. Não se demonstrou um novo corte visual nem um
+ganho de FPS. Preservar dirty pode aumentar trabalho da memo; os contadores
+`SrtCapturedFields`/`SrtNestedFields` podem se sobrepor e não somam orçamento.
+Os controles host atribuíram 6–9% de custo extra à recusa repetida em parte
+dos casos. A execução padrão separa o readback concluído do opt-in dos
+agrupamentos. O perfil existente permite localizar os leitores dominantes.
+
+Decisão seguinte: concluir compilação, assinatura e auditoria da revisão
+integrada; depois comparar cobertura, custo total e equivalência visual na
+mesma cena/configuração. Divergência local exige corrigir a primeira operação;
+regressão global exige rever o saldo das operações realmente exercitadas.
+
+[Contratos, testes públicos e revisões](DEMONS_807_RESOURCE_REVIEW.md).
+
 ## Build #806 — operação testemunha atual
 
 Entrada: o mesmo plano de recursos, as mesmas palavras de userdata e os

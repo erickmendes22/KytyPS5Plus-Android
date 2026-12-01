@@ -4,6 +4,29 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Build #807 — contratos locais em integração
+
+Contrato ativo: a mesma materialização serial deve conservar snapshot,
+especialização, log semântico e autoridade dos bytes ao compor quatro mudanças.
+
+| Operação | Condição preservada | Certificado local |
+|---|---|---|
+| Capture (`54799b7`) | Capacidade pura e `userdata` atravessam wrappers; observadores mantêm campos e ordem originais | `ObservedFunctional`: snapshots, publicações, logs, composição de wrappers e recusas |
+| Ponteiro aninhado já resolvido | Identidade das expressões, duas metades concluídas no contexto/geração atuais; nenhuma avaliação antecipada | `NestedFunctional` e `MemoStateFunctional`: rotação, políticas de leitor, estados incompletos/stale e mutações de userdata |
+| Inline IR (`4b4743c`) | Trinta definições `Value`/`Inst` com corpos e layout idênticos | Conferência de definições e regressões de materialização, aritmética e clean batch nos dois modos exatos |
+| Readback concluído (`c90941b`) | Writer exato concluído, memória coerente, execução serial e ausência de publicação pendente; backing/dirty/proteção intactos | Quarenta controles do corpo de produção e três mutações inseguras rejeitadas |
+
+`SrtCapturedFields` e `SrtNestedFields` podem se sobrepor; não somar suas
+contagens. Preservar dirty no readback pode aumentar misses da memo. O saldo de
+desempenho permanece condicionado à cobertura e ao tempo total no aparelho.
+Os agrupamentos novos ficam disponíveis por opt-in devido ao custo observado
+em recusas repetidas. A decisão no aparelho começa pelo readback concluído,
+com o agrupamento adicional desligado.
+Compilação, assinatura e auditoria do APK final estão pendentes. Nenhum novo
+ramo visual eliminado; os resultados host não certificam FPS ou Vulkan.
+
+[Fontes, testes e limites do conjunto](DEMONS_807_RESOURCE_REVIEW.md).
+
 ## Build #806 — integração compilada e auditada
 
 A retirada do lote #804 foi publicada em `5905c3e` sem build. Essa revisão

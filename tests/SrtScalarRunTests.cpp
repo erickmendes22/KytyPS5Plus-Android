@@ -3,6 +3,7 @@
 #undef main
 
 #include <chrono>
+#include <cstdlib>
 #include <string_view>
 
 #ifndef SRT_WIDE_RUN_CANDIDATE
@@ -17,6 +18,11 @@
 
 namespace ScalarRunTests {
 using namespace Libs::Graphics::ShaderRecompiler::IR;
+
+bool ExtendedRunsRequested() {
+    const auto* value = std::getenv("KYTY_DS_SRT_EXTENDED_BATCH");
+    return value != nullptr && std::string_view(value) == "1";
+}
 
 Program MakeProgram(uint32_t count, uint32_t stride) {
     Program p;
@@ -246,7 +252,8 @@ void Functional() {
     const auto broad_before = reader.broad;
     plan.capture_specialization_reads = true;
     Check(MaterializeResources(plan, reader.Runtime(true), snapshot, specialization) &&
-              (SRT_CAPTURE_RUN_CANDIDATE ? reader.broad > broad_before : reader.broad == broad_before),
+              (SRT_CAPTURE_RUN_CANDIDATE && ExtendedRunsRequested()
+                  ? reader.broad > broad_before : reader.broad == broad_before),
           "capture wrapper lost scalar proof capability or passed wrong userdata");
     auto large_program = MakeProgram(1024, 4);
     auto large_plan = ExtractResourcePlan(large_program);
@@ -401,8 +408,11 @@ void ObservedFunctional() {
     for (const auto transformed : {CleanRuntime(observed), BranchRuntime(observed)})
         Check(transformed.read_scalar_run == nullptr && transformed.read_clean_run == nullptr,
               "strict/branch runtime acquired an ordinary scalar capability");
-    if (SRT_CAPTURE_RUN_CANDIDATE)
+    if (SRT_CAPTURE_RUN_CANDIDATE && ExtendedRunsRequested()) {
         Check(wide > 0 && candidate_reads < baseline_reads, "observed fixture never exercised the new path");
+    } else {
+        Check(wide == 0 && candidate_reads == baseline_reads, "disabled observed runs still attempted batching");
+    }
     std::printf("observed-run checked=%llu baseline_callbacks=%llu candidate_callbacks=%llu broad=%llu candidate=%d\n",
         static_cast<unsigned long long>(checked), static_cast<unsigned long long>(baseline_reads),
         static_cast<unsigned long long>(candidate_reads), static_cast<unsigned long long>(wide),
@@ -465,10 +475,9 @@ void NestedFunctional() {
         auto program = MakeNestedProgram(8, 16, 3, distinct);
         auto plan = ExtractResourcePlan(program);
         const auto& first = plan.srt_direct_reads[2];
-        Check(distinct || !SRT_NESTED_RUN_CANDIDATE || first.clean_run_length == 8,
-              "nested group did not compile the shared pointer identity");
-        Check(!distinct || first.clean_run_length == 1,
-              "nested group merged distinct pointer expressions");
+        const bool grouped = !distinct && SRT_NESTED_RUN_CANDIDATE && ExtendedRunsRequested();
+        Check(first.clean_run_length == (grouped ? 8 : 1),
+              "nested group ignored its pointer identity or the opt-in");
     }
 
     // Evaluate low and high under separate reader contexts first. Neither

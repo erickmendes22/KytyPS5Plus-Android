@@ -17,6 +17,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <cstdio>
 #include <map>
 #include <optional>
@@ -31,6 +32,16 @@ namespace {
 // ordinary read below it comes from a null table pointer. The walker reaches such reads when it
 // follows both sides of a branch it cannot decide, so read zero there instead of faulting the host.
 constexpr uint64_t GUEST_MEMORY_MIN = 0x40000;
+
+bool ExtendedScalarRunsEnabled() {
+    // Optional captures and nested runs can spend extra time on refused proofs.
+    // Keep their admission off until a device capture validates their net cost.
+    static const bool enabled = [] {
+        const char* value = std::getenv("KYTY_DS_SRT_EXTENDED_BATCH");
+        return value != nullptr && value[0] == '1' && value[1] == '\0';
+    }();
+    return enabled;
+}
 
 } // namespace
 
@@ -284,8 +295,9 @@ void SetSrtHostRead(SrtHostRead read) {
 SrtRuntime SrtReadCapture::ObservedRuntime() {
 	auto runtime = m_source;
 	runtime.userdata = this;
-	runtime.read_scalar_run = m_source.read_scalar_run != nullptr ? ReadScalarRun : nullptr;
-	runtime.read_clean_run = m_source.read_clean_run != nullptr ? ReadCleanRun : nullptr;
+	const bool extended = ExtendedScalarRunsEnabled();
+	runtime.read_scalar_run = extended && m_source.read_scalar_run != nullptr ? ReadScalarRun : nullptr;
+	runtime.read_clean_run = extended && m_source.read_clean_run != nullptr ? ReadCleanRun : nullptr;
 	runtime.read_specialization_memory = m_source.read_specialization_memory != nullptr
 	                                         ? ReadStrict : nullptr;
 	runtime.read_memory = ReadOrdinary;
@@ -1040,12 +1052,13 @@ void CompileSrtWalker(ResourcePlan& program) {
 				direct.user_pair = reg - program.user_data_base;
 		}
 	}
-	const auto same_base = [](const auto& first, const auto& next) {
+	const bool extended = ExtendedScalarRunsEnabled();
+	const auto same_base = [extended](const auto& first, const auto& next) {
 		if (first.inst == nullptr || next.inst == nullptr) return false;
 		if (first.user_pair != UINT32_MAX && first.user_pair == next.user_pair) return true;
 		// Equal memo indices denote the same retained low/high instructions,
 		// not merely addresses that happened to match in an earlier refresh.
-		return first.low_slot != UINT32_MAX && first.high_slot != UINT32_MAX &&
+		return extended && first.low_slot != UINT32_MAX && first.high_slot != UINT32_MAX &&
 		       first.low_slot == next.low_slot && first.high_slot == next.high_slot;
 	};
 	for (size_t i = program.srt_direct_reads.size(); i > 1; --i) {
@@ -1061,7 +1074,7 @@ void CompileSrtWalker(ResourcePlan& program) {
 	for (size_t i = 0; i < program.srt_direct_reads.size(); ++i) {
 		auto& first = program.srt_direct_reads[i];
 		if (first.inst == nullptr || (first.user_pair == UINT32_MAX &&
-		    (first.low_slot == UINT32_MAX || first.high_slot == UINT32_MAX))) continue;
+		    (!extended || first.low_slot == UINT32_MAX || first.high_slot == UINT32_MAX))) continue;
 		int64_t previous = first.relative;
 		const auto end = std::min(program.srt_direct_reads.size(), i + 128u);
 		for (size_t j = i + 1; j < end; ++j) {
@@ -2189,6 +2202,10 @@ size_t SrtWalker::RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot,
 					NoteUserDataRead(first.user_pair + 1u);
 				}
 				const bool captured = SrtReadCapture::CapturesOrdinaryReads(m_runtime);
+				if (captured) ::Libs::Graphics::UfcPerf::NoteFastPath(
+				    ::Libs::Graphics::UfcPerf::FastPath::SrtCapturedFields, batch);
+				if (first.user_pair == UINT32_MAX) ::Libs::Graphics::UfcPerf::NoteFastPath(
+				    ::Libs::Graphics::UfcPerf::FastPath::SrtNestedFields, batch);
 				for (size_t j = 0; j < batch; ++j) {
 					const auto& read = m_program.srt_direct_reads[slot + j];
 					const auto offset = uint64_t(read.relative - first.relative);
@@ -2322,6 +2339,10 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 								NoteUserDataRead(first.user_pair + 1u);
 							}
 							const bool captured = SrtReadCapture::CapturesOrdinaryReads(m_runtime);
+							if (captured) ::Libs::Graphics::UfcPerf::NoteFastPath(
+							    ::Libs::Graphics::UfcPerf::FastPath::SrtCapturedFields, batch);
+							if (first.user_pair == UINT32_MAX) ::Libs::Graphics::UfcPerf::NoteFastPath(
+							    ::Libs::Graphics::UfcPerf::FastPath::SrtNestedFields, batch);
 							for (size_t j = 0; j < batch; ++j) {
 								const auto index = m_program.srt_direct_reads[slot + j].result_slot;
 								if (captured) SrtReadCapture::ObserveOrdinaryRead(m_runtime, addr + j * 4u, sizeof(uint32_t));

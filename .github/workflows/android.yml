@@ -640,6 +640,9 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -Isrc tests/manual/sparse_backing_read_test.cpp -o /tmp/kyty-sparse-backing-test
           /tmp/kyty-sparse-backing-test
 
+      - name: Test completed SRT reads preserve pending page publication
+        run: python3 tests/manual/completed_shader_read_test.py --output-dir _Build/completed-srt-read-proof
+
       - name: Test native cache compatibility and integrity guards
         run: python3 -m unittest discover -s android/ci -p 'test_native_cache.py' -v
 
@@ -672,7 +675,7 @@ jobs:
           _Build/regressions/segmented_buffer_tests
           _Build/regressions/bindless_shader_topology_tests
           _Build/regressions/realtime_clock_tests
-          ctest --test-dir _Build/regressions --output-on-failure --timeout 180 -R '^(shader_cfg|resource_materialization|srt_clean_batch|srt_scalar_run|ufc_wait_attribution|ufc_wait_attribution_disabled|srt_arithmetic_program|demons_souls_idle_arm64)$'
+          ctest --test-dir _Build/regressions --output-on-failure --timeout 180 -R '^(shader_cfg|resource_materialization|srt_clean_batch|srt_scalar_run|srt_scalar_run_default|ufc_wait_attribution|ufc_wait_attribution_disabled|srt_arithmetic_program|demons_souls_idle_arm64)$'
           timeout 600 _Build/regressions/shader_recompiler_compute_tests --compile-only
           timeout 600 _Build/regressions/shader_recompiler_compute_tests --compile-only-fast-paths
       - name: Save native test compiler cache
@@ -686,5 +689,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: native-regression-results
-          path: _Build/regressions/Testing/Temporary/LastTest.log
+          path: |
+            _Build/regressions/Testing/Temporary/LastTest.log
+            _Build/completed-srt-read-proof/manifest.json
+            _Build/completed-srt-read-proof/*-results.log
           if-no-files-found: ignore
