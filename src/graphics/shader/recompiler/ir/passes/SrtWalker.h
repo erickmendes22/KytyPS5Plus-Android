@@ -147,11 +147,19 @@ public:
 	SrtRuntime ObservedRuntime();
 	// True when the runtime's ordinary reads copy host memory directly.
 	static bool ReadsHostMemory(const SrtRuntime& runtime);
+	// Scalar proof/read capabilities remain usable through this observer, with
+	// their original userdata. Record only the semantic fields after a successful
+	// proof; padding copied by a broad interval is not a specialization dependency.
+	static bool CanBatchOrdinaryReads(const SrtRuntime& runtime);
+	static bool CapturesOrdinaryReads(const SrtRuntime& runtime);
+	static void ObserveOrdinaryRead(const SrtRuntime& runtime, uint64_t address, size_t bytes);
 
 private:
 	static bool ReadStrict(void* userdata, uint64_t address, std::span<uint32_t> values);
 	static bool ReadOrdinary(void* userdata, uint64_t address, std::span<uint32_t> values);
 	static bool ReadBranch(void* userdata, uint64_t address, std::span<uint32_t> values);
+	static bool ReadScalarRun(void* userdata, uint64_t address, std::span<uint32_t> values);
+	static bool ReadCleanRun(void* userdata, uint64_t address, std::span<uint32_t> values);
 
 	SrtRuntime                                  m_source;
 	std::vector<std::pair<uint64_t, uint64_t>>& m_ranges;

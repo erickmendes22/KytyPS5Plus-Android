@@ -8,6 +8,9 @@
 #ifndef SRT_WIDE_RUN_CANDIDATE
 #define SRT_WIDE_RUN_CANDIDATE 1
 #endif
+#ifndef SRT_CAPTURE_RUN_CANDIDATE
+#define SRT_CAPTURE_RUN_CANDIDATE 1
+#endif
 
 namespace ScalarRunTests {
 using namespace Libs::Graphics::ShaderRecompiler::IR;
@@ -195,7 +198,8 @@ void Functional() {
     const auto broad_before = reader.broad;
     plan.capture_specialization_reads = true;
     Check(MaterializeResources(plan, reader.Runtime(true), snapshot, specialization) &&
-              reader.broad == broad_before, "capture wrapper passed wrong userdata to broad reader");
+              (SRT_CAPTURE_RUN_CANDIDATE ? reader.broad > broad_before : reader.broad == broad_before),
+          "capture wrapper lost scalar proof capability or passed wrong userdata");
     auto large_program = MakeProgram(1024, 4);
     auto large_plan = ExtractResourcePlan(large_program);
     Reader large_reader;
@@ -234,6 +238,127 @@ void Functional() {
     std::printf("scalar-run checked=%llu broad_successes=%llu candidate=%d\n",
         static_cast<unsigned long long>(checked), static_cast<unsigned long long>(broad_ok),
         SRT_WIDE_RUN_CANDIDATE);
+}
+
+bool SameLog(const SrtReadLog& a, const SrtReadLog& b) {
+    if (a.complete != b.complete || a.merge_adjacent != b.merge_adjacent ||
+        a.values != b.values || a.user_data_words != b.user_data_words || a.entries.size() != b.entries.size())
+        return false;
+    for (size_t i = 0; i < a.entries.size(); ++i) {
+        const auto& x = a.entries[i]; const auto& y = b.entries[i];
+        if (x.address != y.address || x.bytes != y.bytes || x.value_offset != y.value_offset ||
+            x.kind != y.kind || x.ok != y.ok) return false;
+    }
+    return true;
+}
+
+void ObservedFunctional() {
+    uint64_t checked = 0, baseline_reads = 0, candidate_reads = 0, wide = 0;
+    for (uint32_t count : {1u, 2u, 4u, 8u, 16u, 64u, 128u, 1024u})
+    for (uint32_t stride : {4u, 8u, 16u, 64u}) {
+        if (uint64_t(count - 1u) * stride >= 16000u) continue;
+        auto program = MakeProgram(count, stride);
+        auto plan = ExtractResourcePlan(program);
+        plan.capture_specialization_reads = true;
+        for (uint32_t offset : {0u, 4000u, 4092u})
+        for (uint32_t mode = 0; mode < 9; ++mode)
+        for (bool exact : {false, true})
+        for (bool logging : {false, true}) {
+            Reader reference, candidate;
+            reference.Reset(mode + 1u, offset);
+            candidate = reference;
+            const uint64_t middle = uint64_t(reference.user[0]) + (count / 2u) * stride;
+            const uint64_t point = mode >= 5 ? middle + 4u : middle;
+            if (mode == 1 || mode == 5) reference.dirty = candidate.dirty = point;
+            if (mode == 2 || mode == 6) reference.image = candidate.image = point;
+            if (mode == 3 || mode == 7) reference.pending = candidate.pending = point;
+            if (mode == 4) reference.unmapped = candidate.unmapped = point;
+            if (mode == 8) reference.stateful = candidate.stateful = true;
+            ResourceSnapshot a, b;
+            ResourceSpecialization va, vb;
+            SrtReadLog la, lb;
+            const auto run = [&](Reader& memory, bool batched, ResourceSnapshot& result,
+                                 ResourceSpecialization& variant, SrtReadLog& log) {
+                auto runtime = memory.Runtime(batched);
+                if (!exact) runtime.read_clean_memory = nullptr;
+                if (!batched) { runtime.read_scalar_run = nullptr; runtime.read_clean_run = nullptr; }
+                if (!logging) return MaterializeResources(plan, runtime, result, variant);
+                ScopedSrtReadLog scope(log, runtime, true);
+                return MaterializeResources(plan, scope.Runtime(), result, variant);
+            };
+            const bool oka = run(reference, false, a, va, la);
+            const bool okb = run(candidate, true, b, vb, lb);
+            Check(oka == okb && Same(a, b) && va == vb &&
+                      reference.publishes == candidate.publishes && reference.bytes == candidate.bytes,
+                  "observed run changed resources, ranges, order or publication");
+            Check(!logging || SameLog(la, lb), "observed run changed exact read log/admission shape");
+            if (mode == 8)
+                Check(reference.ordinary == candidate.ordinary && candidate.broad == 0 && candidate.narrow == 0,
+                      "stateful observed reader was replaced by a proof");
+            baseline_reads += reference.ordinary;
+            candidate_reads += candidate.ordinary;
+            wide += candidate.broad_ok;
+            ++checked;
+        }
+    }
+
+    // Wrappers compose in either order. The log belongs to the outer wrapper,
+    // while both observers retain exactly the semantic DWORD ranges.
+    for (bool logged_outside : {false, true})
+    for (bool host_source : {false, true}) {
+        auto program = MakeProgram(64, 16);
+        auto plan = ExtractResourcePlan(program);
+        plan.capture_specialization_reads = true;
+        Reader reference, candidate;
+        reference.Reset(1, 0); candidate = reference;
+        std::vector<std::pair<uint64_t, uint64_t>> ra, rb;
+        SrtReadLog la, lb;
+        ResourceSnapshot a, b;
+        ResourceSpecialization va, vb;
+        const auto run = [&](Reader& memory, bool batch, auto& ranges, auto& log, auto& snapshot, auto& variant) {
+            auto runtime = memory.Runtime(batch);
+            if (!batch) { runtime.read_scalar_run = nullptr; runtime.read_clean_run = nullptr; }
+            if (host_source) runtime.read_memory = nullptr;
+            ScopedSrtThreadReader host(+[](void* data, uint64_t address, void* output, size_t size) {
+                auto& memory = *static_cast<Reader*>(data);
+                ++memory.ordinary;
+                return memory.Copy(address, {static_cast<uint32_t*>(output), size / 4u});
+            }, &memory);
+            if (logged_outside) {
+                SrtReadCapture outer(runtime, ranges);
+                ScopedSrtReadLog logging(log, outer.ObservedRuntime(), true);
+                return MaterializeResources(plan, logging.Runtime(), snapshot, variant);
+            }
+            ScopedSrtReadLog logging(log, runtime, true);
+            SrtReadCapture outer(logging.Runtime(), ranges);
+            return MaterializeResources(plan, outer.ObservedRuntime(), snapshot, variant);
+        };
+        const bool oka = run(reference, false, ra, la, a, va);
+        const bool okb = run(candidate, true, rb, lb, b, vb);
+        Check(oka && okb && Same(a, b) && va == vb && SameLog(la, lb) && ra == rb,
+              "nested capture/log wrappers lost original userdata or semantic ranges");
+        Check(ra.size() == 64 && a.specialization_reads.size() == 64,
+              "captured interval added gaps or changed observer cardinality");
+        if (host_source)
+            Check(candidate.broad == 0 && candidate.narrow == 0 && candidate.ordinary == reference.ordinary,
+                  "host-read capture changed callback kinds through logging");
+    }
+
+    // Clean and branch readers still retain their original callback policies.
+    Reader policy;
+    auto runtime = policy.Runtime(true);
+    std::vector<std::pair<uint64_t, uint64_t>> ranges;
+    SrtReadCapture capture(runtime, ranges);
+    const auto observed = capture.ObservedRuntime();
+    for (const auto transformed : {CleanRuntime(observed), BranchRuntime(observed)})
+        Check(transformed.read_scalar_run == nullptr && transformed.read_clean_run == nullptr,
+              "strict/branch runtime acquired an ordinary scalar capability");
+    if (SRT_CAPTURE_RUN_CANDIDATE)
+        Check(wide > 0 && candidate_reads < baseline_reads, "observed fixture never exercised the new path");
+    std::printf("observed-run checked=%llu baseline_callbacks=%llu candidate_callbacks=%llu broad=%llu candidate=%d\n",
+        static_cast<unsigned long long>(checked), static_cast<unsigned long long>(baseline_reads),
+        static_cast<unsigned long long>(candidate_reads), static_cast<unsigned long long>(wide),
+        SRT_CAPTURE_RUN_CANDIDATE);
 }
 
 void Benchmark() {
@@ -276,5 +401,6 @@ int main(int argc, char** argv) {
     }
     MaterializationRegressionMain();
     ScalarRunTests::Functional();
+    ScalarRunTests::ObservedFunctional();
     return 0;
 }

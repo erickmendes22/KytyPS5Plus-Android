@@ -284,8 +284,8 @@ void SetSrtHostRead(SrtHostRead read) {
 SrtRuntime SrtReadCapture::ObservedRuntime() {
 	auto runtime = m_source;
 	runtime.userdata = this;
-	runtime.read_scalar_run = nullptr;
-	runtime.read_clean_run = nullptr;
+	runtime.read_scalar_run = m_source.read_scalar_run != nullptr ? ReadScalarRun : nullptr;
+	runtime.read_clean_run = m_source.read_clean_run != nullptr ? ReadCleanRun : nullptr;
 	runtime.read_specialization_memory = m_source.read_specialization_memory != nullptr
 	                                         ? ReadStrict : nullptr;
 	runtime.read_memory = ReadOrdinary;
@@ -328,6 +328,48 @@ bool SrtReadCapture::ReadOrdinary(void* userdata, uint64_t address, std::span<ui
 bool SrtReadCapture::ReadsHostMemory(const SrtRuntime& runtime) {
 	return runtime.read_memory == ReadOrdinary &&
 	       static_cast<const SrtReadCapture*>(runtime.userdata)->m_source.read_memory == nullptr;
+}
+
+bool SrtReadCapture::ReadScalarRun(void* userdata, uint64_t address, std::span<uint32_t> values) {
+	auto& capture = *static_cast<SrtReadCapture*>(userdata);
+	return capture.m_source.read_scalar_run(capture.m_source.userdata, address, values);
+}
+
+bool SrtReadCapture::ReadCleanRun(void* userdata, uint64_t address, std::span<uint32_t> values) {
+	auto& capture = *static_cast<SrtReadCapture*>(userdata);
+	return capture.m_source.read_clean_run(capture.m_source.userdata, address, values);
+}
+
+bool SrtReadCapture::CanBatchOrdinaryReads(const SrtRuntime& runtime) {
+	if (t_read_log == nullptr) return true;
+	if (runtime.read_memory == LoggedOrdinaryRead) {
+		if (t_read_source == nullptr) return false;
+		const auto* source = t_read_source;
+		while (source->read_memory == ReadOrdinary)
+			source = &static_cast<const SrtReadCapture*>(source->userdata)->m_source;
+		// A capture of HostRead contributes Kind::Host as well as the outer
+		// ordinary wrapper. A synthesized ordinary log cannot replace it.
+		return source->read_memory != nullptr && source->read_memory != LoggedOrdinaryRead;
+	}
+	if (runtime.read_memory != ReadOrdinary) return false;
+	return CanBatchOrdinaryReads(static_cast<const SrtReadCapture*>(runtime.userdata)->m_source);
+}
+
+bool SrtReadCapture::CapturesOrdinaryReads(const SrtRuntime& runtime) {
+	if (runtime.read_memory == LoggedOrdinaryRead && t_read_source != nullptr)
+		return CapturesOrdinaryReads(*t_read_source);
+	return runtime.read_memory == ReadOrdinary;
+}
+
+void SrtReadCapture::ObserveOrdinaryRead(const SrtRuntime& runtime, uint64_t address, size_t bytes) {
+	if (runtime.read_memory == LoggedOrdinaryRead && t_read_source != nullptr) {
+		ObserveOrdinaryRead(*t_read_source, address, bytes);
+		return;
+	}
+	if (runtime.read_memory != ReadOrdinary) return;
+	auto& capture = *static_cast<SrtReadCapture*>(runtime.userdata);
+	ObserveOrdinaryRead(capture.m_source, address, bytes);
+	capture.m_ranges.emplace_back(address, bytes);
 }
 
 SrtRuntime CleanRuntime(SrtRuntime runtime) {
@@ -2116,10 +2158,12 @@ size_t SrtWalker::RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot,
 				m_context.values.resize(m_program.evaluation_value_count);
 				NoteUserDataRead(pair);
 				NoteUserDataRead(pair + 1u);
+				const bool captured = SrtReadCapture::CapturesOrdinaryReads(m_runtime);
 				for (size_t j = 0; j < batch; ++j) {
 					const auto& read = m_program.srt_direct_reads[slot + j];
 					const auto offset = uint64_t(read.relative - first.relative);
 					const uint32_t word = words[offset / 4u];
+					if (captured) SrtReadCapture::ObserveOrdinaryRead(m_runtime, address + offset, sizeof(word));
 					m_context.values[read.result_slot] = {word, m_context.generation};
 					flat[m_program.srt_reads[slot + j].flat_offset] = word;
 				}
@@ -2130,7 +2174,7 @@ size_t SrtWalker::RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot,
 					for (size_t j = 0; j < batch;) {
 						const auto relative = m_program.srt_direct_reads[slot + j].relative;
 						size_t n = 1;
-						while (n < 16 && j + n < batch &&
+						while (!captured && n < 16 && j + n < batch &&
 						       m_program.srt_direct_reads[slot + j + n].relative == relative + int64_t(n * 4u)) ++n;
 						const auto offset = uint64_t(relative - first.relative);
 						LogAccess(SrtReadLog::Kind::Mapped, address + offset, nullptr, n * 4u, true);
@@ -2210,7 +2254,7 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 			const uint32_t slot = slot_at(i);
 			if (i >= clean_until && m_runtime.read_clean_run && m_runtime.mapped &&
 			    slot < m_program.srt_direct_reads.size() &&
-			    (!t_read_log || m_runtime.read_memory == LoggedOrdinaryRead)) {
+			    SrtReadCapture::CanBatchOrdinaryReads(m_runtime)) {
 				const auto& first = m_program.srt_direct_reads[slot];
 				if (first.clean_run_length > first.run_length) {
 					const auto bound = std::min<size_t>(first.clean_run_length, count - i);
@@ -2224,7 +2268,7 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 			}
 			size_t batch = 0;
 			if (i >= scalar_until && m_runtime.read_scalar_run && slot < m_program.srt_direct_reads.size() &&
-			    (!t_read_log || m_runtime.read_memory == LoggedOrdinaryRead)) {
+			    SrtReadCapture::CanBatchOrdinaryReads(m_runtime)) {
 				const auto& first = m_program.srt_direct_reads[slot];
 				if (first.run_length > 1 && size_t(first.user_pair) + 1 < m_runtime.user_data.size()) {
 					const auto pair = first.user_pair;
@@ -2244,14 +2288,27 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 						std::array<uint32_t, 16> words;
 						if (batch >= 2 && m_runtime.read_scalar_run(m_runtime.userdata, addr, {words.data(), batch})) {
 							m_context.values.resize(m_program.evaluation_value_count);
+							NoteUserDataRead(pair);
+							NoteUserDataRead(pair + 1u);
+							const bool captured = SrtReadCapture::CapturesOrdinaryReads(m_runtime);
 							for (size_t j = 0; j < batch; ++j) {
 								const auto index = m_program.srt_direct_reads[slot + j].result_slot;
+								if (captured) SrtReadCapture::ObserveOrdinaryRead(m_runtime, addr + j * 4u, sizeof(uint32_t));
 								m_context.values[index] = {words[j], m_context.generation};
 								flat[m_program.srt_reads[slot + j].flat_offset] = words[j];
 							}
 							if (t_read_log) {
-								LogAccess(SrtReadLog::Kind::Mapped, addr, nullptr, batch * 4, true);
-								LogAccess(SrtReadLog::Kind::Ordinary, addr, words.data(), batch * 4, true);
+								if (captured) {
+									// Captured refresh used one DWORD per callback before
+									// batching. Keep its log and admission budget unchanged.
+									for (size_t j = 0; j < batch; ++j) {
+										LogAccess(SrtReadLog::Kind::Mapped, addr + j * 4u, nullptr, 4u, true);
+										LogAccess(SrtReadLog::Kind::Ordinary, addr + j * 4u, words.data() + j, 4u, true);
+									}
+								} else {
+									LogAccess(SrtReadLog::Kind::Mapped, addr, nullptr, batch * 4, true);
+									LogAccess(SrtReadLog::Kind::Ordinary, addr, words.data(), batch * 4, true);
+								}
 							}
 							i += batch;
 							continue;
