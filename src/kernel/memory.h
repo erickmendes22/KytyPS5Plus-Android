@@ -7,10 +7,12 @@
 #include "kernel/addressLayout.h"
 
 #include <memory>
+#include <span>
 
 namespace Libs::Graphics {
 class RenderContext;
 struct NativeSrtSnapshot;
+struct NativeSrtWord;
 enum class PageFaultAccess;
 } // namespace Libs::Graphics
 
@@ -138,6 +140,9 @@ bool                   TryReadCleanShaderResourceBacking(uint64_t vaddr, void* d
 // Exact validation of ordinary scalar reads. No waits, writes or publication.
 bool                   TryReadCompletedShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size);
 std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderTable(uint64_t vaddr, uint64_t size);
+bool CanCaptureNativeShaderWord(uint64_t address);
+std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderWords(
+    std::span<const uint32_t> flat,std::span<const Graphics::NativeSrtWord> words);
 // Exact memo validation only: one mapped 4 KiB page, including unobserved gaps.
 // Refuses dirty buffers, cached images and pending backing publications before
 // copying; never publishes resources, waits, or changes ownership.

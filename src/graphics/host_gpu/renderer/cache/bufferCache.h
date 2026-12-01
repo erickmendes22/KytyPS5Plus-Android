@@ -33,6 +33,7 @@ namespace Libs::Graphics {
 
 struct GraphicContext;
 struct NativeSrtSnapshot;
+struct NativeSrtWord;
 class CommandScheduler;
 class TextureCache;
 
@@ -85,6 +86,9 @@ public:
 	                                                          bool allow_wait = true);
 	[[nodiscard]] std::shared_ptr<const NativeSrtSnapshot> CaptureNativeShaderTable(uint64_t vaddr,
 	                                                                              uint64_t size);
+	[[nodiscard]] bool CanCaptureNativeShaderWord(uint64_t address);
+	[[nodiscard]] std::shared_ptr<const NativeSrtSnapshot> CaptureNativeShaderWords(
+	    std::span<const uint32_t> flat, std::span<const NativeSrtWord> words);
 	// KYTY_GUEST_READ_WAIT (live knob guest_rb; default on for Android, =0 opts out): a guest
 	// thread's read fault waits for the GPU writer of the page itself, so the GPU thread only
 	// copies the bytes (see ReadMemory).
@@ -364,6 +368,10 @@ private:
 	StreamBuffer                                      m_device_buffer;
 	std::unique_ptr<MeshEmulationRing>                m_mesh_emulation_ring;
 	std::unique_ptr<MeshEmulationRing>                m_indirect_draw_ring;
+	Buffer* NativeSrtWordSource(uint64_t guest,uint64_t& address);
+	std::shared_ptr<Buffer> m_native_srt_mixed_buffer;
+	std::vector<std::weak_ptr<const NativeSrtSnapshot>> m_native_srt_mixed_slots;
+	size_t m_next_native_srt_mixed_slot=0;
 	std::shared_ptr<Buffer>                            m_native_srt_buffer;
 	std::vector<std::weak_ptr<const NativeSrtSnapshot>> m_native_srt_slots;
 	size_t                                             m_next_native_srt_slot = 0;

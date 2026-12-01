@@ -2355,6 +2355,26 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 		auto& evaluator = clean ? *m_clean_evaluator : *this;
 		const ScopedSpecializationSite site(clean ? "srt-clean" : "srt");
 		if (read.flat_offset >= flat.size()) return false;
+		if (!clean && m_runtime.native_words && m_runtime.can_native_word &&
+		    slot < m_program.srt_native_leaf_slots.size() && m_program.srt_native_leaf_slots[slot]) {
+			const auto& direct=m_program.srt_direct_reads[slot];
+			uint64_t base=0,address=0,lo=0,hi=0;
+			bool have_base=CurrentDirectBase(direct,base);
+			if(!have_base && EvaluateWide(direct.low,lo) && EvaluateWide(direct.high,hi)) {
+				base=((hi<<32u)|static_cast<uint32_t>(lo))&AddressMask;have_base=true;
+			}
+			if(have_base && base>=GUEST_MEMORY_MIN &&
+			   AddSignedAddress(base&~uint64_t{3},direct.relative,address) &&
+			   m_runtime.mapped && m_runtime.mapped(address,4) && m_runtime.can_native_word(address)) {
+				auto& words=*m_runtime.native_words;
+				const auto prior=std::ranges::find_if(words,[&](const auto& w){return w.slot==slot;});
+				if(prior!=words.end()) {if(prior->address!=address)return false;}
+				else {if(words.size()==16)return false;words.push_back({address,slot});}
+				SrtReadCapture::ObserveOrdinaryRead(m_runtime,address,4);
+				flat[read.flat_offset]=0; // staging only; must be replaced by GPU copy
+				return true;
+			}
+		}
 		if (!clean && m_program.srt_direct_reads.size() == m_program.srt_reads.size()) {
 			const auto& direct = m_program.srt_direct_reads[slot];
 			if (direct.inst != nullptr) {

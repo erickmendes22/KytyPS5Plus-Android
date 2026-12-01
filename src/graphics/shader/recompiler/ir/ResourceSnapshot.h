@@ -9,6 +9,7 @@
 
 namespace Libs::Graphics {
 class Buffer;
+struct NativeSrtWord { uint64_t address = 0; uint32_t slot = 0; };
 struct NativeSrtSnapshot {
 	std::shared_ptr<Buffer> buffer;
 	uint64_t offset = 0;

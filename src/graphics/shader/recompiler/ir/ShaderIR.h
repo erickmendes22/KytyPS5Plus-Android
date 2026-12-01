@@ -937,6 +937,7 @@ struct ResourcePlan {
 	bool                                srt_has_nested_address = false;
 	// A contiguous flat table whose values have no host materialization consumers.
 	bool                                srt_native_snapshot = false;
+	std::vector<uint8_t>                srt_native_leaf_slots;
 	SrtArithmeticProgram               srt_arithmetic;
 	std::vector<uint8_t>                sources_outside_blocks;
 	std::unordered_map<const Inst*, std::vector<uint32_t>> control_phi_predecessors;

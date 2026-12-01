@@ -77,6 +77,9 @@ struct SrtRuntime {
 	// Independent exact-memo policies; indirect-only host fill is unused.
 	bool elide_invariant_guards = false;
 	bool skip_uniform_fill = false;
+	// Pure mixed-native trial; no placeholders in normal materialization.
+	bool (*can_native_word)(uint64_t) = nullptr;
+	std::vector<NativeSrtWord>* native_words = nullptr;
 };
 
 // Every input one resource materialization took from outside its plan, in order: guest memory

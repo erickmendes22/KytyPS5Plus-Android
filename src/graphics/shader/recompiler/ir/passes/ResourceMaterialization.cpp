@@ -1,4 +1,5 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
+#include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMaterialization.h"
 #include "graphics/shader/recompiler/ir/passes/WalkCost.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
@@ -1654,6 +1655,38 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 				    });
 			    });
 		}
+	}
+	// A mixed snapshot may leave only GPU-consumed leaves unresolved. No
+	// retained CPU operand, address, predicate, descriptor or indirect mapping
+	// can observe a staging placeholder.
+	if (DemonsSrtHot::ScalarConsumer(plan.shader_hash) &&
+	    (plan.stage == ShaderType::Vertex || plan.stage == ShaderType::Pixel) &&
+	    plan.resource_tracking_complete && plan.srt_plan_complete && !plan.bindless_images &&
+	    !program.has_address_writes && !plan.info.bda_writes && plan.source_reads.empty() &&
+	    plan.control_phi_predecessors.empty() && plan.uniform_fill.fill.kind == UniformFillKind::None &&
+	    plan.uniform_fill.pattern_size.IsEmpty() && plan.uniform_fill.element_count.IsEmpty() &&
+	    std::ranges::all_of(plan.uniform_fill.values, [](Value v){return v.IsEmpty();}) &&
+	    !plan.srt_reads.empty() && plan.srt_reads.size() <= 256 &&
+	    plan.srt_direct_reads.size() == plan.srt_reads.size() &&
+	    std::ranges::none_of(plan.descriptor_sources, [](const auto& s){return s.indirect_descriptor.has_value();}) &&
+	    std::ranges::none_of(plan.value_storage, [](const auto& i){return i.GetOpcode()==ValueOpcode::ReadConst;}) &&
+	    std::ranges::none_of(plan.info.buffers, [](const auto& b){return b.indirect_root!=BufferResource::NoIndirectBuffer || !b.indirect_resources.empty();}) &&
+	    std::ranges::none_of(plan.info.images, [](const auto& b){return b.bindless || b.indirect_root!=ImageResource::NoIndirectImage || !b.indirect_resources.empty();}) &&
+	    std::ranges::none_of(plan.info.samplers, [](const auto& b){return b.indirect_root!=SamplerResource::NoIndirectSampler || !b.indirect_resources.empty();})) {
+		plan.srt_native_leaf_slots.resize(plan.srt_reads.size());
+		for(size_t slot=0;slot<plan.srt_reads.size();++slot) {
+			const auto* inst=plan.srt_direct_reads[slot].inst;
+			if(!inst || inst->HasUses() || plan.srt_reads[slot].flat_offset!=slot ||
+			   std::ranges::count_if(plan.srt_reads,[&](const auto& r){return r.value.Resolve().TryInstruction()==inst;})!=1 ||
+			   std::ranges::any_of(plan.descriptor_sources,[&](const auto& s){
+			       return std::ranges::any_of(s.dwords,[&](Value v){return v.Resolve().TryInstruction()==inst;});}) ||
+			   std::ranges::any_of(plan.control_flow,[&](const auto& b){return b.condition.Resolve().TryInstruction()==inst;})) continue;
+			plan.srt_native_leaf_slots[slot]=1;
+		}
+		for(size_t slot=0;slot<plan.srt_reads.size();++slot)
+			if(plan.srt_reads[slot].flat_offset!=slot) {plan.srt_native_leaf_slots.clear();break;}
+		if(std::ranges::none_of(plan.srt_native_leaf_slots,[](uint8_t v){return v!=0;}))
+			plan.srt_native_leaf_slots.clear();
 	}
 	// Every memo slot now, so walks only read the indices (they may run concurrently).
 	plan.resource_user_data_mask = 0;

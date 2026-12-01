@@ -1170,6 +1170,80 @@ std::shared_ptr<const NativeSrtSnapshot> BufferCache::CaptureNativeShaderTable(u
 	return {};
 }
 
+Buffer* BufferCache::NativeSrtWordSource(uint64_t guest,uint64_t& address) {
+    if(!m_targeted_readback || !ShaderWriteRetickEnabled() || !GuestGpu::IsGpuThread() ||
+        GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
+        m_scheduler.Current().IsInvalid() || (guest&3u) ||
+        !Kernel::AddressFold::FoldSpan(guest,4,&address) || !GuestRange{address,4}.Valid() ||
+        m_scheduler.HasOutstandingPriorityOperations() || HasPendingBackingPublication(address,4) ||
+        !m_memory_tracker.IsRegionGpuModified(address,4) || IsRegionCpuModified(address,4))return nullptr;
+    const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
+    if(!id||!*id||IsBufferInvalid(*id))return nullptr;
+    auto& source=m_slot_buffers[*id];
+    if(!source.IsInBounds(address,4)||!m_gpu_modified_ranges.Contains(address,4)||
+       WriterTick(address,address+4)!=m_scheduler.CurrentTick()||
+       m_texture_cache.HasCachedImageOverlap(address,4))return nullptr;
+    return &source;
+}
+bool BufferCache::CanCaptureNativeShaderWord(uint64_t guest) {
+    uint64_t address=0;return NativeSrtWordSource(guest,address)!=nullptr;
+}
+std::shared_ptr<const NativeSrtSnapshot> BufferCache::CaptureNativeShaderWords(
+        std::span<const uint32_t> flat,std::span<const NativeSrtWord> words) {
+    if(flat.empty()||flat.size()>256||words.empty()||words.size()>16)return {};
+    struct Copy {Buffer* source=nullptr;uint64_t offset=0;uint32_t slot=0;};
+    std::array<Copy,16> copies{};
+    std::array<bool,256> used{};
+    for(size_t i=0;i<words.size();++i){
+        const auto& w=words[i];uint64_t address=0;
+        if(w.slot>=flat.size()||used[w.slot])return {};
+        auto* source=NativeSrtWordSource(w.address,address);
+        if(!source)return {};
+        used[w.slot]=true;copies[i]={source,source->Offset(address),w.slot};
+    }
+    // No command has been recorded before all sources and destinations pass.
+    constexpr size_t Slots=1024;
+    const auto stride=Common::AlignUp(uint64_t{1024},m_graphics.StorageMinAlignment());
+    if(!m_native_srt_mixed_buffer){
+        m_native_srt_mixed_buffer=std::make_shared<Buffer>(m_graphics,m_scheduler,MemoryUsage::DeviceLocal,
+            0,vk::BufferUsageFlagBits::eStorageBuffer|vk::BufferUsageFlagBits::eTransferDst,Slots*stride);
+        m_native_srt_mixed_slots.resize(Slots);
+    }
+    for(size_t probe=0;probe<16;++probe){
+        const auto index=m_next_native_srt_mixed_slot++%Slots;
+        auto& slot=m_native_srt_mixed_slots[index];if(!slot.expired())continue;
+        auto snapshot=std::make_shared<NativeSrtSnapshot>(NativeSrtSnapshot{
+            m_native_srt_mixed_buffer,index*stride,flat.size_bytes()});
+        slot=snapshot;
+        auto& command=m_scheduler.Current();command.EndRendering(PassEnd::Buffer);
+        auto native=command.Handle();
+        vk::BufferMemoryBarrier barrier{};
+        barrier.srcAccessMask=vk::AccessFlagBits::eMemoryRead|vk::AccessFlagBits::eMemoryWrite;
+        barrier.dstAccessMask=vk::AccessFlagBits::eTransferWrite;
+        barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        barrier.buffer=snapshot->buffer->Handle();barrier.offset=snapshot->offset;barrier.size=snapshot->bytes;
+        native.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,vk::PipelineStageFlagBits::eTransfer,
+            vk::DependencyFlagBits::eByRegion,0,nullptr,1,&barrier,0,nullptr);
+        native.updateBuffer(snapshot->buffer->Handle(),snapshot->offset,snapshot->bytes,flat.data());
+        barrier.srcAccessMask=vk::AccessFlagBits::eTransferWrite;
+        barrier.dstAccessMask=vk::AccessFlagBits::eMemoryRead|vk::AccessFlagBits::eMemoryWrite;
+        native.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,vk::PipelineStageFlagBits::eAllCommands,
+            vk::DependencyFlagBits::eByRegion,0,nullptr,1,&barrier,0,nullptr);
+        for(size_t i=0;i<words.size();++i){
+            const auto& c=copies[i];
+            snapshot->buffer->CopyFrom(command,*c.source,c.offset,snapshot->offset+4u*c.slot,4,
+                vk::AccessFlagBits::eMemoryWrite|vk::AccessFlagBits::eHostWrite,
+                vk::AccessFlagBits::eMemoryRead|vk::AccessFlagBits::eMemoryWrite,
+                vk::AccessFlagBits::eMemoryRead|vk::AccessFlagBits::eMemoryWrite,
+                vk::AccessFlagBits::eShaderRead);
+        }
+        m_scheduler.DeferOperation([snapshot]{});
+        UfcPerf::NoteFastPath(UfcPerf::FastPath::NativeSrtSnapshot);
+        return snapshot;
+    }
+    return {};
+}
+
 void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 	GpuPipeline::DrainForFront(); // a readback waits for what queued record jobs write
 	vaddr = Kernel::AddressFold::Fold(vaddr); // guest -> host (kernel/addressFold.h)

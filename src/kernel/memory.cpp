@@ -1,4 +1,5 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
+#include "graphics/shader/recompiler/ir/ResourceSnapshot.h"
 #include "graphics/host_gpu/renderer/srtCleanPageProof.h"
 #include "graphics/host_gpu/renderer/gpuPipeline.h"
 #include "kernel/memory.h"
@@ -1405,6 +1406,19 @@ std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderTable(uint
 	if (g_gpu_resources == nullptr || !Kernel::AddressFold::FoldSpan(vaddr, size, &address) ||
 	    !IsGpuAddressRange(address, size)) return {};
 	return GetGpuResources().GetBufferCache().CaptureNativeShaderTable(address, size);
+}
+
+bool CanCaptureNativeShaderWord(uint64_t guest) {
+    uint64_t address=0;
+    return g_gpu_resources && Kernel::AddressFold::FoldSpan(guest,4,&address) &&
+        IsGpuAddressRange(address,4) && IsMappedRange(guest,4) &&
+        GetGpuResources().GetBufferCache().CanCaptureNativeShaderWord(guest);
+}
+std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderWords(
+        std::span<const uint32_t> flat,std::span<const Graphics::NativeSrtWord> words) {
+    for(const auto& w:words)if(!CanCaptureNativeShaderWord(w.address))return {};
+    if(!g_gpu_resources)return {};
+    return GetGpuResources().GetBufferCache().CaptureNativeShaderWords(flat,words);
 }
 
 bool TryReadCleanBufferBacking(uint64_t vaddr, void* data, uint64_t size) {

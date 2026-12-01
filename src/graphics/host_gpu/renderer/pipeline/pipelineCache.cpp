@@ -503,9 +503,10 @@ struct PipelineCache::ProgramCache {
 				if(std::ranges::find(dumped,resource_plan.shader_hash)==dumped.end())
 				if(auto it=std::ranges::find(dumped,uint64_t{0});it!=dumped.end()){
 					*it=resource_plan.shader_hash;
-					Log::WriteToConsoleAndLog(fmt::format("[DS_SRT_PLAN] shader={:016x} blocks={} phi={} sources={} slots={} contiguous_native={}\n",
+					Log::WriteToConsoleAndLog(fmt::format("[DS_SRT_PLAN] shader={:016x} blocks={} phi={} sources={} slots={} contiguous_native={} mixed_leaves={}\n",
 					    resource_plan.shader_hash,resource_plan.control_flow.size(),resource_plan.control_phi_predecessors.size(),
-					    resource_plan.descriptor_sources.size(),resource_plan.srt_reads.size(),resource_plan.srt_native_snapshot));
+					    resource_plan.descriptor_sources.size(),resource_plan.srt_reads.size(),resource_plan.srt_native_snapshot,
+					    std::ranges::count(resource_plan.srt_native_leaf_slots,uint8_t{1})));
 					for(size_t i=0;i<resource_plan.control_flow.size()&&i<256;++i){
 						const auto& b=resource_plan.control_flow[i];std::string edges,sources,slots;
 						for(auto x:b.successors)if(edges.size()<512)edges+=fmt::format("{},",x);
@@ -539,6 +540,7 @@ struct PipelineCache::ProgramCache {
 				EXIT_IF(!ShaderRecompiler::IR::MaterializeResources(
 				    resource_plan, runtime, resources, specialization));
 			} else {
+				if(TryMixedNative(runtime))return MatchPermutation<HasCalls>(push_data_cursor);
 				using Output = ShaderRecompiler::IR::ResourceMemo::Output;
 				static const bool retain_output = [] {
 					const char* value = std::getenv("KYTY_DS_SRT_RETAIN_OUTPUT");
@@ -552,6 +554,55 @@ struct PipelineCache::ProgramCache {
 			}
 			return MatchPermutation<HasCalls>(push_data_cursor);
 		}
+
+		// Clean-only speculative walk: a refusal cannot submit or publish guest
+		// data. Never memoize a native snapshot or its staging placeholders.
+		bool TryMixedNative(const ShaderRecompiler::IR::SrtRuntime& runtime) {
+			using namespace ShaderRecompiler::IR;
+			static const bool enabled=[] {const char* v=std::getenv("KYTY_DS_SRT_MIXED_NATIVE");return !v||std::strcmp(v,"0")!=0;}();
+			if(!enabled || !runtime.read_clean_memory || resource_plan.srt_native_leaf_slots.empty() ||
+			   !DemonsSrtHot::Enabled() || ShaderDump::DsLightingCapture() || DemonsPrelightTrace::Enabled())return false;
+			const auto op=Common::PerfStats::CurrentPm4Opcode();
+			if(op!=0x2du && op!=0x35u)return false;
+			const auto hint=DemonsSrtHot::Hint(resource_plan.shader_hash);
+			if(!hint || !Libs::LibKernel::Memory::CanCaptureNativeShaderWord(hint))return false;
+			if(mixed_cooldown){--mixed_cooldown;return false;}
+			struct State{bool refused=false;} state;
+			const auto read=+[](void* userdata,uint64_t addr,std::span<uint32_t> words) {
+				auto& s=*static_cast<State*>(userdata);
+				const bool ok=Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(addr,words.data(),words.size_bytes());
+				s.refused|=!ok;return ok;
+			};
+			auto trial=runtime;trial.userdata=&state;
+			trial.read_memory=read;trial.read_specialization_memory=read;
+			trial.read_branch_memory=read;trial.read_clean_memory=read;
+			trial.read_clean_run=nullptr;trial.read_scalar_run=nullptr;
+			trial.capture_native_srt=nullptr;trial.read_completed_ordinary=nullptr;
+			trial.elide_invariant_guards=false;
+			std::vector<NativeSrtWord> words;
+			trial.native_words=&words;trial.can_native_word=Libs::LibKernel::Memory::CanCaptureNativeShaderWord;
+			ResourceSnapshot candidate;ResourceSpecialization candidate_spec;
+			const bool walked=MaterializeResources(resource_plan,mixed_scratch,trial,candidate,candidate_spec);
+			if(walked&&!state.refused&&!words.empty()&&candidate.bindless_heaps.empty()&&
+			   candidate.flattened_srt.size()==resource_plan.srt_reads.size()) {
+				auto native=Libs::LibKernel::Memory::CaptureNativeShaderWords(candidate.flattened_srt,words);
+				if(native){
+					candidate.native_srt=std::move(native);candidate.flattened_srt.clear();
+					memo.InvalidateOutput();resources=std::move(candidate);specialization=std::move(candidate_spec);
+					mixed_failures=0;
+					if(mixed_reports++<8)Log::WriteToConsoleAndLog(fmt::format(
+					    "[DS_SRT_MIXED] shader={:016x} words={} admitted=1\n",resource_plan.shader_hash,words.size()));
+					return true;
+				}
+			}
+			if(mixed_reports++<8)Log::WriteToConsoleAndLog(fmt::format(
+			    "[DS_SRT_MIXED] shader={:016x} words={} admitted=0 walked={} refused={}\n",
+			    resource_plan.shader_hash,words.size(),walked,state.refused));
+			if(++mixed_failures==4){mixed_failures=0;mixed_cooldown=128;}
+			return false;
+		}
+		ShaderRecompiler::IR::ResourcePlan::Scratch mixed_scratch;
+		unsigned mixed_failures=0,mixed_cooldown=0,mixed_reports=0;
 
 		// The installed permutation for the current resources/specialization, if any.
 		template <bool HasCalls>
