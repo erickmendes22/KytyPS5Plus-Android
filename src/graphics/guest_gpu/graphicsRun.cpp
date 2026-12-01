@@ -1279,9 +1279,7 @@ void CommandProcessor::ProcessPm4(Pm4Execution& execution) {
 		                          static_cast<uint32_t>(execution.m_buffer_stack.size()),
 		                          opcode == Pm4::IT_NOP ? opcode | ((KYTY_PM4_R(packet_header) & 0xffu) << 8u) : opcode);
 		ProcessWatchdog::SetPhase(ProcessWatchdog::Phase::Handler);
-		// UFC6-only low-overhead sampling of real PM4 handler CPU time.
-		// This includes the renderer work that QueueSubmit batching could
-		// never remove, without synchronizing or modifying a guest packet.
+		// Scope elapsed handler time separately from the owner's sampled thread CPU.
 		if(count_dispatch) DemonsP8Capture::CountDispatchOffset(m_submit_id,
             reinterpret_cast<uint64_t>(cursor.commands.data()),cursor.offset_dw,GetShCtx().GetCs().cs_regs.data_addr,false);
         const bool pm4_sample = UfcPerf::SamplePm4Handler();
@@ -1289,7 +1287,7 @@ void CommandProcessor::ProcessPm4(Pm4Execution& execution) {
 		                                  : std::chrono::steady_clock::time_point {};
 		const auto run_packet = [&] { return handler(*this, packet_header & ~1u, packet + 1, remaining_dw, total_dw) + 1; };
 		const auto packet_dw = pm4_sample ? [&] {
-			const UfcPerf::PacketSample sample;
+			const UfcPerf::PacketSample sample(static_cast<uint8_t>(opcode));
 			return run_packet();
 		}() : run_packet();
 		if (pm4_sample) {

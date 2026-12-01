@@ -50,6 +50,8 @@ struct WaitFamilySnapshot {
 };
 struct WaitSnapshot {
     std::array<WaitFamilySnapshot, static_cast<size_t>(WaitFamily::Count)> families {};
+    // Subset of the timeline Download cause, collected only in attribution mode.
+    std::array<WaitValue, 256> downloads_by_opcode {};
 };
 [[nodiscard]] WaitCause AttributeWait(Common::PerfStats::Wait caller,
                                      WaitCause fallback = WaitCause::Other);
@@ -115,11 +117,12 @@ private:
 };
 class PacketSample {
 public:
-    PacketSample();
+    explicit PacketSample(uint8_t opcode);
     ~PacketSample();
     PacketSample(const PacketSample&) = delete;
 private:
     bool owner;
+    uint8_t opcode;
 };
 void NoteGpuSample(uint64_t ns);
 void NoteFlipCompletion();

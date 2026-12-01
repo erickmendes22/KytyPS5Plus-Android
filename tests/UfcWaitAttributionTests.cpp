@@ -57,6 +57,8 @@ void Empty(const WaitSnapshot& snapshot) {
         Equal(family.Total(), 0, 0, "snapshot was not reset");
         Equal(family.current_tick_submit, 0, 0, "current-tick subset was not reset");
     }
+    for (const auto& bucket: snapshot.downloads_by_opcode)
+        Equal(bucket, 0, 0, "download source was not reset");
 }
 
 void Mapping() {
@@ -164,16 +166,43 @@ void ConcurrentCounts() {
           repetitions / 2, (repetitions / 2) * (repetitions / 2 + 1), "concurrent subset lost");
     Empty(TakeWaitAttribution());
 }
+
+void DownloadOpcodes() {
+    Common::PerfStats::SetPm4Opcode(0x25);
+    Add(Site::TimelineWait, 125, {WaitCause::Download, true});
+    Add(Site::TimelineWait, 30, {WaitCause::Download});
+    Add(Site::TimelineWait, 8, {WaitCause::Stream});
+    Add(Site::PriorityWait, 7, {WaitCause::Download});
+    Common::PerfStats::SetPm4Opcode(0x16);
+    Add(Site::TimelineWait, 43, {WaitCause::Download});
+    Common::PerfStats::SetPm4Opcode(0);
+    Add(Site::TimelineWait, 11, {WaitCause::Download});
+    const auto snapshot = TakeWaitAttribution();
+    Equal(snapshot.downloads_by_opcode[0x25], 2, 155, "draw download source wrong");
+    Equal(snapshot.downloads_by_opcode[0x16], 1, 43, "dispatch download source wrong");
+    Equal(snapshot.downloads_by_opcode[0], 1, 11, "unknown download source disappeared");
+    Equal(Cause(snapshot, WaitFamily::Timeline, WaitCause::Download), 4, 209, "download total changed");
+    Equal(Family(snapshot, WaitFamily::Timeline).current_tick_submit, 1, 125, "submit scope changed");
+    const auto line = FormatWaitAttribution(snapshot, 1);
+    Check(line.find("download_op_25=155/2") != std::string::npos &&
+          line.find("download_op_16=43/1") != std::string::npos &&
+          line.find("download_op_00=11/1") != std::string::npos, "download sources not exported");
+    Empty(TakeWaitAttribution());
+}
 }
 
 int main(int argc, char** argv) {
-    const bool disabled = argc > 1 && std::string_view(argv[1]) == "--disabled";
+    const auto mode = argc > 1 ? std::string_view(argv[1]) : std::string_view{};
+    const bool disabled = mode == "--disabled";
+    const bool details = mode == "--pm4-attribution";
 #if defined(_WIN32)
     _putenv_s("KYTY_UFC6_PERF", "0");
     _putenv_s("KYTY_DS_PERF", disabled ? "0" : "1");
+    _putenv_s("KYTY_DS_PM4_ATTRIBUTION", details ? "1" : "0");
 #else
     setenv("KYTY_UFC6_PERF", "0", 1);
     setenv("KYTY_DS_PERF", disabled ? "0" : "1", 1);
+    setenv("KYTY_DS_PM4_ATTRIBUTION", details ? "1" : "0", 1);
 #endif
     Common::PerfStats::Detail::g_enabled.store(false); // DS telemetry must work independently
     Mapping();
@@ -187,6 +216,7 @@ int main(int argc, char** argv) {
         ScopesAndSubsets();
         NestedFamilies();
         ConcurrentCounts();
+        if (details) DownloadOpcodes();
     }
-    std::printf("ufc_wait_attribution_tests: passed mode=%s\n", disabled ? "disabled" : "enabled");
+    std::printf("ufc_wait_attribution_tests: passed mode=%s\n", disabled ? "disabled" : details ? "pm4-attribution" : "enabled");
 }

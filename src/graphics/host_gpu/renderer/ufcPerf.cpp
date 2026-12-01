@@ -39,9 +39,11 @@ std::atomic<uint64_t> g_pipeline_on{0}, g_pipeline_off{0};
 std::atomic<uint64_t> g_pending_deferred{0}, g_idle_submits{0};
 std::array<std::atomic<uint64_t>, static_cast<size_t>(SpecResult::Count)> g_spec{};
 std::atomic<uint64_t> g_bind_issued{0}, g_bind_skipped{0};
-// Only sampled PM4 handler time, not guest waits or GPU execution time.
+// Sampled elapsed PM4 handlers can include waits. CPU samples are separate.
 std::array<std::atomic<uint64_t>, 256> g_pm4_opcode_ns {};
 std::array<std::atomic<uint64_t>, 256> g_pm4_opcode_samples {};
+std::array<AtomicWaitValue, 256> g_cpu_by_opcode {};
+std::array<AtomicWaitValue, 256> g_downloads_by_opcode {};
 std::atomic<int64_t> g_last{0};
 int64_t NowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -62,6 +64,10 @@ bool DsCostsEnabled() {
         !(std::getenv("KYTY_DS_COSTS") && std::strcmp(std::getenv("KYTY_DS_COSTS"), "0") == 0);
     return enabled;
 }
+static bool DetailedAttributionEnabled() {
+    static const bool enabled = EnvEnabled("KYTY_DS_PERF") && EnvEnabled("KYTY_DS_PM4_ATTRIBUTION");
+    return enabled;
+}
 
 namespace {
 constexpr size_t StageCount = static_cast<size_t>(Stage::Count);
@@ -70,9 +76,13 @@ struct SampleState {
     int64_t entered = 0;
     uint64_t cpu_start = 0;
     std::array<uint64_t, StageCount> elapsed {};
+    uint64_t cpu_entered = 0;
+    std::array<uint64_t, StageCount> cpu_elapsed {};
 };
 thread_local SampleState sample;
 std::array<std::atomic<uint64_t>, StageCount> stage_totals {};
+std::array<std::atomic<uint64_t>, StageCount> stage_cpu_totals {};
+std::atomic<uint64_t> stage_cpu_samples {};
 std::array<std::atomic<uint64_t>, static_cast<size_t>(FastPath::Count)> fast_path_totals {};
 std::atomic<uint64_t> sampled_packets{}, sampled_cpu{}, gpu_samples{}, gpu_ns{}, flips{};
 }
@@ -82,15 +92,33 @@ Stage SwitchStage(Stage next) {
     const Stage previous = sample.stage;
     sample.elapsed[static_cast<size_t>(previous)] += now - sample.entered;
     sample.entered = now;
+    if (sample.cpu_entered != 0) {
+        const auto cpu = ThreadCpuNs();
+        if (cpu >= sample.cpu_entered)
+            sample.cpu_elapsed[static_cast<size_t>(previous)] += cpu - sample.cpu_entered;
+        sample.cpu_entered = cpu;
+    }
     sample.stage = next;
     return previous;
 }
-PacketSample::PacketSample() : owner(DsCostsEnabled() && !sampling_stages) {
+PacketSample::PacketSample(uint8_t op) : owner(DsCostsEnabled() && !sampling_stages), opcode(op) {
     if (!owner) return;
     sample.elapsed.fill(0);
     sampled_fast_paths.fill(0);
     sample.stage = Stage::Other;
     sample.cpu_start = ThreadCpuNs();
+    sample.cpu_entered = 0;
+    // Extra CPU clocks only on 1/16 of the existing 1/128 packet samples.
+    if (DetailedAttributionEnabled()) {
+        static thread_local uint32_t rng = 0xa3579b69u;
+        rng ^= rng << 13u;
+        rng ^= rng >> 17u;
+        rng ^= rng << 5u;
+        if ((rng & 15u) == 0u) {
+            sample.cpu_elapsed.fill(0);
+            sample.cpu_entered = sample.cpu_start;
+        }
+    }
     sample.entered = NowNs();
     sampling_stages = true;
 }
@@ -99,8 +127,18 @@ PacketSample::~PacketSample() {
     SwitchStage(Stage::Other);
     sampling_stages = false;
     const auto cpu = ThreadCpuNs();
-    if (sample.cpu_start && cpu >= sample.cpu_start)
+    if (sample.cpu_start && cpu >= sample.cpu_start) {
         sampled_cpu.fetch_add(cpu - sample.cpu_start, std::memory_order_relaxed);
+        if (DetailedAttributionEnabled()) {
+            g_cpu_by_opcode[opcode].ns.fetch_add(cpu - sample.cpu_start, std::memory_order_relaxed);
+            g_cpu_by_opcode[opcode].count.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    if (sample.cpu_entered != 0) {
+        for (size_t i = 0; i < StageCount; ++i)
+            if (sample.cpu_elapsed[i]) stage_cpu_totals[i].fetch_add(sample.cpu_elapsed[i], std::memory_order_relaxed);
+        stage_cpu_samples.fetch_add(1, std::memory_order_relaxed);
+    }
     for (size_t i = 0; i < StageCount; ++i)
         if (sample.elapsed[i]) stage_totals[i].fetch_add(sample.elapsed[i], std::memory_order_relaxed);
     for (size_t i = 0; i < sampled_fast_paths.size(); ++i)
@@ -139,11 +177,26 @@ static void ReportDsCosts(int64_t now) {
         fast_paths += fmt::format(" {}={}", fast_names[i], fast_path_totals[i].exchange(0, std::memory_order_relaxed));
     const auto gpu_count = gpu_samples.exchange(0);
     const double gpu_ms = gpu_ns.exchange(0) * 1e-6;
+    const auto completed_flips = flips.exchange(0);
     Log::WriteToConsoleAndLog(fmt::format(
         "[DS_COST] dt_s={:.3f} flip_completions={} sampled_packets={} p=1/128 packet_cpu_sample_ms={:.3f} "
         "gpu_cb_samples={} gpu_cb_elapsed_sum_ms={:.3f} exclusive_packet_wall_sample_ms{} fast_path_calls_sampled{}\n",
-        (now-prior)*1e-9, flips.exchange(0), sampled_packets.exchange(0), sampled_cpu.exchange(0)*1e-6,
+        (now-prior)*1e-9, completed_flips, sampled_packets.exchange(0), sampled_cpu.exchange(0)*1e-6,
         gpu_count, gpu_ms, stages, fast_paths));
+    if (DetailedAttributionEnabled()) {
+        std::string cpu_stages, cpu_opcodes;
+        for (size_t i = 0; i < StageCount; ++i)
+            cpu_stages += fmt::format(" {}_ns={}", names[i], stage_cpu_totals[i].exchange(0));
+        for (size_t op = 0; op < g_cpu_by_opcode.size(); ++op) {
+            const auto count = g_cpu_by_opcode[op].count.exchange(0);
+            const auto ns = g_cpu_by_opcode[op].ns.exchange(0);
+            if (count != 0 || ns != 0) cpu_opcodes += fmt::format(" {:02x}:{}/{}", op, ns, count);
+        }
+        Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_CPU_ATTR] dt_s={:.3f} flip_completions={} stage_sample_p=1/2048 stage_sample_count={}"
+            "{} opcode_sample_p=1/128 opcode_cpu_ns_and_count={}\n",
+            (now-prior)*1e-9, completed_flips, stage_cpu_samples.exchange(0), cpu_stages, cpu_opcodes));
+    }
 }
 WaitCause AttributeWait(Common::PerfStats::Wait caller, WaitCause fallback) {
     using Wait = Common::PerfStats::Wait;
@@ -175,6 +228,12 @@ void Add(Site site, uint64_t ns, WaitTag wait) {
         auto& bucket = g_waits[static_cast<size_t>(family)][static_cast<size_t>(cause)][current];
         bucket.count.fetch_add(1, std::memory_order_relaxed);
         bucket.ns.fetch_add(ns, std::memory_order_relaxed);
+        if (family == WaitFamily::Timeline && cause == WaitCause::Download && DetailedAttributionEnabled()) {
+            // Zero includes callers outside PM4 and cases without live opcode context.
+            auto& source = g_downloads_by_opcode[Common::PerfStats::CurrentPm4Opcode() & 0xffu];
+            source.count.fetch_add(1, std::memory_order_relaxed);
+            source.ns.fetch_add(ns, std::memory_order_relaxed);
+        }
         return;
     }
     const auto i = static_cast<size_t>(site);
@@ -183,6 +242,12 @@ void Add(Site site, uint64_t ns, WaitTag wait) {
 }
 WaitSnapshot TakeWaitAttribution() {
     WaitSnapshot snapshot;
+    if (DetailedAttributionEnabled()) {
+        for (size_t op = 0; op < g_downloads_by_opcode.size(); ++op) {
+            snapshot.downloads_by_opcode[op] = {g_downloads_by_opcode[op].count.exchange(0),
+                                                g_downloads_by_opcode[op].ns.exchange(0)};
+        }
+    }
     for (size_t family = 0; family < WaitFamilyCount; ++family) {
         auto& result = snapshot.families[family];
         for (size_t cause = 0; cause < WaitCauseCount; ++cause) {
@@ -221,6 +286,11 @@ std::string FormatWaitAttribution(const WaitSnapshot& snapshot, double seconds) 
             line += fmt::format(" {}_{}_count={} {}_{}_ns={}", families[family], causes[cause], value.count,
                 families[family], causes[cause], value.ns);
         }
+    }
+    for (size_t op = 0; op < snapshot.downloads_by_opcode.size(); ++op) {
+        const auto& bucket = snapshot.downloads_by_opcode[op];
+        if (bucket.count != 0 || bucket.ns != 0)
+            line += fmt::format(" download_op_{:02x}={}/{}", op, bucket.ns, bucket.count);
     }
     line += '\n';
     return line;
