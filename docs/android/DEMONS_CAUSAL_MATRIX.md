@@ -4,19 +4,25 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## Lote seguinte — identidade exata e leituras híbridas
+## Build #804 — identidade exata e leituras híbridas
 
 Revisões individuais publicadas sem build: `f403e19` (projeção de
 dependências), `24d1a97` (capacidade limitada) e `a1f7a04` (leituras limpas
 agrupadas e folhas aninhadas residentes). Os três pushes usaram `[skip ci]`
-e não iniciaram workflows. A configuração Android e o CI são integrados
-somente no commit do lote combinado.
+e não iniciaram workflows. A integração `99ef3cb` gerou somente o
+[APK #804](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46546855002).
+O APK foi baixado e teve assinatura V2, revisão do núcleo e proveniência
+verificadas. O reparo `fdc0924` muda somente uma fixture e o roteamento do CI;
+as árvores de produção são idênticas. A execução #805 passou os gates rápidos
+e nativos, com 11 + 7 CTests, compilação de 707 casos em defaults e duas
+configurações fast, e nove módulos SRT validados pelo SPIRV-Tools. O job de
+APK ficou `skipped`.
 
 | Operação | Contrato | Prova local | Pendente |
 |---|---|---|---|
 | Projeção da chave | Excluir somente entradas sem dependência CPU; preservar bytes, ponteiros relevantes e captura anterior aos callbacks | Materializador real, mutações de entrada, falhas, planos desconhecidos e troca de política | Cobertura e tempo total por flip no aparelho |
 | Capacidade adaptativa | Crescer apenas para chaves expulsas recorrentes, dentro da reserva global | 32.768 comparações, streams, quota, devolução, entradas grandes e sanitizers | Distribuição real de chaves e pressão de memória |
-| SRT híbrida | Blocos limpos mantêm leitura CPU; somente folhas aninhadas sem dependência CPU podem usar backing residente demonstrado no bind | Classificador, materializador, binder e emitter reais com fixtures de ordenação e ownership | CI integrado e validação visual/Vulkan no aparelho |
+| SRT híbrida | Blocos limpos mantêm leitura CPU; somente folhas aninhadas sem dependência CPU podem usar backing residente demonstrado no bind | Classificador, materializador, binder e emitter reais; fixtures de ordenação/ownership e nove módulos SPIRV-Tools aprovados no CI #805 | Cobertura, tempo e validação visual/Vulkan no aparelho |
 | Publicação de backing | Cópia limpa recusa publicação pendente; espera coerente limitada a produtores sobrepostos | Corpos de produção, ticks aberto/submetido, mutex, não sobreposição e controles negativos | A fixture não comprova ocorrência em gameplay |
 
 Nenhum novo ramo visual eliminado. [Contratos, testes e limites do lote](DEMONS_SRT_HYBRID_REVIEW.md).

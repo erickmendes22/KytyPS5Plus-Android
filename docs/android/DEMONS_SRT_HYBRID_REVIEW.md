@@ -80,7 +80,7 @@ representam a distribuição de draws de um jogo.
 
 Revisão individual: `a1f7a04` (`[skip ci]`). Os três commits de otimização
 foram publicados sem executar workflows. A ativação Android e os gates de
-CI são reunidos em um único commit final de integração.
+CI foram reunidos em `99ef3cb`, que gerou o APK #804.
 
 O plano de compilação seleciona somente palavras escalares usadas pelo shader
 que não participam de nenhuma decisão da CPU. Endereços, raízes de descritores,
@@ -178,10 +178,12 @@ Vulkan e custo da GPU não são simulados como se fossem um aparelho real.
 Na medição de sete rodadas alternadas de 50.000 draws host, com 64 folhas,
 as tabelas aninhadas limpas reduziram 39–43% do custo nos percursos de miss,
 memo com valores variáveis e memo estável. Com o modelo de bytes escritos
-pela GPU e residência demonstrada, o memo reduziu 72–73% do custo CPU e
+pela GPU e residência demonstrada, o memo reduziu 72–73% do tempo host e
 retirou os eventos lógicos de readback. Sem residência, o miss aninhado ficou
-próximo do controle e o memo aninhado reduziu 54–56%. Foram conferidos os
-descritores e todas as 64 palavras finais consumidas.
+próximo do controle e o memo aninhado reduziu 54–56%. Foram conferidos
+o checksum acumulado dos descritores e as 64 palavras do snapshot final de
+cada execução. O relógio monotônico mede somente o loop de preparação;
+construção do plano, aquecimento e consumo GPU simulado ficam fora dele.
 
 O modelo de readback publica bytes atuais sobre um backing deliberadamente
 antigo, mas não simula latência Vulkan. A seleção anterior de endereços
@@ -191,7 +193,33 @@ real não medida, a seleção final exclui essas folhas. Não converte essa
 troca de custo em ganho de FPS. Os números host de tabelas aninhadas também
 não incluem o upload Vulkan ou a execução GPU do consumidor.
 
-O relatório de CI e a verificação do APK serão vinculados ao commit final.
+## APK #804 e validação do compilador
+
+A integração `99ef3cbb9f11f47215d910cf32de09d87d5518fc` produziu o
+[APK #804](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46546855002).
+Gates rápidos e job Android passaram. O arquivo final tem 18.699.298 bytes,
+`versionCode=904`, pacote `com.kytyps5.plus` e ABI arm64-v8a. Seu SHA-256 é
+`98265d239eff1748d1a56fffbf83b6cceb437dfbbdac39a89e34bddddfa1bc04`.
+A assinatura V2 foi validada com apksig oficial 9.4.1, sem erros ou avisos;
+o certificado corresponde ao signatário esperado. A revisão completa foi
+conferida em `native-core.json` e `libmain.so`. O log Android comprova build
+nativo novo, stripping executado e hash final idêntico ao artefato.
+
+O job nativo da #804 passou pelas 11 regressões iniciais, mas Clang/libstdc++
+recusou `optional.emplace()` sem argumentos na fixture de projeção. O reparo
+`fdc09246bf40807f465553ee9ebb7a092c9c2158` usa o agregado explícito, como os
+testes existentes, e altera apenas a fixture e o roteamento do CI. Os objetos
+Git de `src`, `android`, `3rdparty` e `CMakeLists.txt` são idênticos aos da #804.
+A [execução #805](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46549123342)
+repete a validação nativa com `[native-only]`; o job de APK está `skipped`.
+A execução #805 concluiu com sucesso: 11/11 CTests de áudio, metadados e
+memória; 7/7 de shader, materialização, memo, programa SRT e idle; 707 casos
+de compilação defaults e os mesmos 707 em duas configurações fast. A fixture
+`SrtGpuWordCodegen` passou nas três configurações, com três cenários cada:
+nove módulos validados pelo SPIRV-Tools em `SPV_ENV_VULKAN_1_2`, além das
+verificações de ABI, ramos, fallback e alinhamento. Os gates rápidos também
+passaram. O único artefato da #805 contém resultados nativos, sem APK.
+
 A aceitação de desempenho em gameplay exige menor tempo total por flip no
 mesmo trecho e equivalência visual. Nenhum novo ramo visual é eliminado por
 estes testes host, e os certificados históricos mantêm seu escopo original.

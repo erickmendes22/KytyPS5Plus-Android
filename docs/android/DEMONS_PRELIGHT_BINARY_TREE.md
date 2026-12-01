@@ -4,7 +4,14 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## Lote seguinte — contratos de cache e folhas escalares
+## Build #804 — contratos de cache e folhas escalares
+
+Núcleo `99ef3cb`, APK #804 assinado e auditado. O reparo de fixture e CI
+`fdc0924` conserva as mesmas árvores de produção e valida o lote na execução
+nativa #805, concluída com sucesso e com geração de APK explicitamente pulada.
+Os 11 + 7 CTests e a compilação defaults/fast passaram; os nove módulos da
+fixture SRT passaram pelo SPIRV-Tools. A validação do teste e a execução do
+jogo são provas diferentes.
 
 A identidade do memo é reduzida apenas onde a análise estática demonstra
 ausência de dependência CPU. O hit ainda valida os bytes atuais. Chaves
