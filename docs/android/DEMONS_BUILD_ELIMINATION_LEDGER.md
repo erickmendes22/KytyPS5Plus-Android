@@ -4,7 +4,7 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## SRT nativa — cópia ordenada de valores produzidos no lote aberto
+## Build #810 — SRT nativa com cópia no lote aberto
 
 - Base `65d43ea`, com a sessão da #806 como referência agregada. O contrato
   local liga o escritor do lote aberto, o intervalo nativo exato, a cópia
@@ -19,10 +19,17 @@ Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
   O total foi de 63 controles e seis mutações rejeitadas.
 - Em Vulkan com llvmpipe, 1.024 pares de 8 bytes produziram o mesmo resultado.
   Houve 1.024 submits e esperas por operação na referência e zero na
-  candidata, com um submit e uma espera finais para comparação no host.
+  candidata, além da espera final para comparação no host. Uma segunda
+  comparação executou o mesmo shader de teste pelos dois caminhos e confirmou
+  o conteúdo do descritor depois de sobrescrever a origem.
 - Nenhum ramo visual novo foi eliminado. Os logs da #806 agregam as esperas
   por download sem associá-las ao plano SRT. Eles não permitem extrapolar
   a cobertura desse corte nem estimar o ganho total por flip.
+- O [CI #810](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46661928157)
+  concluiu os checks rápidos e o APK. O pacote baixado foi auditado como
+  `com.kytyps5.plus`, versionCode 910, ARM64, núcleo `28c15ba`, com assinatura
+  V2 válida e o mesmo certificado de atualização. SHA-256 do APK
+  `9df36515a044f038326279f88ece5c2d5d5d4f49c9675ea62b411349b03bd677`.
 
 ## Build #807 — lote serial com certificados locais
 
