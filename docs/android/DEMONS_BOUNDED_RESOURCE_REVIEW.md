@@ -1,8 +1,8 @@
 # Materialização serial e intervalos limpos limitados
 
 Base executável: #802 (`8862100`), restaurada em `5905c3e`. O checkpoint de
-restauração não gerou APK. As novas mudanças são publicadas individualmente
-com `[skip ci]`, e a integração gera uma única build.
+restauração não gerou APK. As novas mudanças foram publicadas individualmente
+com `[skip ci]`, e somente a integração gerou a build #806.
 
 ## 1. Receitas escalares seriais — `5cd7899`
 
@@ -115,3 +115,45 @@ Na matriz com mutex, 120.000 draws por caso e ordem ABBA repetida três vezes, a
 A comparação de 416 snapshots e especializações entre binários independentes passou. As decisões do memo e publicações coincidiram. A mudança de ponteiro não permite copiar a página do alvo anterior.
 
 O subset CMake com as declarações reais passou os cinco casos de materialização, clean batch, scalar run e espera ligada/desligada. Os quatro executáveis também foram religados sem eliminação de seções e executados. O Scoped antigo liga somente contra Add(Site, ns) e conserva seu tamanho. Essas verificações host não substituem CI Android nem execução no aparelho.
+
+O fixture híbrido, com cargas diretas espaçadas e cadeias aninhadas no mesmo
+plano, mediu reduções do caminho completo de 69,0% no cache estável, 57,6%
+na mudança de chaves/endereços, 59,4% com alteração periódica da última
+folha e 53,3% com dirty periódico. São resultados x86 de memória modelada,
+com mutex real, e não estimativas de milissegundos ou FPS Android. Esses
+tempos precedem o guard final que conserva o matcher antigo quando não há
+agrupamento útil. Após o guard, os TUs correspondentes foram recompilados
+e os seis executáveis religados; cinco suítes, 256 comparações híbridas e
+48 passos de cache passaram. Essa rodada final verifica equivalência,
+sem apresentar os tempos incidentais como novo benchmark.
+
+ASan/UBSan passaram nas fontes finais, incluindo a matriz de 6.480 casos,
+log de 1.024 campos e 256 operações de memo. A detecção de vazamentos
+permaneceu desligada por limitação do ambiente; esse resultado não a
+certifica.
+
+## Entrega da build #806
+
+[Execução de CI](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46560322427)
+concluída com sucesso nos três jobs. Passaram 11 CTests de áudio/memória e
+oito de shader. Os casos novos `srt_clean_batch`, `srt_scalar_run`,
+`ufc_wait_attribution` e `ufc_wait_attribution_disabled` passaram; os dois
+modos compile-only do recompiler também concluíram. O job Android compilou
+o núcleo, executou seus testes, empacotou e auditou o APK.
+
+| Identidade auditada | Valor |
+|---|---|
+| Core | `9ba659cd3bd389ac449168a1670e47f019c7086d` |
+| Pacote / versionCode | `com.kytyps5.plus` / `906` |
+| ABI | `arm64-v8a` |
+| APK, bytes | `18.690.110` |
+| SHA-256 do APK | `e970ee4ac56d638c8e59413bef1f9fdc339000562b0eaf5679a7de0880e0526f` |
+| SHA-256 do certificado | `8f5f176fc9fc9654de485ac73a8d1873ceb2b61122fd93f9da95717aa1309ee0` |
+
+A cópia baixada passou CRC, auditoria das dependências, identidade do core
+no manifesto nativo e em `libmain.so`, e verificação criptográfica V2 pelo
+apksig. Os hashes do cache nativo identificam os arquivos anteriores ao
+strip do AGP; a auditoria distingue esse estágio dos bytes finais assinados.
+O certificado é o mesmo das versões anteriores. A verificação não instala
+nem executa o jogo. Ainda falta medir a cobertura dos caminhos, o tempo
+total e a equivalência visual da #806 no aparelho.

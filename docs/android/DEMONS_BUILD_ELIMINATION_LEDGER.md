@@ -4,18 +4,22 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## Lote serial composto — aguardando build e execução no aparelho
+## Build #806 — conjunto serial compilado e auditado
 
 - Checkpoint de recuperação: `5905c3e`, sem APK intermediário.
 - `5cd7899`: extensão de receitas escalares seriais, conservando callbacks e fallback do orçamento original.
 - `f6c0f08`: replay estrutural dos logs exatos com intervalos limpos limitados, incluindo limite de gap e recusa de publicação pendente.
 - `564fe38`: agrupamento de cargas diretas no miss, com prova limpa, limite de página e preservação do orçamento/ordem do log.
-- Os três commits usam `[skip ci]`; o APK será da integração e não de cada push.
+- Os três commits usam `[skip ci]`; somente a integração `9ba659cd3bd389ac449168a1670e47f019c7086d` gerou o APK #806.
 - Contrato local: snapshots, especialização e decisões do memo equivalentes à referência, com bytes atuais e leitores obrigatórios preservados.
 - Os testes negativos cobrem invalidação inicial/intermediária/final, campos distantes, mudança de ponteiro, falha de leitura, strict/stateful, limites de nós e log de 1.024 campos.
 - O custo frio das receitas aumenta nos planos estendidos; o custo é documentado e não é tratado como zero.
 - Nenhum novo ramo visual eliminado. A verificação host não comprova Vulkan, ganho de FPS, ausência de regressão visual ou duração de frame no aparelho.
-- Próxima decisão: validar o conjunto e conferir a identidade do APK; no aparelho, comparar tempo total e cobertura dos caminhos na mesma cena/configuração.
+- CI #806 concluído com sucesso nos três jobs; 11 CTests de áudio/memória e oito de shader passaram, incluindo os quatro casos novos.
+- APK baixado e auditado: `com.kytyps5.plus`, versionCode 906, arm64-v8a, núcleo `9ba659c`, assinatura V2 válida e certificado igual ao anterior. SHA-256: `e970ee4ac56d638c8e59413bef1f9fdc339000562b0eaf5679a7de0880e0526f`.
+- Próxima decisão: comparar tempo total, cobertura dos caminhos e equivalência visual no aparelho, na mesma cena/configuração. A build entregue ainda não comprova o objetivo de desempenho.
+
+[CI #806](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46560322427).
 
 [Provas e limites](DEMONS_BOUNDED_RESOURCE_REVIEW.md).
 

@@ -4,7 +4,7 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## Lote serial sobre a base restaurada — integração em validação
+## Build #806 — integração compilada e auditada
 
 A retirada do lote #804 foi publicada em `5905c3e` sem build. Essa revisão
 é o checkpoint de identidade da #802; a árvore ativa passa a incluir três
@@ -15,7 +15,16 @@ mudanças novas, com validação própria, sem reativar o lote retirado.
 | Receitas escalares (`5cd7899`) | Mesmos valores atuais, memo e ordem dos leitores; condições conservam suas fronteiras | Materializador real, ponteiros rotativos, branches, strict/stateful, falhas e orçamento de nós | Comparação da árvore combinada com a #802 congelada |
 | Replay do log exato (`f6c0f08`) | Prova limpa sobre intervalo de uma página; recusa conserva fragmentos originais, diferença de conteúdo invalida imediatamente | Mutex/ownership, gaps, mudança do último byte, ponteiro ancestral e churn/admissão | Hit e stale inicial/intermediário/final no caminho completo |
 | Leituras do miss (`564fe38`) | Somente cargas diretas independentes e ordinárias; bytes atuais, limites de página e ordem preservados | 6.480 comparações, tabelas grandes, logs completos, leitores com estado e sequência de memo | Composição com a validação exata e as receitas |
-| Atribuição de espera | Mesma ordem de Submit/Wait; causas particionam cada família e subconjunto de tick corrente | Relógio controlado, causas, nesting, reset, concorrência e modo desligado | CI, depois cobertura no aparelho |
+| Atribuição de espera | Mesma ordem de Submit/Wait; causas particionam cada família e subconjunto de tick corrente | Relógio controlado, causas, nesting, reset, concorrência e modo desligado | CI aprovado; cobertura no aparelho ainda precisa ser medida |
+
+A integração `9ba659cd3bd389ac449168a1670e47f019c7086d` gerou o APK #806.
+[CI #806](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46560322427)
+concluiu os três jobs com sucesso: checks rápidos, APK e regressões nativas.
+Passaram 11 CTests de áudio/memória e oito de shader, incluindo os quatro
+casos novos de intervalos e atribuição de espera. O APK foi baixado e
+auditado: núcleo correto, versão instalável, dependências e assinatura V2
+com o mesmo certificado das versões anteriores. A identidade completa
+está no registro de entrega do contrato detalhado abaixo.
 
 Nenhum novo ramo visual eliminado. Os certificados acima são locais. A
 build composta precisa confirmar cobertura, equivalência visual e redução

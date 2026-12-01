@@ -4,7 +4,7 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## Lote serial composto — operação testemunha atual
+## Build #806 — operação testemunha atual
 
 Entrada: o mesmo plano de recursos, as mesmas palavras de userdata e os
 mesmos bytes atuais dos leitores. Saída: snapshot, especialização e decisões
@@ -16,6 +16,14 @@ são reaproveitados por equivalência de endereço.
 A revisão `5905c3e` restaurou a #802. As revisões `5cd7899`, `f6c0f08` e
 `564fe38` compõem as novas operações. Os testes comparam a operação completa,
 incluindo cache invalidado, admissão recusada e nova materialização.
+
+A integração `9ba659c` foi compilada na
+[build #806](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46560322427):
+checks rápidos, APK e regressões nativas concluíram com sucesso. Os 19
+CTests passaram; a auditoria do APK confirmou núcleo, versão, dependências
+e assinatura. O MATCH demonstrado continua sendo local aos testes.
+Cobertura, tempo total e equivalência visual no aparelho seguem sem uma
+execução da #806 registrada nesta revisão.
 
 - MATCH local: conservar o contrato e medir a cobertura/custo no aparelho.
 - DIVERGENCE local: corrigir a primeira operação diferente antes da build.
