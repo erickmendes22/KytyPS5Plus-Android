@@ -684,6 +684,18 @@ add_executable(resource_memo_projection_tests EXCLUDE_FROM_ALL
 target_link_libraries(resource_memo_projection_tests fmt::fmt xbyak::xbyak)
 target_include_directories(resource_memo_projection_tests PRIVATE ${inc_headers})
 
+add_executable(resource_memo_capacity_tests EXCLUDE_FROM_ALL
+    "${KYTY_TESTS_DIR}/ResourceMemoCapacityTests.cpp"
+    "${KYTY_SOURCE_DIR}/graphics/guest_gpu/gpu_format.cpp"
+    "${KYTY_SOURCE_DIR}/graphics/host_gpu/hostMemory.cpp"
+    "${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/passes/ResourceMaterialization.cpp"
+    "${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/passes/ResourceMemo.cpp"
+    "${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/passes/ResourceMemoRebase.cpp"
+    "${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/passes/SrtWalker.cpp"
+)
+target_link_libraries(resource_memo_capacity_tests fmt::fmt xbyak::xbyak)
+target_include_directories(resource_memo_capacity_tests PRIVATE ${inc_headers})
+
 add_executable(srt_arithmetic_program_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/SrtArithmeticProgramTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/guest_gpu/gpu_format.cpp"
@@ -924,6 +936,7 @@ if(BUILD_TESTING)
 	add_test(NAME shader_vertex_metadata COMMAND $<TARGET_FILE:shader_vertex_metadata_tests>)
 	add_test(NAME resource_materialization COMMAND $<TARGET_FILE:resource_materialization_tests>)
 	add_test(NAME resource_memo_projection COMMAND $<TARGET_FILE:resource_memo_projection_tests>)
+	add_test(NAME resource_memo_capacity COMMAND $<TARGET_FILE:resource_memo_capacity_tests>)
 	add_test(NAME srt_arithmetic_program COMMAND $<TARGET_FILE:srt_arithmetic_program_tests>)
 	add_test(NAME demons_souls_idle_arm64 COMMAND $<TARGET_FILE:demons_souls_idle_arm64_tests>)
 	add_test(NAME resource_tracking COMMAND $<TARGET_FILE:resource_tracking_tests>)
@@ -1020,6 +1033,7 @@ if(BUILD_TESTING)
 		shader_vertex_metadata_tests
 		resource_materialization_tests
 		resource_memo_projection_tests
+		resource_memo_capacity_tests
 		srt_arithmetic_program_tests
 		resource_tracking_tests
 		event_queue_lifetime_tests
