@@ -214,9 +214,20 @@ SrtRuntime ScopedSrtReadLog::Runtime() const {
 	return runtime;
 }
 
-bool SrtReadLogMatches(const SrtReadLog& log, const SrtRuntime& runtime) {
+bool SrtReadLogMatches(const SrtReadLog& log, const SrtRuntime& runtime,
+                       const CleanSrtReplayPlan* compiled) {
 	if (!log.complete) return false;
 	if (runtime.read_clean_memory != nullptr) {
+        if (compiled != nullptr && compiled->valid && runtime.read_clean_run != nullptr) {
+            return MatchCompiledCleanSrtLog(log, *compiled,
+                [&](uint64_t address, std::span<uint32_t> words) {
+                    return runtime.read_clean_memory(runtime.userdata, address, words);
+                }, [&](uint64_t address, uint64_t bytes) {
+                    return runtime.mapped != nullptr && runtime.mapped(address, bytes);
+                }, [&](uint64_t address, std::span<uint32_t> words) {
+                    return runtime.read_clean_run(runtime.userdata, address, words);
+                });
+        }
 		return MatchCleanSrtLog(log,
 		    [&](uint64_t address, std::span<uint32_t> words) {
 		        return runtime.read_clean_memory(runtime.userdata, address, words);
@@ -267,6 +278,7 @@ SrtRuntime SrtReadCapture::ObservedRuntime() {
 	auto runtime = m_source;
 	runtime.userdata = this;
 	runtime.read_scalar_run = nullptr;
+	runtime.read_clean_run = nullptr;
 	runtime.read_specialization_memory = m_source.read_specialization_memory != nullptr
 	                                         ? ReadStrict : nullptr;
 	runtime.read_memory = ReadOrdinary;
@@ -313,6 +325,7 @@ bool SrtReadCapture::ReadsHostMemory(const SrtRuntime& runtime) {
 
 SrtRuntime CleanRuntime(SrtRuntime runtime) {
 	runtime.read_scalar_run = nullptr;
+	runtime.read_clean_run = nullptr;
 	runtime.read_memory = runtime.read_specialization_memory != nullptr
 	                          ? runtime.read_specialization_memory
 	                          : +[](void*, uint64_t, std::span<uint32_t>) { return false; };
@@ -321,6 +334,7 @@ SrtRuntime CleanRuntime(SrtRuntime runtime) {
 
 SrtRuntime BranchRuntime(SrtRuntime runtime) {
 	runtime.read_scalar_run = nullptr;
+	runtime.read_clean_run = nullptr;
 	EXIT_IF(runtime.read_branch_memory == nullptr);
 	runtime.read_memory                = runtime.read_branch_memory;
 	runtime.read_specialization_memory = runtime.read_branch_memory;

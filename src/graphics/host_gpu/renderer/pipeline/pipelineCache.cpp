@@ -1010,6 +1010,10 @@ struct PipelineCache::ProgramCache {
 		if (exact_memo && DemonsCausalMatrix::Mode() == DemonsCausalMatrix::Control &&
 		    DsCoherentSrtEnabled() && GuestGpu::IsGpuThread()) {
 			runtime.read_clean_memory = ReadShaderCleanReplay;
+            runtime.read_clean_run = +[](void*, uint64_t addr, std::span<uint32_t> words) {
+                return !words.empty() && Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(
+                    addr, words.data(), words.size_bytes());
+            };
 			runtime.read_scalar_run = +[](void* ctx, uint64_t addr, std::span<uint32_t> words) {
 				return Libs::LibKernel::Memory::IsMappedRange(addr, words.size_bytes()) &&
 				       ReadShaderCleanReplay(ctx, addr, words);

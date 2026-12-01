@@ -385,7 +385,11 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	}
 	if (slot != NoSlot) {
 		auto& entry = m_entries[slot];
-		if (SrtReadLogMatches(entry.log, runtime)) {
+        // One-shot keys do not pay for compiling a validation program. Build
+        // it only on the first matching key and retain it with this exact log.
+        if (exact && runtime.read_clean_run != nullptr && !entry.clean_replay.compiled)
+            entry.clean_replay.Compile(entry.log);
+		if (SrtReadLogMatches(entry.log, runtime, &entry.clean_replay)) {
 			snapshot       = entry.snapshot;
 			specialization = entry.specialization;
 			// The snapshot carries all user data, including words the walk did not read.
@@ -470,7 +474,11 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	auto& entry = m_entries[slot];
 	entry.hash  = m_hash;
 	if (!keep_exact_key) entry.key = m_key;
+	// Changed bytes can keep precisely the same ordered access structure.
+    // Reuse only that structure; the swapped log contains all current values.
+    const bool same_read_shape = entry.clean_replay.SameShape(entry.log, m_log);
 	std::swap(entry.log, m_log);
+	if (!same_read_shape) entry.clean_replay.Clear();
 	entry.snapshot       = snapshot;
 	entry.specialization = specialization;
 	entry.referenced     = false;

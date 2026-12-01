@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <span>
+#include <vector>
 
 namespace Libs::Graphics::ShaderRecompiler::IR {
 
@@ -85,6 +86,122 @@ bool MatchCleanSrtLog(const Log& log, Read&& read, Mapped&& mapped) {
                             log.values.data() + e.value_offset, e.bytes) != 0) return false;
         }
         i = last;
+    }
+    return true;
+}
+
+// Immutable read-log structure, compiled only at the first matching
+// key of an admitted exact memo entry. It contains addresses/offsets, never retained current guest bytes.
+// The wide reader must be non-mutating: reject a union with native ownership
+// or missing mappings before copying anything. Refused unions run the original
+// 64-byte matcher, so unrelated dirty bytes in a gap cannot lose a valid hit.
+struct CleanSrtReplayPlan {
+    static constexpr uint32_t PageBytes = 4096;
+    // Bound copy amplification: two isolated DWORDs must not cause a whole
+    // page copy merely because both ends are mapped and clean. A stride64
+    // table remains eligible (its four-byte reads have 60-byte gaps).
+    static constexpr uint32_t MaxGapBytes = 64;
+    struct Run {
+        uint64_t address = 0;
+        uint32_t bytes = 0;
+        uint32_t first = 0, count = 0; // alternating successful map/read entries
+    };
+    std::vector<Run> runs;
+    bool valid = false, compiled = false;
+
+    void Clear() { runs.clear(); valid = false; compiled = false; }
+
+    template<class Log>
+    [[nodiscard]] bool SameShape(const Log& old_log, const Log& next) const {
+        if (!compiled || old_log.complete != next.complete ||
+            old_log.merge_adjacent != next.merge_adjacent ||
+            old_log.values.size() != next.values.size() || old_log.entries.size() != next.entries.size())
+            return false;
+        for (size_t i = 0; i < old_log.entries.size(); ++i) {
+            const auto& a = old_log.entries[i];
+            const auto& b = next.entries[i];
+            if (a.address != b.address || a.bytes != b.bytes || a.value_offset != b.value_offset ||
+                a.kind != b.kind || a.ok != b.ok) return false;
+        }
+        return true;
+    }
+
+    template<class Log>
+    void Compile(const Log& log) {
+        using Kind = typename Log::Kind;
+        Clear();
+        compiled = true;
+        if (!log.complete || log.merge_adjacent || (log.entries.size() & 1u) != 0u) return;
+        // Reject an uncommon shape as a whole; the existing matcher remains
+        // the authority for map-only, host, failed and non-paired accesses.
+        for (size_t i = 0; i < log.entries.size(); i += 2) {
+            const auto& map = log.entries[i];
+            const auto& read = log.entries[i + 1];
+            if (map.kind != Kind::Mapped || !map.ok || !read.ok ||
+                (read.kind != Kind::Ordinary && read.kind != Kind::Spec && read.kind != Kind::Branch) ||
+                read.bytes == 0 || read.bytes > 64 || (read.bytes & 3u) != 0u ||
+                read.address > UINT64_MAX - read.bytes ||
+                map.address != read.address || map.bytes != read.bytes ||
+                read.value_offset > log.values.size() ||
+                read.bytes > log.values.size() - read.value_offset) {
+                runs.clear();
+                return;
+            }
+            if (!runs.empty()) {
+                auto& run = runs.back();
+                const auto& previous = log.entries[i - 1];
+                const auto end = read.address + read.bytes;
+                // Preserve address and callback-kind order. In particular do
+                // not sort repeated reads, dependent pointers or branch reads.
+                if (read.kind == previous.kind && read.address >= run.address + run.bytes &&
+                    read.address - (run.address + run.bytes) <= MaxGapBytes &&
+                    run.address / PageBytes == (end - 1) / PageBytes &&
+                    ((end - run.address) & 3u) == 0u) {
+                    run.bytes = static_cast<uint32_t>(end - run.address);
+                    run.count += 2;
+                    continue;
+                }
+            }
+            runs.push_back({read.address, read.bytes, static_cast<uint32_t>(i), 2});
+        }
+        valid = true;
+    }
+};
+
+template<class Log, class Read, class Mapped, class WideRead>
+bool MatchCompiledCleanSrtLog(const Log& log, const CleanSrtReplayPlan& plan,
+                             Read&& read, Mapped&& mapped, WideRead&& wide_read) {
+    if (!log.complete || log.merge_adjacent) return false;
+    if (!plan.valid) return MatchCleanSrtLog(log, read, mapped);
+    struct View {
+        using Kind = typename Log::Kind;
+        bool complete = true, merge_adjacent = false;
+        std::span<const typename Log::Entry> entries;
+        std::span<const uint8_t> values;
+    };
+    // No initialization: successful readers must fill every requested word.
+    std::array<uint32_t, CleanSrtReplayPlan::PageBytes / sizeof(uint32_t)> words;
+    for (const auto& run : plan.runs) {
+        const auto target = std::span(words).first(run.bytes / sizeof(uint32_t));
+        bool copied = false;
+        if (run.count == 2) {
+            if (!mapped(run.address, run.bytes) || !read(run.address, target)) return false;
+            copied = true;
+        } else if (mapped(run.address, run.bytes)) {
+            copied = wide_read(run.address, target);
+        }
+        if (!copied) {
+            const View view{true, false,
+                std::span(log.entries).subspan(run.first, run.count), log.values};
+            if (!MatchCleanSrtLog(view, read, mapped)) return false;
+            continue;
+        }
+        const auto* actual = reinterpret_cast<const uint8_t*>(words.data());
+        for (size_t i = run.first + 1, end = run.first + run.count; i < end; i += 2) {
+            const auto& entry = log.entries[i];
+            if (std::memcmp(actual + (entry.address - run.address),
+                            log.values.data() + entry.value_offset, entry.bytes) != 0) return false;
+        }
     }
     return true;
 }

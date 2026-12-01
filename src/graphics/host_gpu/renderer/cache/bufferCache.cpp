@@ -380,6 +380,7 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			for(const auto& range:publication.ranges)DemonsIndirectWitness::Signal(
 			    DemonsIndirectWitness::SignalKind::PublicationQueued,range.address,range.size,true,publication.token);
 			m_pending_publications.push_back(std::move(publication));
+			m_has_pending_publications.store(true, std::memory_order_release);
 		}
 	}
 	auto publish = [this, mapped, offset, total_size, buffer_address, publication_token,
@@ -397,6 +398,7 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			std::erase_if(m_pending_publications, [token = *publication_token](const BackingPublication& p) {
 				return p.token == token;
 			});
+			m_has_pending_publications.store(!m_pending_publications.empty(), std::memory_order_release);
 		}
 	};
 	if constexpr (async) {
@@ -1744,7 +1746,8 @@ bool BufferCache::HasGpuDirtyBytes(uint64_t vaddr, uint64_t size) {
 
 bool BufferCache::HasPendingBackingPublication(uint64_t vaddr, uint64_t size) const {
 	vaddr = Kernel::AddressFold::Fold(vaddr); // guest -> host (kernel/addressFold.h)
-	if (size == 0 || vaddr > UINT64_MAX - size) return false;
+	if (size == 0 || vaddr > UINT64_MAX - size ||
+	    !m_has_pending_publications.load(std::memory_order_acquire)) return false;
 	const std::scoped_lock lock(m_pending_publication_mutex);
 	const uint64_t end = vaddr + size;
 	return std::ranges::any_of(m_pending_publications, [&](const BackingPublication& publication) {

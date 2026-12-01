@@ -317,6 +317,10 @@ private:
 		std::vector<GuestRange> ranges;
 	};
 	mutable std::mutex                                m_pending_publication_mutex;
+	// Exact empty-queue proof. Insertions and ownership queries are GPU-serial;
+	// a deferred publisher clears the flag only after all backing writes and
+	// under the publication mutex. This does not serialize external insertions.
+	std::atomic<bool> m_has_pending_publications {false};
 	std::vector<BackingPublication>                    m_pending_publications;
 	uint64_t                                           m_next_publication_token = 0;
 	WalkReader::WriteJournal*                         m_walk_journal         = nullptr;

@@ -2598,22 +2598,24 @@ bool TextureCache::HasCachedImageOverlap(uint64_t address, uint64_t size) {
 	constexpr uint64_t Page = 4096;
 	const auto page = address / Page;
 	const bool cacheable = size <= EmptyImageRangeCache::MaxSize;
-	const bool page_cacheable = cacheable && address % Page + size <= Page;
+	// A proven empty page covers every subrange, including wider memo reads.
+	// Exact range hints retain their existing 64-byte limit.
+	const bool page_cacheable = size <= Page && address % Page + size <= Page;
 	auto& empty = EmptyPageHint(page);
-	if (cacheable) {
+	if (cacheable || page_cacheable) {
 		const auto epoch = m_image_registration_epoch.load(std::memory_order_acquire);
 		if (page_cacheable && empty.page == page && empty.epoch == epoch) {
 			UfcPerf::NoteFastPath(UfcPerf::FastPath::ImageEmptyPage);
 			return false;
 		}
-		if (EmptyRangeHints().Contains(this, epoch, address, size)) {
+		if (cacheable && EmptyRangeHints().Contains(this, epoch, address, size)) {
 			UfcPerf::NoteFastPath(UfcPerf::FastPath::ImageEmptyRange);
 			return false;
 		}
 	}
 	UfcPerf::NoteFastPath(UfcPerf::FastPath::ImageSearch);
 	std::scoped_lock lock {m_lock};
-	const auto proof_epoch = cacheable ? m_image_registration_epoch.load(std::memory_order_relaxed) : 0u;
+	const auto proof_epoch = (cacheable || page_cacheable) ? m_image_registration_epoch.load(std::memory_order_relaxed) : 0u;
 	if (page_cacheable) {
 		bool page_has_image = false;
 		for (const auto id: FindImagesInRegion(page * Page, Page, false)) {

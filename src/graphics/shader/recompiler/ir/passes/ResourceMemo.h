@@ -4,6 +4,7 @@
 #include "graphics/shader/recompiler/ir/passes/ResourceMaterialization.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMemoRebase.h"
 #include "graphics/shader/recompiler/ir/passes/ExactMemoAdmission.h"
+#include "graphics/shader/recompiler/ir/passes/SrtCleanReplay.h"
 
 #include <cstdint>
 #include <string>
@@ -61,6 +62,7 @@ private:
 		uint64_t               hash = 0;
 		std::vector<uint32_t>  key;
 		SrtReadLog             log;
+		CleanSrtReplayPlan     clean_replay;
 		ResourceSnapshot       snapshot;
 		ResourceSpecialization specialization;
 		bool                   referenced = false; // hit since the clock hand last passed

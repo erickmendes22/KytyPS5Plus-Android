@@ -1316,6 +1316,26 @@ bool TryReadCleanShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size
     return TryReadBacking(vaddr, data, size);
 }
 
+bool TryReadCleanShaderResourceRunBacking(uint64_t vaddr, void* data, uint64_t size) {
+    const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::CoherentRead);
+    uint64_t folded = 0;
+    if (g_gpu_resources == nullptr || !Graphics::GuestGpu::IsGpuThread() ||
+        size > 4096 || !Kernel::AddressFold::FoldSpan(vaddr, size, &folded)) return false;
+    vaddr = folded;
+    if (!IsGpuAddressRange(vaddr, size) || (vaddr & 4095u) + size > 4096u) return false;
+    auto& renderer = GetGpuResources();
+    auto& buffers = renderer.GetBufferCache();
+    const auto generation = buffers.GpuDirtyGeneration();
+    if (buffers.HasGpuDirtyBytes(vaddr, size) ||
+        buffers.HasPendingBackingPublication(vaddr, size) ||
+        renderer.GetTextureCache().HasCachedImageOverlap(vaddr, size) ||
+        generation != buffers.GpuDirtyGeneration()) return false;
+    // TryReadBacking validates every mapping under its shared map lock before
+    // any copy. A refused union therefore has no readback/publication effects;
+    // the scalar matcher may safely try just the original logged fragments.
+    return TryReadBacking(vaddr, data, size);
+}
+
 bool TryReadCleanBufferBacking(uint64_t vaddr, void* data, uint64_t size) {
 	vaddr = Kernel::AddressFold::Fold(vaddr);
 	if (g_gpu_resources != nullptr && IsGpuAddressRange(vaddr, size)) {

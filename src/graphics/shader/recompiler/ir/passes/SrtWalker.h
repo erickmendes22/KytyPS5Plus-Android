@@ -10,6 +10,7 @@
 namespace Libs::Graphics::ShaderRecompiler::IR {
 
 class Value;
+struct CleanSrtReplayPlan;
 
 // KYTY_FAULT_TRACE: what the specialization is evaluating on this thread (a static string or
 // nullptr), so a readback it forces can be attributed (kernel/memory.cpp prints it as site=).
@@ -60,6 +61,9 @@ struct SrtRuntime {
 	SrtMemoryReader           read_clean_memory = nullptr;
 	// Optional proof plus coherent copy of a mapped span of ordinary scalar loads.
 	SrtMemoryReader read_scalar_run = nullptr;
+	// Optional non-mutating copy of a mapped clean interval within one 4 KiB page.
+	// Unlike scalar runs, exact validation can include gaps between logged reads.
+	SrtMemoryReader read_clean_run = nullptr;
 };
 
 // Every input one resource materialization took from outside its plan, in order: guest memory
@@ -112,7 +116,8 @@ private:
 
 // Re-reads every logged access, in order, through `runtime` (the unwrapped runtime of the logged
 // walk) and the SRT host read. True when each one returns what the log holds.
-[[nodiscard]] bool SrtReadLogMatches(const SrtReadLog& log, const SrtRuntime& runtime);
+[[nodiscard]] bool SrtReadLogMatches(const SrtReadLog& log, const SrtRuntime& runtime,
+                                     const CleanSrtReplayPlan* compiled = nullptr);
 
 // Routes this thread's SRT host reads (native walk, ordinary raw reads) through `reader` while
 // alive, instead of SetSrtHostRead's process-wide reader.
