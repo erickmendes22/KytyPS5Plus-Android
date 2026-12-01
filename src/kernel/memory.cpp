@@ -1339,6 +1339,18 @@ bool TryReadCleanShaderResourceRunBacking(uint64_t vaddr, void* data, uint64_t s
     return TryReadBacking(vaddr, data, size);
 }
 
+bool TryReadCompletedShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size) {
+	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::CoherentRead);
+	uint64_t folded = 0;
+	if (g_gpu_resources == nullptr || !Graphics::GuestGpu::IsGpuThread() || size > 64 ||
+	    !Kernel::AddressFold::FoldSpan(vaddr, size, &folded) || !IsGpuAddressRange(folded, size)) return false;
+	auto& renderer = GetGpuResources();
+	// The ordinary reader may have to reconcile a native image. Only the
+	// buffer-only case is equivalent to a pure, non-publishing comparison.
+	if (renderer.GetTextureCache().HasCachedImageOverlap(folded, size)) return false;
+	return renderer.GetBufferCache().TryReadShaderBytesBeforePagePublication(folded, data, size, false);
+}
+
 bool TryReadCleanBufferBacking(uint64_t vaddr, void* data, uint64_t size) {
 	vaddr = Kernel::AddressFold::Fold(vaddr);
 	if (g_gpu_resources != nullptr && IsGpuAddressRange(vaddr, size)) {

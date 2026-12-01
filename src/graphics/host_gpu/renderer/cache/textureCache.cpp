@@ -2146,7 +2146,7 @@ void TextureCache::PlaceBindingView(const ImageDesc& desc, ImageId& result, bool
     }
 }
 
-ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format) {
+ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format, UniqueImageHint* hint) {
 	auto& command = m_scheduler.Current();
 	if (command.IsInvalid()) {
 		EXIT("TextureCache: image lookup requires a valid command buffer\n");
@@ -2161,9 +2161,22 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format) {
 	ImageId result {};
 	{
 		std::scoped_lock lock {m_lock};
-		const auto       candidates =
+		const auto epoch = hint ? m_image_registration_epoch.load(std::memory_order_relaxed) : 0;
+		if (hint && hint->image && hint->registration_epoch == epoch) {
+			const auto* image = m_slot_images.try_get(hint->image);
+			if (image && image->registered && !image->depth_id && !image->info.IsDepth() &&
+			    !image->info.HasStencil() &&
+			    !(image->info.resources < desc.info.resources) &&
+			    SameBacking(image->info, desc.info, exact_format)) {
+				result = hint->image;
+				UfcPerf::NoteFastPath(UfcPerf::FastPath::UniqueImageOwner);
+			}
+		}
+		const bool used_hint = bool(result);
+		const auto candidates = used_hint ? ImageIds {} :
 		    FindImagesInRegion(desc.info.data.address, desc.info.data.size, false);
 		bool block_alias = false;
+		bool single_exact_owner = false;
 
 		for (const auto id: candidates) {
 			const auto& image = m_slot_images[id];
@@ -2205,6 +2218,8 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format) {
 					}
 				}
 				result = id;
+				single_exact_owner = hint && candidates.size() == 1 && !image.depth_id &&
+				    !image.info.IsDepth() && !image.info.HasStencil();
 			} else if (image.SafeToDownload() &&
 			           BcAlias::Matches(desc.info, image.info)) {
 				block_alias = true;
@@ -2297,6 +2312,13 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format) {
 				FreeImage(result);
 				result = {};
 			}
+		}
+		if (hint && !used_hint) {
+			// The original same-backing match is valid only while this is
+			// the region's sole candidate. Even a clean rival can become its writer.
+			*hint = single_exact_owner && result && m_slot_images[result].registered &&
+			        epoch == m_image_registration_epoch.load(std::memory_order_relaxed)
+			    ? UniqueImageHint {result, epoch} : UniqueImageHint {};
 		}
 		if (!result) {
 			// A separate image has no placement inside the previous owner's layout.

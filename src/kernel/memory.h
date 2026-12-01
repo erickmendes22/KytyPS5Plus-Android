@@ -132,6 +132,8 @@ bool                   TryReadShaderResourceBacking(
 // Like TryReadBufferBacking, but fails instead of reading back GPU-written bytes (no GPU wait).
 bool                   TryReadCleanBufferBacking(uint64_t vaddr, void* data, uint64_t size);
 bool                   TryReadCleanShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size);
+// Exact validation of ordinary scalar reads. No waits, writes or publication.
+bool                   TryReadCompletedShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size);
 // Exact memo validation only: one mapped 4 KiB page, including unobserved gaps.
 // Refuses dirty buffers, cached images and pending backing publications before
 // copying; never publishes resources, waits, or changes ownership.

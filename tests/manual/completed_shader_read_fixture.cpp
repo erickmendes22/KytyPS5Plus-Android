@@ -113,6 +113,11 @@ struct Harness {
  std::map<uint64_t,WriteTick> m_write_ticks;
  std::vector<std::pair<uint64_t,uint64_t>> m_pending_writes;
  Scheduler m_scheduler;
+ struct Graphics {
+  struct Properties {
+   struct Limits { uint64_t nonCoherentAtomSize = 64; } limits;
+  } physical_device_properties;
+ } m_graphics;
  Buffer buffer;
  bool m_targeted_readback=true,retick=true;
  using PageTable=Libs::Graphics::MultiLevelPageTable<uint32_t,14,Common::AddressLayout::kTrackerAddressBits,20>;
@@ -136,7 +141,7 @@ struct Harness {
  uint64_t WriterTick(uint64_t,uint64_t)const;
  Common::PerfStats::ReadbackMode ReadBackInPlace(Buffer&,const std::vector<std::pair<uint64_t,uint64_t>>&,uint64_t);
  std::vector<vk::BufferCopy> CollectPage(uint64_t,uint64_t);
- bool TryReadShaderBytesBeforePagePublication(uint64_t,void*,uint64_t);
+ bool TryReadShaderBytesBeforePagePublication(uint64_t,void*,uint64_t,bool=true);
  void Write(uint64_t offset,uint32_t value,uint64_t tick){
   const auto addr=Buffer::Base+offset;
   m_gpu_modified_ranges.Add(addr,4);
@@ -247,11 +252,48 @@ static void SubmittedWriterCases() {
  }
 }
 
+void NoncoherentCases() {
+ for (unsigned mode=0;mode<7;++mode) {
+  Harness h;
+  Setup(h);
+  h.buffer.coherent=false;
+  const auto requested=Buffer::Base+64;
+  auto& atom=h.m_graphics.physical_device_properties.limits.nonCoherentAtomSize;
+  if(mode==1) h.Write(72,0x777,42); // Same atom, different scalar.
+  if(mode==2) h.Write(72,0x777,41); // Same atom, already submitted.
+  if(mode==3) h.Write(72,0x777,41); // Memo replay must never wait.
+  if(mode==4) atom=0;
+  if(mode==5) atom=96;
+  if(mode==6) h.m_pending_writes.emplace_back(requested+8,requested+12);
+  const auto dirty=h.Dirty();
+  uint32_t got=0;
+  const bool success=h.TryReadShaderBytesBeforePagePublication(requested,&got,4,mode!=3);
+  Check(success==(mode==0 || mode==2),"wrong atom readiness admission");
+  Check(h.Dirty()==dirty&&h.publications.empty(),"atom read changed the guest page");
+  if(success) {
+   Check(got==0x12345678 && h.buffer.invalidations==std::vector<std::pair<uint64_t,uint64_t>>{{64,64}},
+         "atom read returned wrong bytes or invalidated the wrong range");
+   Check(h.m_scheduler.waits==(mode==2?std::vector<uint64_t>{41}:std::vector<uint64_t>{}),
+         "atom read waited for the wrong writer");
+  } else {
+   Check(h.m_scheduler.waits.empty() && h.buffer.invalidations.empty(),"refused atom had side effects");
+  }
+  std::printf("{\"case\":\"noncoherent_atom_%u\",\"status\":\"pass\"}\n",mode);
+ }
+}
+
 int main(int argc,char** argv){
  try{
   setenv("KYTY_DS_BVH_SRT_COHERENCE","1",1);
   unsetenv("KYTY_DS_SRT_COMPLETED_READ");
   unsetenv("KYTY_DS_SRT_WAIT_EXACT_WRITER");
+  unsetenv("KYTY_DS_SRT_NONCOHERENT_READ");
+  if(argc>1&&std::string_view(argv[1])=="--noncoherent"){
+   setenv("KYTY_DS_SRT_NONCOHERENT_READ","1",1);
+   setenv("KYTY_DS_SRT_WAIT_EXACT_WRITER","1",1);
+   NoncoherentCases();
+   return 0;
+  }
   if(argc>1&&std::string_view(argv[1])=="--submitted-writer"){
    setenv("KYTY_DS_SRT_WAIT_EXACT_WRITER","1",1);
    SubmittedWriterCases();

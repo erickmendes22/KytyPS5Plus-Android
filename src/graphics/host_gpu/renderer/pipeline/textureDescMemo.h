@@ -35,6 +35,7 @@ public:
 		ShaderRecompiler::IR::DescriptorValue value;
 		ShaderRecompiler::IR::ImageResource   resource;
 		TextureDescEntry                      entry;
+		TextureCache::UniqueImageHint          owner;
 	};
 
 	// The slots of one program (resized to `count`). Valid until the next SlotsFor or Clear.
@@ -52,6 +53,7 @@ public:
 		slot.value    = value;
 		slot.resource = resource;
 		slot.entry    = std::move(entry);
+		slot.owner    = {};
 		return slot.entry;
 	}
 

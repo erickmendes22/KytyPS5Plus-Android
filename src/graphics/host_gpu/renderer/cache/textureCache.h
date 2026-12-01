@@ -52,13 +52,19 @@ public:
 		ImageViewInfo view_info;
 		BindingType   type = BindingType::Texture;
 	};
+	// Owned by an exact descriptor slot. Clear when that slot's input changes.
+	struct UniqueImageHint {
+		ImageId  image {};
+		uint64_t registration_epoch = 0;
+	};
 
 	TextureCache(GraphicContext& graphics, CommandScheduler& scheduler, PageManager& page_manager,
 	             BufferCache& buffer_cache);
 	~TextureCache();
 	KYTY_CLASS_NO_COPY(TextureCache);
 
-	[[nodiscard]] ImageId       FindImage(ImageDesc& desc, bool exact_format = false);
+	[[nodiscard]] ImageId       FindImage(ImageDesc& desc, bool exact_format = false,
+	                                      UniqueImageHint* hint = nullptr);
 	void                        UpdateImage(ImageId id);
 	[[nodiscard]] ImageId       FindImageFromRange(uint64_t address, uint64_t size,
 	                                               bool ensure_valid = true);

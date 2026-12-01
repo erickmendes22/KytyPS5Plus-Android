@@ -964,7 +964,8 @@ uint64_t BufferCache::PrepareGuestRead(uint64_t vaddr, uint64_t size) {
 	return writer;
 }
 
-bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* data, uint64_t size) {
+bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* data, uint64_t size,
+                                                        bool allow_wait) {
 	static const bool enabled = [] {
 		const char* option = std::getenv("KYTY_DS_SRT_COMPLETED_READ");
 		if (option != nullptr) return option[0] == '1' && option[1] == '\0';
@@ -993,10 +994,22 @@ bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* 
 	const auto* owner = m_page_table.Find(vaddr >> PageTable::kPageBits);
 	if (owner == nullptr || !*owner || IsBufferInvalid(*owner)) return false;
 	auto& buffer = m_slot_buffers[*owner];
-	// Noncoherent invalidation can cover neighboring cache atoms, whose writers
-	// need a wider wait. Only host-coherent allocations admit this exact read.
-	if (!buffer.IsCoherent() || !buffer.IsInBounds(vaddr, size) ||
+	if (!buffer.IsInBounds(vaddr, size) ||
 	    !m_memory_tracker.IsRegionGpuModified(vaddr, size)) return false;
+	const auto offset = buffer.Offset(vaddr);
+	uint64_t invalidate_begin = offset, invalidate_end = offset + size;
+	if (!buffer.IsCoherent()) {
+		static const bool noncoherent = [] {
+			const char* option = std::getenv("KYTY_DS_SRT_NONCOHERENT_READ");
+			return option != nullptr && option[0] == '1' && option[1] == '\0';
+		}();
+		const auto atom = m_graphics.physical_device_properties.limits.nonCoherentAtomSize;
+		if (!noncoherent || atom == 0 || atom > PageSize || (atom & (atom - 1u)) != 0) return false;
+		invalidate_begin = Common::AlignDown(offset, atom);
+		if (invalidate_end > UINT64_MAX - (atom - 1u)) return false;
+		invalidate_end = Common::AlignUp(invalidate_end, atom);
+		if (invalidate_end > buffer.Size()) return false;
+	}
 
 	std::shared_lock dirty_lock(m_gpu_modified_mutex);
 	if (!m_gpu_modified_ranges.Contains(vaddr, size)) return false;
@@ -1005,7 +1018,12 @@ bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* 
 	// WriterTick includes pending shader writes and buffer migration copies.
 	// Missing/pruned entries are deliberately not sufficient for this path.
 	if (writer == 0) return false;
-	const bool wait_for_writer = writer > known;
+	// Invalidating noncoherent memory synchronizes every touched atom.
+	// Include neighboring writers even though the scalar read returns only
+	// the requested bytes. VMA isolates each noncoherent allocation by atom.
+	const auto wait_tick = buffer.IsCoherent() ? writer :
+	    WriterTick(buffer.CpuAddress() + invalidate_begin, buffer.CpuAddress() + invalidate_end);
+	const bool wait_for_writer = wait_tick > known;
 	if (wait_for_writer) {
 		static const bool wait_submitted = [] {
 			const char* option = std::getenv("KYTY_DS_SRT_WAIT_EXACT_WRITER");
@@ -1013,7 +1031,7 @@ bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* 
 		}();
 		// The open command buffer must never be submitted by this path. Wait
 		// only for an earlier writer whose command buffer has already closed.
-		if (!wait_submitted || writer >= m_scheduler.CurrentTick()) return false;
+		if (!allow_wait || !wait_submitted || wait_tick >= m_scheduler.CurrentTick()) return false;
 	} else {
 		UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCompletedWriter);
 	}
@@ -1021,7 +1039,7 @@ bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* 
 	// Ordinary readback publishes all dirty bytes of the page before releasing
 	// its protection. Avoid that wait only if another dirty range needs a newer
 	// tick; otherwise publish normally so repeated SRT reads become clean.
-	const auto required_tick = std::max(known, writer);
+	const auto required_tick = std::max(known, wait_tick);
 	uint64_t page_writer = 0;
 	m_gpu_modified_ranges.ForEachInRange(page, PageSize, [&](uint64_t begin, uint64_t end) {
 		if (page_writer <= required_tick) page_writer = std::max(page_writer, WriterTick(begin, end));
@@ -1030,7 +1048,6 @@ bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* 
 	UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCompletedPageWait);
 
 	const auto view = buffer.ReadbackView();
-	const auto offset = buffer.Offset(vaddr);
 	if (offset > view.size() || size > view.size() - offset) return false;
 	if (wait_for_writer) {
 		// Ownership cannot change on this serial GPU thread during the wait.
@@ -1039,11 +1056,12 @@ bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* 
 		const auto site = Common::PerfStats::CurrentWaitSite();
 		const Common::PerfStats::ScopedWaitSite wait_site(
 		    site == Common::PerfStats::Wait::SemOther ? Common::PerfStats::Wait::SemDownload : site);
-		m_scheduler.Wait(writer);
+		m_scheduler.Wait(wait_tick);
 		UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtExactWriterWait);
 	}
-	// Submit ends with the targeted-readback host barrier. Its completed writer
-	// and coherent mapping make these exact bytes visible without invalidation.
+	// Submit ends with the targeted-readback host barrier. Once all writers
+	// in the affected atoms are complete, invalidate just those atoms.
+	if (!buffer.IsCoherent()) buffer.InvalidateReadback(invalidate_begin, invalidate_end - invalidate_begin);
 	// Keep every dirty interval, pending writer and protected page unchanged:
 	// a later guest read/write fault still performs the full publication.
 	std::memcpy(data, view.data() + offset, static_cast<size_t>(size));

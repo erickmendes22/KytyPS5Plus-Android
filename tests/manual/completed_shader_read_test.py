@@ -18,9 +18,9 @@ coverage, timing or FPS. Source hashes and results are written to manifest.json.
 Preserving dirty ranges may increase ResourceMemo misses until ordinary page
 publication. The test does not measure this tradeoff or relax clean/strict reads.
 
-Four mutations must fail: accepting an incomplete writer, ignoring pending
-publication, discarding unpublished dirty bytes, and copying before the closed
-writer wait. Sources stay untouched.
+Five mutations must fail: accepting an incomplete writer, ignoring pending
+publication, discarding unpublished dirty bytes, copying before the closed
+writer wait, and ignoring the other writers in a noncoherent atom.
 """
 
 import argparse
@@ -124,7 +124,7 @@ def run(args, output):
     variants = {
         "production": extracted,
         "incomplete_writer": replace_once(
-            extracted, "const bool wait_for_writer = writer > known;",
+            extracted, "const bool wait_for_writer = wait_tick > known;",
             "const bool wait_for_writer = false;"),
         "pending_publication": replace_once(
             extracted,
@@ -135,8 +135,12 @@ def run(args, output):
             "std::memcpy(data, view.data() + offset, static_cast<size_t>(size));\n"
             "\tm_gpu_modified_ranges.Subtract(vaddr, size);"),
         "skip_exact_wait": replace_once(
-            extracted, "m_scheduler.Wait(writer);\n\t\tUfcPerf::NoteFastPath",
+            extracted, "m_scheduler.Wait(wait_tick);\n\t\tUfcPerf::NoteFastPath",
             "UfcPerf::NoteFastPath"),
+        "ignore_atom_writers": replace_once(
+            extracted, "const auto wait_tick = buffer.IsCoherent() ? writer :\n"
+                       "\t    WriterTick(buffer.CpuAddress() + invalidate_begin, buffer.CpuAddress() + invalidate_end);",
+            "const auto wait_tick = writer;"),
     }
     results = {}
     controls = 0
@@ -149,9 +153,11 @@ def run(args, output):
         if compiled.returncode:
             raise RuntimeError(f"Compile failed: {output / (name + '-compile.log')}")
         if name == "production":
-            argv_cases = [[], ["--disabled"], ["--other-title"], ["--submitted-writer"]]
+            argv_cases = [[], ["--disabled"], ["--other-title"], ["--submitted-writer"], ["--noncoherent"]]
         elif name == "skip_exact_wait":
             argv_cases = [["--submitted-writer"]]
+        elif name == "ignore_atom_writers":
+            argv_cases = [["--noncoherent"]]
         else:
             argv_cases = [[]]
         rows = []
@@ -175,8 +181,8 @@ def run(args, output):
         print(name + ": " + ("PASS" if name == "production" else "rejected as required"), flush=True)
     # Leave the exact production body available when an output directory is kept.
     (output / "production-extract.inc").write_text(extracted, encoding="utf-8")
-    if controls != 50:
-        raise RuntimeError(f"Expected 50 production controls, observed {controls}")
+    if controls != 57:
+        raise RuntimeError(f"Expected 57 production controls, observed {controls}")
     sources = [cpp, memory, memory_header, pipeline, fixture, Path(__file__).resolve(), *units, repo / "src/graphics/host_gpu/memoryTracker.h",
                repo / "src/graphics/host_gpu/pageManager.h", repo / "src/graphics/host_gpu/regionManager.h",
                repo / "src/graphics/host_gpu/rangeSet.h", repo / "src/kernel/addressFold.h",

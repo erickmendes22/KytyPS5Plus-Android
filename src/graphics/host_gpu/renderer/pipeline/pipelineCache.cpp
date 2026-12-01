@@ -1027,6 +1027,16 @@ struct PipelineCache::ProgramCache {
 			// ShaderParams owns the copied SGPRs for this call.
 			runtime.project_exact_user_data = project_user_data;
 			runtime.read_clean_memory = ReadShaderCleanReplay;
+			static const bool completed_memo = [] {
+				const char* value = std::getenv("KYTY_DS_SRT_MEMO_COMPLETED");
+				return value && value[0] == '1' && value[1] == '\0';
+			}();
+			if (completed_memo) {
+				runtime.read_completed_ordinary = +[](void*, uint64_t addr, std::span<uint32_t> words) {
+					return Libs::LibKernel::Memory::TryReadCompletedShaderResourceBacking(
+					    addr, words.data(), words.size_bytes());
+				};
+			}
             runtime.read_clean_run = +[](void*, uint64_t addr, std::span<uint32_t> words) {
                 return !words.empty() && Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(
                     addr, words.data(), words.size_bytes());

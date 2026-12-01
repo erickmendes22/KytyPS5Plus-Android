@@ -802,7 +802,15 @@ TextureBinding RenderExecutor::ResolveTexture(const ShaderRecompiler::IR::ImageR
 	const auto pixel_format       = entry->pixel_format;
 	const auto view_format        = entry->view_format;
 
-	auto       id                  = texture_cache.FindImage(desc, shader_conversion);
+	static const bool memo_owner = [] {
+		const char* v = std::getenv("KYTY_DS_IMAGE_OWNER_MEMO");
+		return v && v[0] == '1' && v[1] == '\0';
+	}();
+	// View placement and competing GPU writers still go through the full
+	// lookup. This also keeps storage, stencil and depth out of the memo.
+	auto* owner = memo_owner && slot && !storage && !desc.info.IsDepth() && !desc.info.HasStencil()
+	    ? &slot->owner : nullptr;
+	auto       id                  = texture_cache.FindImage(desc, shader_conversion, owner);
 	auto*      image               = &texture_cache.GetImage(id);
 	const bool stencil_association = static_cast<bool>(image->depth_id);
 	if (stencil_association) {

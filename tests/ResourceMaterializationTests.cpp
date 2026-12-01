@@ -483,6 +483,74 @@ void TestExactMemoProjectsResourceUserData(bool retain) {
   ResourceMemo::SetEnabled(false);
 }
 
+void TestMemoReplaysCompletedOrdinaryWrites() {
+  using namespace Libs::Graphics::ShaderRecompiler::IR;
+  constexpr uint64_t address = 0x30000u;
+  struct Reads { uint32_t word = 7, clean = 0, completed = 0; bool pending = false, mixed = false; } reads;
+  const SrtRuntime runtime {
+      .userdata = &reads,
+      .mapped = +[](uint64_t, uint64_t) { return true; },
+      .read_clean_memory = +[](void* userdata, uint64_t from, std::span<uint32_t> words) {
+        auto& state = *static_cast<Reads*>(userdata);
+        ++state.clean;
+        if (!state.mixed || from != address + 4u || words.size() != 1) return false;
+        words[0] = state.word;
+        return true;
+      },
+      .read_clean_run = +[](void*, uint64_t, std::span<uint32_t>) { return false; },
+      .read_completed_ordinary = +[](void* userdata, uint64_t from, std::span<uint32_t> words) {
+        auto& state = *static_cast<Reads*>(userdata);
+        ++state.completed;
+        if (state.pending || words.size() != 1 || from < address || from > address + 12u) return false;
+        words[0] = state.word;
+        return true;
+      }};
+
+  SrtReadLog log;
+  log.merge_adjacent = false;
+  const auto append = [&](uint64_t where, SrtReadLog::Kind kind) {
+    const auto offset = static_cast<uint32_t>(log.values.size());
+    log.entries.push_back({where, 4, 0, SrtReadLog::Kind::Mapped, true});
+    log.entries.push_back({where, 4, offset, kind, true});
+    const auto* bytes = reinterpret_cast<const uint8_t*>(&reads.word);
+    log.values.insert(log.values.end(), bytes, bytes + 4);
+  };
+  append(address, SrtReadLog::Kind::Ordinary);
+  append(address + 12u, SrtReadLog::Kind::Ordinary);
+  CleanSrtReplayPlan replay;
+  replay.Compile(log);
+  bool refused = false;
+  Check(replay.valid && SrtReadLogMatches(log, runtime, &replay, &refused) && !refused &&
+        reads.completed == 2,
+        "completed narrow writers failed validation after a refused wide copy");
+  reads.word = 0;
+  Check(!SrtReadLogMatches(log, runtime, &replay, &refused) && !refused,
+        "changed native value hit the memo or was mistaken for refusal");
+  reads.word = 7;
+  reads.pending = true;
+  Check(!SrtReadLogMatches(log, runtime, &replay, &refused) && refused,
+        "unfinished native write was accepted");
+  reads.pending = false;
+  for (const auto kind: {SrtReadLog::Kind::Spec, SrtReadLog::Kind::Branch}) {
+    log.entries.clear();
+    log.values.clear();
+    append(address, kind);
+    const auto completed = reads.completed;
+    Check(!SrtReadLogMatches(log, runtime) && reads.completed == completed,
+          "strict SRT validation called the ordinary native reader");
+  }
+  log.entries.clear();
+  log.values.clear();
+  append(address, SrtReadLog::Kind::Ordinary);
+  append(address + 4u, SrtReadLog::Kind::Ordinary);
+  reads.mixed = true;
+  Check(SrtReadLogMatches(log, runtime, nullptr, &refused) && !refused,
+        "mixed native and backing bytes failed exact replay");
+  reads.word = 0;
+  Check(!SrtReadLogMatches(log, runtime, nullptr, &refused) && !refused,
+        "a refused union treated changed fragments as temporary ownership refusal");
+}
+
 void TestExactMemoDispatchDependencies() {
   using namespace Libs::Graphics::ShaderRecompiler::IR;
   Program program;
@@ -2544,6 +2612,7 @@ int main() {
   TestExactMemoAdmissionAndCooldown();
   TestExactMemoProjectsResourceUserData(false);
   TestExactMemoProjectsResourceUserData(true);
+  TestMemoReplaysCompletedOrdinaryWrites();
   TestExactMemoDispatchDependencies();
   TestExactMemoCapturesKeyBeforeReaders();
   TestAddressUserDataIsNotAValueWord();

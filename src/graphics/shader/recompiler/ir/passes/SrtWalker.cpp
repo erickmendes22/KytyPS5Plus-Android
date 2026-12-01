@@ -229,16 +229,23 @@ bool SrtReadLogMatches(const SrtReadLog& log, const SrtRuntime& runtime,
                        const CleanSrtReplayPlan* compiled, bool* clean_read_refused) {
 	if (!log.complete) return false;
 	if (runtime.read_clean_memory != nullptr) {
+		bool refused_for_replay = false;
+		auto* refusal = clean_read_refused;
+		if (runtime.read_completed_ordinary != nullptr) {
+			if (refusal == nullptr) refusal = &refused_for_replay;
+			*refusal = false;
+		}
 		const auto read = [&](uint64_t address, std::span<uint32_t> words) {
 			const bool ok = runtime.read_clean_memory(runtime.userdata, address, words);
-			if (!ok && clean_read_refused) *clean_read_refused = true;
+			if (!ok && refusal) *refusal = true;
 			return ok;
 		};
 		const auto mapped = [&](uint64_t address, uint64_t bytes) {
 			return runtime.mapped != nullptr && runtime.mapped(address, bytes);
 		};
+		bool matches = false;
 		if (compiled != nullptr && compiled->valid && runtime.read_clean_run != nullptr) {
-			return MatchCompiledCleanSrtLog(log, *compiled, read, mapped,
+			matches = MatchCompiledCleanSrtLog(log, *compiled, read, mapped,
 			    [&](uint64_t address, std::span<uint32_t> words) {
 				    using namespace ::Libs::Graphics::UfcPerf;
 				    NoteFastPath(FastPath::MemoWideAttempts);
@@ -249,8 +256,40 @@ bool SrtReadLogMatches(const SrtReadLog& log, const SrtRuntime& runtime,
 				    }
 				    return ok;
 			    });
+		} else {
+			matches = MatchCleanSrtLog(log, read, mapped);
 		}
-		return MatchCleanSrtLog(log, read, mapped);
+		if (matches || runtime.read_completed_ordinary == nullptr || !*refusal) return matches;
+
+		// A clean union may span clean backing and completed native bytes. Retry
+		// the exact original ranges in order, and only use the completed reader
+		// for ordinary scalar values. Both readers must be non-publishing.
+		*refusal = false;
+		if (log.merge_adjacent) return false;
+		std::array<uint32_t, 16> words;
+		using Kind = SrtReadLog::Kind;
+		for (const auto& entry: log.entries) {
+			if (!entry.ok || entry.bytes == 0 || entry.address > UINT64_MAX - entry.bytes) return false;
+			if (entry.kind == Kind::Mapped) {
+				if (!mapped(entry.address, entry.bytes)) return false;
+				continue;
+			}
+			if ((entry.kind != Kind::Ordinary && entry.kind != Kind::Spec && entry.kind != Kind::Branch) ||
+			    entry.bytes > sizeof(words) || (entry.bytes & 3u) != 0 ||
+			    entry.value_offset > log.values.size() || entry.bytes > log.values.size() - entry.value_offset)
+				return false;
+			const auto target = std::span(words).first(entry.bytes / 4);
+			if (!runtime.read_clean_memory(runtime.userdata, entry.address, target)) {
+				if (entry.kind != Kind::Ordinary ||
+				    !runtime.read_completed_ordinary(runtime.userdata, entry.address, target)) {
+					*refusal = true;
+					return false;
+				}
+				::Libs::Graphics::UfcPerf::NoteFastPath(::Libs::Graphics::UfcPerf::FastPath::MemoCompletedRead);
+			}
+			if (std::memcmp(words.data(), log.values.data() + entry.value_offset, entry.bytes) != 0) return false;
+		}
+		return true;
 	}
 	thread_local std::vector<uint32_t> scratch;
 	for (const auto& entry: log.entries) {
