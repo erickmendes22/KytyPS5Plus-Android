@@ -20,6 +20,7 @@ SHIM = r'''
 #include <map>
 #include <mutex>
 #include <vector>
+#include "graphics/host_gpu/renderer/demonsCounterImagePolicy.h"
 
 #define EXIT(...) std::abort()
 namespace Common::PerfStats { bool Enabled() { return false; } }
@@ -30,9 +31,13 @@ enum class FastPath { UniqueImageOwner };
 void NoteFastPath(FastPath) {}
 }
 namespace Prospero { enum class BufferFormat { k8UInt }; }
+namespace DemonsPcRenderParity { bool Enabled() { return true; } }
+namespace vk::ImageAspectFlagBits { constexpr unsigned eStencil=2,eDepth=1; }
 struct Range {
     uint64_t address=0, size=0;
     bool operator==(const Range&) const = default;
+    uint64_t End() const { return address+size; }
+    bool Valid() const { return size && End()>address; }
     bool Empty() const { return size == 0; }
 };
 struct Extent {
@@ -47,9 +52,9 @@ struct ImageInfo {
     unsigned pixel_format=0, type=0, samples=1, tile_mode=0, bytes_per_block=4;
     Prospero::BufferFormat guest_format{};
     struct Metadata { unsigned compression=0; } metadata;
-    bool depth=false, stencil=false;
+    bool depth=false, has_stencil=false; Range stencil;
     bool IsDepth() const { return depth; }
-    bool HasStencil() const { return stencil; }
+    bool HasStencil() const { return has_stencil; }
     bool HasMetadata() const { return metadata.compression != 0; }
 };
 namespace VideoOutCompression { constexpr unsigned Uncompressed = 0; }
@@ -58,7 +63,10 @@ struct Image {
     ImageId depth_id=0;
     bool registered=true, dirty=false, cpu=false;
     uint64_t gpu_write_order=0, tick_accessed_last=0;
-    struct Usage { bool render_target=false; } usage;
+    struct Backing { void* image=reinterpret_cast<void*>(1); } backing;
+    struct Binding { bool needs_rebind=false; } binding;
+    std::vector<ImageId> stencil_ids;
+    struct Usage { bool storage=false,render_target=false; } usage;
     bool SafeToDownload() const { return !cpu; }
     bool IsGpuModified() const { return dirty; }
     bool IsCpuDirty() const { return cpu; }
@@ -81,7 +89,7 @@ struct TextureCache {
     enum class BindingType { Texture, Storage, RenderTarget, DepthTarget, VideoOut };
     struct ImageDesc {
         ImageInfo info;
-        struct View { uint32_t base_layer=0, base_level=0, level_count=1, layer_count=1; } view_info;
+        struct View { uint32_t aspect=0,base_layer=0, base_level=0, level_count=1, layer_count=1; } view_info;
         BindingType type=BindingType::Texture;
     };
     struct UniqueImageHint { ImageId image=0; uint64_t registration_epoch=0; };
@@ -99,6 +107,7 @@ struct TextureCache {
     using ImageIds=std::vector<ImageId>;
     unsigned searches=0,touches=0,materializations=0;
     ImageId FindImage(ImageDesc&,bool=false,UniqueImageHint* =nullptr);
+    const char* DeferredImageRefusal(const ImageDesc&,bool);
     void ValidateImageDesc(ImageDesc&) {}
     ImageId GetNullImage(ImageDesc&) { return 0; }
     ImageIds FindImagesInRegion(uint64_t address,uint64_t size,bool) {
@@ -112,7 +121,7 @@ struct TextureCache {
         return ids;
     }
     struct Overlap { ImageId image=0; int32_t mip=-1,layer=-1; };
-    Overlap ResolveOverlap(const ImageInfo&,BindingType,ImageId,ImageId) { return {}; }
+    Overlap ResolveOverlap(const ImageInfo&,BindingType,ImageId,ImageId,bool* pure=nullptr) { if(pure)*pure=false; return {}; }
     void PlaceBindingView(ImageDesc&,ImageId,bool,int32_t&,int32_t&) {}
     ImageId Add(Image image) {
         const auto id=m_slot_images.empty()?1:m_slot_images.rbegin()->first+1;
@@ -154,6 +163,22 @@ int main() {
     desc.info.resources.levels=2;
     c.FindImage(desc,false,&hint);
     assert(c.searches==5 && hint.image==0);
+    // Reuse the address/size pairs from #820 with a modeled live plane
+    // and test the normal selected image against the production preflight.
+    for(auto [address,size]:{std::pair{0x285b80000ull,3932160u},std::pair{0x2831e0000ull,1835008u}}){
+        TextureCache tc; TextureCache::ImageDesc stencil_desc{};
+        stencil_desc.info.data={address,size};stencil_desc.info.bytes_per_block=1;
+        Image depth{};depth.info.data={address-size,size};depth.info.depth=true;
+        const auto parent=tc.Add(depth);
+        Image plane{};plane.info=stencil_desc.info;plane.depth_id=parent;
+        const auto id=tc.Add(plane);tc.m_slot_images[parent].stencil_ids.push_back(id);
+        assert(tc.FindImage(stencil_desc,false)==id);
+        assert(!tc.DeferredImageRefusal(stencil_desc,false));
+        tc.m_slot_images[id].cpu=true;assert(tc.DeferredImageRefusal(stencil_desc,false));tc.m_slot_images[id].cpu=false;
+        tc.m_slot_images[parent].binding.needs_rebind=true;assert(tc.DeferredImageRefusal(stencil_desc,false));
+        tc.m_slot_images[parent].binding.needs_rebind=false;
+        tc.m_slot_images[parent].stencil_ids.clear();assert(tc.DeferredImageRefusal(stencil_desc,false));
+    }
     TextureCache untouched;
     desc.info.depth=true;
     const auto depth=untouched.Add({desc.info});
@@ -163,9 +188,10 @@ int main() {
 
 def main():
     source = (ROOT / "src/graphics/host_gpu/renderer/cache/textureCache.cpp").read_text()
-    start = source.index("ImageId TextureCache::FindImage(ImageDesc& desc")
+    start = source.index("template<class ImageDescT>\nstatic bool MatchesStencilPlane")
     end = source.index("\nvoid TextureCache::UpdateImage", start)
-    body = source[start:end]
+    gate = source[source.index("const char* TextureCache::DeferredImageRefusal"):source.index("bool TextureCache::HasCachedImageOverlap")]
+    body = source[start:end] + gate
     assert body.strip().endswith("}")
     with tempfile.TemporaryDirectory() as tmp:
         cpp = Path(tmp) / "test.cpp"

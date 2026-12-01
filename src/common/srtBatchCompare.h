@@ -14,8 +14,9 @@ struct Plan {
     static constexpr size_t MaxParts=1024;
     std::vector<Part> parts;
     std::vector<Group> groups;
+    size_t source_parts=0;
     bool valid=false;
-    void Clear(){parts.clear();groups.clear();valid=false;}
+    void Clear(){parts.clear();groups.clear();source_parts=0;valid=false;}
     template<class Log> void Compile(const Log& log){
         using Kind=typename Log::Kind;
         Clear();
@@ -34,12 +35,23 @@ struct Plan {
             if(!groups.empty()&&(groups.back().address>>12)==(e.address>>12)){
                 auto& g=groups.back();const auto begin=std::min(g.address,e.address);
                 const auto end=std::max(g.address+g.bytes,e.address+e.bytes);
-                g.address=begin;g.bytes=static_cast<uint32_t>(end-begin);++g.count;
+                g.address=begin;g.bytes=static_cast<uint32_t>(end-begin);
+                // Two adjacent guest reads with adjacent expected bytes can
+                // share one comparison. Do not bridge a gap or an overlap.
+                auto& last=parts.back();
+                if(last.address+last.bytes==e.address &&
+                   uint64_t{last.value_offset}+last.bytes==e.value_offset){
+                    last.bytes+=e.bytes;
+                    ++source_parts;
+                    continue;
+                }
+                ++g.count;
             }else groups.push_back({e.address,e.bytes,static_cast<uint32_t>(parts.size()),1});
+            ++source_parts;
             parts.push_back({e.address,e.bytes,e.value_offset});
         }
         // Small/singleton logs already have cheap paths; don't double-probe them.
-        valid=parts.size()>=8&&groups.size()<=parts.size()/2;
+        valid=source_parts>=8&&groups.size()<=source_parts/2;
     }
 };
 // Called with the backing-map lock held for the whole batch. resolve returns

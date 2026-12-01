@@ -659,28 +659,52 @@ struct PipelineCache::ProgramCache {
 		bool TryMixedNative(const ShaderRecompiler::IR::SrtRuntime& runtime) {
 			using namespace ShaderRecompiler::IR;
 			static const bool enabled=[] {const char* v=std::getenv("KYTY_DS_SRT_MIXED_NATIVE");return !v||std::strcmp(v,"0")!=0;}();
-			// The #819 device admitted only these two vertex shaders. Avoid the
-			// measured repeated PS refusal until its CPU sampler dependency is solved.
-			if(resource_plan.shader_hash!=0x1114dd977f3d0adbull&&resource_plan.shader_hash!=0xaff9c7ef505c6253ull)return false;
+			// A pixel sampler still needs authoritative CPU-visible bytes. Only retry
+			// a failed walk after its first missing range becomes readable.
+			const bool hot_pixel = resource_plan.shader_hash == 0xd9a54cb7b549b1b9ull;
+			if(!hot_pixel && resource_plan.shader_hash!=0x1114dd977f3d0adbull&&resource_plan.shader_hash!=0xaff9c7ef505c6253ull)return false;
 			if(!enabled || !runtime.read_clean_memory || resource_plan.srt_native_leaf_slots.empty() ||
 			   !DemonsSrtHot::Enabled() || ShaderDump::DsLightingCapture() || DemonsPrelightTrace::Enabled())return false;
 			const auto op=Common::PerfStats::CurrentPm4Opcode();
 			if(op!=0x2du && op!=0x35u)return false;
 			const auto hint=DemonsSrtHot::Hint(resource_plan.shader_hash);
 			if(!hint||!mixed_retry.Ready()||!Libs::LibKernel::Memory::CanCaptureNativeShaderWord(hint))return false;
-			struct State{bool refused=false;uint64_t address=0,bytes=0;const char* site=nullptr;} state;
+            if (hot_pixel && mixed_missing_bytes) {
+                std::array<uint32_t,16> current{};
+                if (!Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(
+                        mixed_missing_address,current.data(),mixed_missing_bytes) &&
+                    !Libs::LibKernel::Memory::TryReadCompletedShaderResourceBacking(
+                        mixed_missing_address,current.data(),mixed_missing_bytes)) {
+                    mixed_missing_bytes=0;
+                    mixed_retry.Failure();
+                    return false;
+                }
+                mixed_missing_bytes=0;
+            }
+			struct State{bool completed=false;bool refused=false;uint64_t address=0,bytes=0;const char* site=nullptr;} state;
+            state.completed=hot_pixel;
 			const auto read=+[](void* userdata,uint64_t addr,std::span<uint32_t> words) {
 				auto& s=*static_cast<State*>(userdata);
-				const bool ok=Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(addr,words.data(),words.size_bytes());
+				const bool ok=Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(addr,words.data(),words.size_bytes()) ||
+                    (s.completed && words.size_bytes()<=64 && Libs::LibKernel::Memory::TryReadCompletedShaderResourceBacking(addr,words.data(),words.size_bytes()));
 				if(!ok&&!s.refused){
                     s.refused=true;s.address=addr;s.bytes=words.size_bytes();
                     s.site=SpecializationTraceSite();
                 }
                 return ok;
 			};
-			auto trial=runtime;trial.userdata=&state;
-			trial.read_memory=read;trial.read_specialization_memory=read;
-			trial.read_branch_memory=read;trial.read_clean_memory=read;
+			// Specialization and control-flow consumers keep the clean-only rule.
+            const auto strict=+[](void* userdata,uint64_t addr,std::span<uint32_t> words) {
+                auto& s=*static_cast<State*>(userdata);
+                const bool ok=Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(addr,words.data(),words.size_bytes());
+                if(!ok&&!s.refused){
+                    s.refused=true;s.address=addr;s.bytes=words.size_bytes();s.site=SpecializationTraceSite();
+                }
+                return ok;
+            };
+            auto trial=runtime;trial.userdata=&state;
+			trial.read_memory=read;trial.read_specialization_memory=strict;
+			trial.read_branch_memory=strict;trial.read_clean_memory=strict;
 			trial.read_clean_run=nullptr;trial.read_scalar_run=nullptr;trial.compare_clean_batch=nullptr;
 			trial.capture_native_srt=nullptr;trial.read_completed_ordinary=nullptr;
 			trial.elide_invariant_guards=false;
@@ -703,11 +727,16 @@ struct PipelineCache::ProgramCache {
 			if(mixed_reports++<8)Log::WriteToConsoleAndLog(fmt::format(
 			    "[DS_SRT_MIXED] shader={:016x} words={} admitted=0 walked={} refused={} first_addr=0x{:x} bytes={} site={}\n",
 			    resource_plan.shader_hash,words.size(),walked,state.refused,state.address,state.bytes,state.site?state.site:"none"));
-			mixed_retry.Failure();
-			return false;
+			if(hot_pixel && state.refused && state.bytes && state.bytes<=64){
+                mixed_missing_address=state.address;
+                mixed_missing_bytes=state.bytes;
+            }
+            mixed_retry.Failure();
+            return false;
 		}
 		ShaderRecompiler::IR::ResourcePlan::Scratch mixed_scratch;
 		DemonsSrtRetry mixed_retry;
+        uint64_t mixed_missing_address=0,mixed_missing_bytes=0;
 		unsigned mixed_reports=0,mixed_success_reports=0;
 
 		// The installed permutation for the current resources/specialization, if any.

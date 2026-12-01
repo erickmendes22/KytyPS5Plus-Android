@@ -253,7 +253,7 @@ bool SrtReadLogMatches(const SrtReadLog& log, const SrtRuntime& runtime,
 			if(result!=Result::Refused){
 				compiled->batch_retry.Success();
 				NoteFastPath(FastPath::SrtBatchComparisons);
-				NoteFastPath(FastPath::SrtBatchParts,compiled->batch.parts.size());
+				NoteFastPath(FastPath::SrtBatchParts,compiled->batch.source_parts);
 				NoteFastPath(FastPath::SrtBatchGroups,compiled->batch.groups.size());
 				return result==Result::Equal;
 			}

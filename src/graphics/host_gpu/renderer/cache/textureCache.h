@@ -226,9 +226,9 @@ private:
 	[[nodiscard]] ImageIds      FindImagesInRegion(uint64_t address, uint64_t size,
 	                                               bool page_overlap) const;
 	[[nodiscard]] OverlapResult ResolveOverlap(const ImageInfo& requested, BindingType binding,
-	                                           ImageId cached, ImageId merged);
+	                                           ImageId cached, ImageId merged, bool* probe_ok = nullptr);
 	[[nodiscard]] ImageId       ResolveDepthOverlap(const ImageInfo& requested, BindingType binding,
-	                                                ImageId cached);
+	                                                ImageId cached, bool* probe_ok = nullptr);
 	// Demon's Souls deferred G-buffer: preserve the requested base mip/layer
 	// when a binding resolves to a larger cached image through an overlap.
 	[[nodiscard]] static bool ViewPlacementEnabled();

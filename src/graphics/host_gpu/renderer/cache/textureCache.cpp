@@ -1120,7 +1120,7 @@ void TextureCache::CopyImageMip(ImageId destination_id, ImageId source_id, uint3
 }
 
 ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested, BindingType binding,
-                                          ImageId cached_id) {
+                                          ImageId cached_id, bool* probe_ok) {
 	auto& cached = m_slot_images[cached_id];
 	if ((!cached.info.IsDepth() && !requested.IsDepth()) ||
 	    cached.info.tile_mode != requested.tile_mode) {
@@ -1195,6 +1195,7 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested, BindingTyp
 	if (!recreate) {
 		return cached_id;
 	}
+	if (probe_ok) { *probe_ok = false; return {}; }
 	RefreshImage(cached_id);
 	auto info = requested;
 	if (retain_cached_layout) {
@@ -1303,7 +1304,7 @@ void Resolve(TextureCache& cache, ImageId cached_id, ImageId merged_id) {
 
 TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& requested,
                                                          BindingType binding, ImageId cached_id,
-                                                         ImageId merged_id) {
+                                                         ImageId merged_id, bool* probe_ok) {
 	auto owner = m_slot_images.try_get(cached_id);
 	if (owner == nullptr || !owner->registered) {
 		return {merged_id};
@@ -1359,6 +1360,7 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 		    return {merged_id};
 	}
 	if (BcAlias::Matches(requested, owner->info) && !owner->IsCpuDirty()) {
+		if (probe_ok) { *probe_ok = false; return {}; }
 		BcAlias::Resolve(*this, cached_id, merged_id);
 		return {merged_id};
 	}
@@ -1395,6 +1397,7 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 	    !cached.depth_id && cached.stencil_ids.empty() &&
 	    cached.kept_gpu_layers.empty() && cached.kept_unwatched.empty();
 	if (reclaim_alias) {
+		if (probe_ok) { *probe_ok = false; return {}; }
 		const bool was_bound = cached.binding.is_bound;
 		const bool was_bindless = cached.bindless_pinned;
 		const bool gpu_owned = cached.IsGpuModified();
@@ -1482,9 +1485,10 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 	const uint32_t cached_block    = cached.info.bytes_per_block * cached.info.samples;
 	if (requested.data.address == cached.info.data.address &&
 	    requested.BlockExtent() == cached.info.BlockExtent() && requested_block == cached_block) {
-		if (const auto depth_id = ResolveDepthOverlap(requested, binding, cached_id)) {
+		if (const auto depth_id = ResolveDepthOverlap(requested, binding, cached_id, probe_ok)) {
 			return {depth_id};
 		}
+		if (probe_ok && !*probe_ok) return {};
 		// Equal pitch does not imply equal mip placement: a changed extent can move
 		// a level into or out of the mip tail. These are separate guest layouts.
 		if (requested.tile_mode != cached.info.tile_mode ||
@@ -1498,16 +1502,19 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 			                        left.surface_z == right.surface_z;
 		                 }))) {
 			if (safe_to_delete) {
+				if (probe_ok) { *probe_ok = false; return {}; }
 				NoteRecreate("layout-free", requested, cached.info);
 				FreeImage(cached_id);
 			}
 			return {merged_id};
 		}
 		if (requested.GetColorTransform() != cached.info.GetColorTransform()) {
+			if (probe_ok) { *probe_ok = false; return {}; }
 			NoteRecreate("expand-color-transform", requested, cached.info);
 			return {ExpandImage(requested, cached_id)};
 		}
 		if (requested.IsBlock() && !cached.info.IsBlock()) {
+			if (probe_ok) { *probe_ok = false; return {}; }
 			NoteRecreate("expand-block", requested, cached.info);
 			return {ExpandImage(requested, cached_id)};
 		}
@@ -1519,6 +1526,7 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 		      requested.extent.width == cached.info.extent.width &&
 		      requested.extent.height == cached.info.extent.height &&
 		      requested.extent.depth > cached.info.extent.depth))) {
+			if (probe_ok) { *probe_ok = false; return {}; }
 			NoteRecreate("expand-volume", requested, cached.info);
 			return {ExpandImage(requested, cached_id)};
 		}
@@ -1532,6 +1540,7 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 		         : requested.extent.width > cached.info.extent.width &&
 		               requested.extent.height >= cached.info.extent.height &&
 		               requested.extent.depth >= cached.info.extent.depth)) {
+			if (probe_ok) { *probe_ok = false; return {}; }
 			NoteRecreate("expand-view", requested, cached.info);
 			return {ExpandImage(requested, cached_id)};
 		}
@@ -1543,6 +1552,7 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 		      requested.extent == cached.info.extent &&
 		      cached.info.resources.levels > 1 &&
 		      requested.resources.layers == cached.info.resources.layers))) {
+			if (probe_ok) { *probe_ok = false; return {}; }
 			NoteRecreate("expand-mips", requested, cached.info);
 			return {ExpandImage(requested, cached_id)};
 		}
@@ -1558,6 +1568,7 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 			            ? result_id
 			            : ImageId {}};
 		}
+		if (probe_ok) { *probe_ok = false; return {}; }
 		EXIT("TextureCache: unresolvable equal-address image overlap, address=0x%016" PRIx64
 		     " requested=%ux%u "
 		     "cached=%ux%u requested_size=0x%016" PRIx64 " cached_size=0x%016" PRIx64
@@ -1578,6 +1589,7 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 	const int32_t mip = cached.info.MipOf(requested);
 	if (mip >= 0) {
 		const int32_t layer = cached.info.SliceOf(requested, mip);
+		if (probe_ok) { *probe_ok = false; return {}; }
 		if (!merged_id) {
 			NoteRecreate("expand-mip-of", requested, cached.info);
 			return {ExpandImage(requested, cached_id)};
@@ -1591,6 +1603,7 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 		return {merged_id};
 	}
 	if (requested.data.address >= cached.info.data.address && safe_to_delete) {
+		if (probe_ok) { *probe_ok = false; return {}; }
 		NoteRecreate("partial-free", requested, cached.info);
 		FreeImage(cached_id);
 	}
@@ -2147,6 +2160,15 @@ void TextureCache::PlaceBindingView(const ImageDesc& desc, ImageId& result, bool
     }
 }
 
+template<class ImageDescT>
+static bool MatchesStencilPlane(const ImageDescT& desc, const Image& plane, const Image* depth) {
+    return depth && plane.info.data == desc.info.data && depth->info.samples == desc.info.samples &&
+        plane.info.extent == desc.info.extent && plane.info.type == desc.info.type &&
+        plane.info.resources.levels >= desc.info.resources.levels &&
+        plane.info.resources.layers >= desc.info.resources.layers && desc.info.bytes_per_block == 1 &&
+        desc.info.guest_format == Prospero::BufferFormat::k8UInt;
+}
+
 ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format, UniqueImageHint* hint) {
 	auto& command = m_scheduler.Current();
 	if (command.IsInvalid()) {
@@ -2184,13 +2206,7 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format, UniqueImageH
 			// Stencil descriptors name the associated plane; its depth owner supplies
 			// the native image and the canonical guest tiling.
 			if ((desc.type == BindingType::Texture || desc.type == BindingType::Storage) &&
-			    image.depth_id && image.info.data == desc.info.data &&
-			    m_slot_images[image.depth_id].info.samples == desc.info.samples &&
-			    image.info.extent == desc.info.extent && image.info.type == desc.info.type &&
-			    image.info.resources.levels >= desc.info.resources.levels &&
-			    image.info.resources.layers >= desc.info.resources.layers &&
-			    desc.info.bytes_per_block == 1 &&
-			    desc.info.guest_format == Prospero::BufferFormat::k8UInt) {
+			    image.depth_id && MatchesStencilPlane(desc, image, m_slot_images.try_get(image.depth_id))) {
 				result = id;
 				break;
 			}
@@ -2634,16 +2650,30 @@ const char* TextureCache::DeferredImageRefusal(const ImageDesc& desc,bool exact_
         const auto* image=m_slot_images.try_get(id);
         if(!image||!image->registered){facts.ambiguous_selection=true;continue;}
         // Match the stencil-association selection in FindImage. A stencil
-        // owner at an unrelated padded overlap cannot preempt a color/depth
-        // match; an eligible stencil association remains a hard refusal.
+        // plane can preempt an earlier same-backing candidate.
         if(image->depth_id){
             const auto* depth=m_slot_images.try_get(image->depth_id);
-            const bool stencil_match=depth&&image->info.data==desc.info.data&&
-                depth->info.samples==desc.info.samples&&image->info.extent==desc.info.extent&&
-                image->info.type==desc.info.type&&image->info.resources.levels>=desc.info.resources.levels&&
-                image->info.resources.layers>=desc.info.resources.layers&&desc.info.bytes_per_block==1&&
-                desc.info.guest_format==Prospero::BufferFormat::k8UInt;
-            if(stencil_match||SameBacking(image->info,desc.info,exact_format)||
+            const bool stencil_match = MatchesStencilPlane(desc, *image, depth);
+            // Normal lookup stops on the first matching stencil plane and
+            // binds its depth owner with a stencil-only aspect. Require the
+            // same live plane FindTexture refreshes, including its association.
+            if (stencil_match && !facts.storage && !facts.alias_conversion && !facts.ambiguous_selection &&
+                DemonsPcRenderParity::Enabled() &&
+                !desc.info.HasMetadata() && depth->registered && depth->backing.image &&
+                !depth->binding.needs_rebind && !depth->IsCpuDirty() && !depth->IsBufferModified() &&
+                !image->binding.needs_rebind && !image->IsCpuDirty() && !image->IsBufferModified() &&
+                (!exact_format || image->info.pixel_format == desc.info.pixel_format)) {
+                for (const auto plane_id : depth->stencil_ids) {
+                    const auto* plane = m_slot_images.try_get(plane_id);
+                    if (plane && plane->registered && plane->depth_id == image->depth_id &&
+                        plane->info.data == desc.info.data) {
+                        if (plane_id == id) return nullptr;
+                        break;
+                    }
+                }
+            }
+            if (stencil_match) return "image_stencil_owner";
+            if(SameBacking(image->info,desc.info,exact_format)||
                (image->SafeToDownload()&&BcAlias::Matches(desc.info,image->info)))
                 facts.ambiguous_selection=true;
             continue;
@@ -2656,6 +2686,31 @@ const char* TextureCache::DeferredImageRefusal(const ImageDesc& desc,bool exact_
             facts.alias_conversion=true;
         }
     }
+    // Some sampled views have no SameBacking match. Replay ResolveOverlap's
+    // selection in iterator order. Every cache-mutating decision aborts the
+    // probe before it can change an image. Only direct base views qualify.
+    if (!selected && !facts.storage && !facts.ambiguous_selection && !facts.alias_conversion &&
+        ViewPlacementEnabled()) {
+        ImageId merged {};
+        bool pure = true;
+        for (const auto candidate : ids) {
+            const auto& requested = merged ? m_slot_images[merged].info : desc.info;
+            const auto overlap = ResolveOverlap(requested, desc.type, candidate, merged, &pure);
+            if (!pure || overlap.mip >= 0 || overlap.layer >= 0) { pure = false; break; }
+            if (overlap.image) {
+                const auto& owner = m_slot_images[overlap.image];
+                if (owner.depth_id || owner.info.data.address != desc.info.data.address) {
+                    pure = false;
+                    break;
+                }
+                merged = overlap.image;
+            }
+        }
+        if (pure && merged) selected = m_slot_images.try_get(merged);
+    }
+    if (selected && (selected->info.resources < desc.info.resources ||
+                     (exact_format && selected->info.pixel_format != desc.info.pixel_format)))
+        return "image_requires_recreate";
     facts.selected=selected!=nullptr;
     if(selected){
         facts.current=!selected->binding.needs_rebind&&selected->backing.image!=nullptr&&
