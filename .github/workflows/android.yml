@@ -390,6 +390,7 @@ jobs:
             srt_clean_replay_test
             srt_invariant_guard_test
             demons_srt_effect_proof_test
+            demons_mixed_srt_copy_test
             exact_memo_admission_test
             exact_memo_key_test
           )

@@ -2,6 +2,7 @@
 #include "graphics/shader/demonsPcRenderParity.h"
 #include "graphics/host_gpu/renderer/demonsPrelightTrace.h"
 #include "graphics/host_gpu/renderer/demonsIndirectWitness.h"
+#include "graphics/host_gpu/renderer/demonsMixedSrtCopy.h"
 #include "graphics/host_gpu/renderer/demonsDominantGeometry.h"
 #include "graphics/host_gpu/renderer/cache/bufferUploadPolicy.h"
 #include "graphics/host_gpu/renderer/cache/bufferCache.h"
@@ -1190,17 +1191,17 @@ bool BufferCache::CanCaptureNativeShaderWord(uint64_t guest) {
 }
 std::shared_ptr<const NativeSrtSnapshot> BufferCache::CaptureNativeShaderWords(
         std::span<const uint32_t> flat,std::span<const NativeSrtWord> words) {
-    if(flat.empty()||flat.size()>256||words.empty()||words.size()>16)return {};
-    struct Copy {Buffer* source=nullptr;uint64_t offset=0;uint32_t slot=0;};
-    std::array<Copy,16> copies{};
-    std::array<bool,256> used{};
+    using namespace DemonsMixedSrt;
+    if(flat.empty()||flat.size()>MaxFlatWords||words.empty()||words.size()>MaxWords)return {};
+    std::array<Word<Buffer>,MaxWords> copies{};
     for(size_t i=0;i<words.size();++i){
         const auto& w=words[i];uint64_t address=0;
-        if(w.slot>=flat.size()||used[w.slot])return {};
         auto* source=NativeSrtWordSource(w.address,address);
         if(!source)return {};
-        used[w.slot]=true;copies[i]={source,source->Offset(address),w.slot};
+        copies[i]={source,source->Offset(address),w.slot};
     }
+    Plan<Buffer> plan;
+    if(!Build<Buffer>(std::span<const Word<Buffer>>(copies.data(),words.size()),flat.size(),plan))return {};
     // No command has been recorded before all sources and destinations pass.
     constexpr size_t Slots=1024;
     const auto stride=Common::AlignUp(uint64_t{1024},m_graphics.StorageMinAlignment());
@@ -1217,26 +1218,48 @@ std::shared_ptr<const NativeSrtSnapshot> BufferCache::CaptureNativeShaderWords(
         slot=snapshot;
         auto& command=m_scheduler.Current();command.EndRendering(PassEnd::Buffer);
         auto native=command.Handle();
-        vk::BufferMemoryBarrier barrier{};
-        barrier.srcAccessMask=vk::AccessFlagBits::eMemoryRead|vk::AccessFlagBits::eMemoryWrite;
-        barrier.dstAccessMask=vk::AccessFlagBits::eTransferWrite;
-        barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-        barrier.buffer=snapshot->buffer->Handle();barrier.offset=snapshot->offset;barrier.size=snapshot->bytes;
-        native.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,vk::PipelineStageFlagBits::eTransfer,
-            vk::DependencyFlagBits::eByRegion,0,nullptr,1,&barrier,0,nullptr);
-        native.updateBuffer(snapshot->buffer->Handle(),snapshot->offset,snapshot->bytes,flat.data());
-        barrier.srcAccessMask=vk::AccessFlagBits::eTransferWrite;
-        barrier.dstAccessMask=vk::AccessFlagBits::eMemoryRead|vk::AccessFlagBits::eMemoryWrite;
-        native.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,vk::PipelineStageFlagBits::eAllCommands,
-            vk::DependencyFlagBits::eByRegion,0,nullptr,1,&barrier,0,nullptr);
-        for(size_t i=0;i<words.size();++i){
-            const auto& c=copies[i];
-            snapshot->buffer->CopyFrom(command,*c.source,c.offset,snapshot->offset+4u*c.slot,4,
-                vk::AccessFlagBits::eMemoryWrite|vk::AccessFlagBits::eHostWrite,
-                vk::AccessFlagBits::eMemoryRead|vk::AccessFlagBits::eMemoryWrite,
-                vk::AccessFlagBits::eMemoryRead|vk::AccessFlagBits::eMemoryWrite,
-                vk::AccessFlagBits::eShaderRead);
+        // The entire destination is initialized, then patched by disjoint
+        // GPU copies. A WAW barrier orders the update before the copies.
+        // Source ranges can overlap each other but never the snapshot.
+        std::array<vk::BufferMemoryBarrier,MaxWords+1> barriers{};
+        std::array<vk::BufferCopy,MaxWords> regions{};
+        for(size_t i=0;i<plan.count;++i){
+            const auto& r=plan.ranges[i];
+            auto& barrier=barriers[i];
+            barrier.srcAccessMask=vk::AccessFlagBits::eMemoryWrite|vk::AccessFlagBits::eHostWrite;
+            barrier.dstAccessMask=vk::AccessFlagBits::eTransferRead;
+            barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+            barrier.buffer=r.source->Handle();barrier.offset=r.offset;barrier.size=4ull*r.words;
+            regions[i]=vk::BufferCopy{r.offset,snapshot->offset+4ull*r.slot,4ull*r.words};
         }
+        auto& destination=barriers[plan.count];
+        destination.srcAccessMask=vk::AccessFlagBits::eMemoryRead|vk::AccessFlagBits::eMemoryWrite;
+        destination.dstAccessMask=vk::AccessFlagBits::eTransferWrite;
+        destination.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;destination.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        destination.buffer=snapshot->buffer->Handle();destination.offset=snapshot->offset;destination.size=snapshot->bytes;
+        native.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands|vk::PipelineStageFlagBits::eHost,
+            vk::PipelineStageFlagBits::eTransfer,vk::DependencyFlagBits::eByRegion,0,nullptr,
+            static_cast<uint32_t>(plan.count+1),barriers.data(),0,nullptr);
+        native.updateBuffer(snapshot->buffer->Handle(),snapshot->offset,snapshot->bytes,flat.data());
+        destination.srcAccessMask=vk::AccessFlagBits::eTransferWrite;
+        destination.dstAccessMask=vk::AccessFlagBits::eTransferWrite;
+        native.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,vk::PipelineStageFlagBits::eTransfer,
+            vk::DependencyFlagBits::eByRegion,0,nullptr,1,&destination,0,nullptr);
+        for(size_t first=0;first<plan.count;){
+            size_t last=first+1;
+            while(last<plan.count && plan.ranges[last].source==plan.ranges[first].source)++last;
+            native.copyBuffer(plan.ranges[first].source->Handle(),snapshot->buffer->Handle(),
+                static_cast<uint32_t>(last-first),regions.data()+first);
+            first=last;
+        }
+        for(size_t i=0;i<plan.count;++i){
+            barriers[i].srcAccessMask=vk::AccessFlagBits::eTransferRead;
+            barriers[i].dstAccessMask=vk::AccessFlagBits::eMemoryRead|vk::AccessFlagBits::eMemoryWrite;
+        }
+        destination.dstAccessMask=vk::AccessFlagBits::eShaderRead;
+        native.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,vk::PipelineStageFlagBits::eAllCommands,
+            vk::DependencyFlagBits::eByRegion,0,nullptr,
+            static_cast<uint32_t>(plan.count+1),barriers.data(),0,nullptr);
         m_scheduler.DeferOperation([snapshot]{});
         UfcPerf::NoteFastPath(UfcPerf::FastPath::NativeSrtSnapshot);
         return snapshot;

@@ -6,6 +6,7 @@
 #include "graphics/host_gpu/renderer/demonsPrelightTrace.h"
 #include "graphics/host_gpu/renderer/demonsP8Reference.h"
 #include "graphics/host_gpu/renderer/demonsIndirectWitness.h"
+#include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
 #include "graphics/shader/demonsPcRenderParity.h"
 #include "graphics/host_gpu/renderer/demonsDominantGeometry.h"
@@ -6811,6 +6812,30 @@ static void SaveDsQueueBindings(RenderContext& context, const PreparedBindings& 
 	SaveDsQueueFile(prefix + "bindings.json", "queue-state", json.data(), json.size());
 }
 
+// Observe already-consumed producer inputs only; never read back GPU data.
+static void LogHotSrtProducer(const ShaderComputeInputInfo& input,uint64_t tick,uint64_t submit,
+                             uint64_t args_address,bool counts_known,uint32_t x,uint32_t y,uint32_t z) {
+    if(!DemonsSrtHot::Enabled()||!input.stage.program||!input.stage.resources)return;
+    const auto hash=input.stage.program->shader_hash;
+    if(!DemonsSrtHot::Producer(hash))return;
+    static thread_local std::array<unsigned,2> reports{};
+    auto& n=reports[hash==0x1cb7de463e98c8d1ull?0:1];
+    if(n>=4096)return;
+    ++n;if(n>4&&(n&(n-1u))!=0)return;
+    const auto& snapshot=*input.stage.resources;
+    std::string user,flat,descs;
+    for(auto word:snapshot.user_data)if(user.size()<1024)user+=fmt::format("{:08x},",word);
+    for(auto word:snapshot.flattened_srt)if(flat.size()<4096)flat+=fmt::format("{:08x},",word);
+    for(const auto& desc:snapshot.buffers){
+        if(descs.size()>=2048)break;
+        for(size_t i=0;i<std::min<size_t>(desc.dword_count,desc.dwords.size());++i)descs+=fmt::format("{:08x},",desc.dwords[i]);
+        descs+=";";
+    }
+    Log::WriteToConsoleAndLog(fmt::format(
+        "[DS_SRT_PRODUCER] shader={:016x} tick={} submit={} args=0x{:x} groups_known={} groups={},{},{} user={} flat={} buffers={}\\n",
+        hash,tick,submit,args_address,counts_known,x,y,z,user,flat,descs));
+}
+
 void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
                                     uint32_t thread_group_x, uint32_t thread_group_y,
                                     uint32_t thread_group_z, uint32_t mode, bool async_compute) {
@@ -6888,6 +6913,8 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 
 	const auto& program   = *input_info.stage.program;
 	const auto& resources = *input_info.stage.resources;
+	LogHotSrtProducer(input_info,m_context.GetCommandScheduler().CurrentTick(),submit_id,0,true,
+	    input_info.workgroup_counts[0],input_info.workgroup_counts[1],input_info.workgroup_counts[2]);
 	if (LiveKnobs::SkipShader(program.shader_hash)) {
 		ResetBindings();
 		return;
@@ -7270,6 +7297,8 @@ void RenderExecutor::DispatchIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	    cs_regs, buffer.GetRegisters().GetShaderRegisters(), input_info);
 	NoteComputeItem(input_info);
 	const PipelineProbe::ScopedRecordPhase record_phase;
+	LogHotSrtProducer(input_info,m_context.GetCommandScheduler().CurrentTick(),submit_id,args_addr,cpu_args,
+	    args.x,args.y,args.z);
 	if (input_info.stage.program != nullptr &&
 	    LiveKnobs::SkipShader(input_info.stage.program->shader_hash)) {
 		return;

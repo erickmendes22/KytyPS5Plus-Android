@@ -36,7 +36,8 @@ inline void Claim(uint64_t shader,uint64_t address,uint64_t size,uint64_t tick){
 inline Reader* Observe(uint64_t shader,uint64_t address,uint64_t bytes){
     auto* r=Lookup(shader);if(!r||bytes!=4)return nullptr;
     if(r->address!=address){*r=Reader{};r->address=address;}
-    r->measured=true;if(r->reports>=8)return nullptr;++r->reports;return r;
+    r->measured=true;if(r->reports>=8192)return nullptr;const auto n=++r->reports;return n<=8||(n&(n-1u))==0?r:nullptr;
 }
-inline bool WantCode(uint64_t shader){if(Consumer(shader))return true;for(const auto& r:readers)if(shader&&r.writer==shader)return true;return false;}
+inline constexpr bool Producer(uint64_t shader){return shader==0x1cb7de463e98c8d1ull||shader==0x22e0328668b00aa3ull;}
+inline bool WantCode(uint64_t shader){if(Consumer(shader)||Producer(shader))return true;for(const auto& r:readers)if(shader&&r.writer==shader)return true;return false;}
 }

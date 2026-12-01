@@ -567,11 +567,15 @@ struct PipelineCache::ProgramCache {
 			const auto hint=DemonsSrtHot::Hint(resource_plan.shader_hash);
 			if(!hint || !Libs::LibKernel::Memory::CanCaptureNativeShaderWord(hint))return false;
 			if(mixed_cooldown){--mixed_cooldown;return false;}
-			struct State{bool refused=false;} state;
+			struct State{bool refused=false;uint64_t address=0,bytes=0;const char* site=nullptr;} state;
 			const auto read=+[](void* userdata,uint64_t addr,std::span<uint32_t> words) {
 				auto& s=*static_cast<State*>(userdata);
 				const bool ok=Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(addr,words.data(),words.size_bytes());
-				s.refused|=!ok;return ok;
+				if(!ok&&!s.refused){
+                    s.refused=true;s.address=addr;s.bytes=words.size_bytes();
+                    s.site=SpecializationTraceSite();
+                }
+                return ok;
 			};
 			auto trial=runtime;trial.userdata=&state;
 			trial.read_memory=read;trial.read_specialization_memory=read;
@@ -590,19 +594,19 @@ struct PipelineCache::ProgramCache {
 					candidate.native_srt=std::move(native);candidate.flattened_srt.clear();
 					memo.InvalidateOutput();resources=std::move(candidate);specialization=std::move(candidate_spec);
 					mixed_failures=0;
-					if(mixed_reports++<8)Log::WriteToConsoleAndLog(fmt::format(
+					if(mixed_success_reports++<8)Log::WriteToConsoleAndLog(fmt::format(
 					    "[DS_SRT_MIXED] shader={:016x} words={} admitted=1\n",resource_plan.shader_hash,words.size()));
 					return true;
 				}
 			}
 			if(mixed_reports++<8)Log::WriteToConsoleAndLog(fmt::format(
-			    "[DS_SRT_MIXED] shader={:016x} words={} admitted=0 walked={} refused={}\n",
-			    resource_plan.shader_hash,words.size(),walked,state.refused));
+			    "[DS_SRT_MIXED] shader={:016x} words={} admitted=0 walked={} refused={} first_addr=0x{:x} bytes={} site={}\n",
+			    resource_plan.shader_hash,words.size(),walked,state.refused,state.address,state.bytes,state.site?state.site:"none"));
 			if(++mixed_failures==4){mixed_failures=0;mixed_cooldown=128;}
 			return false;
 		}
 		ShaderRecompiler::IR::ResourcePlan::Scratch mixed_scratch;
-		unsigned mixed_failures=0,mixed_cooldown=0,mixed_reports=0;
+		unsigned mixed_failures=0,mixed_cooldown=0,mixed_reports=0,mixed_success_reports=0;
 
 		// The installed permutation for the current resources/specialization, if any.
 		template <bool HasCalls>
