@@ -33,6 +33,7 @@
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
+#include "graphics/host_gpu/renderer/demonsCounterGate.h"
 #include "graphics/host_gpu/renderer/rtTrace.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/shader/recompiler/ir/BindlessBindings.h"
@@ -760,6 +761,68 @@ static TextureDescEntry ComputeTextureDesc(const ShaderRecompiler::IR::ImageReso
 	desc.type = storage ? TextureCache::BindingType::Storage : TextureCache::BindingType::Texture;
 	return {.desc = std::move(desc), .shader_conversion = shader_conversion,
 	        .pixel_format = pixel_format, .view_format = view_format};
+}
+
+const char* DeferredDsCounterRefusal(RenderContext& context,
+        const ShaderRecompiler::IR::CompiledShaderInfo& program,
+        const ShaderRecompiler::IR::ResourceSnapshot& snapshot,uint64_t counter) {
+    using namespace DemonsCounterGate;
+    using namespace ShaderRecompiler::IR;
+    auto& cache=context.GetBufferCache();auto& images=context.GetTextureCache();
+    if(program.shader_hash!=Shader||program.stage!=ShaderType::Compute||program.has_address_writes||
+       program.info.bda_writes||program.info.uses_dma||program.info.uses_gds||
+       snapshot.native_srt||!snapshot.bindless_heaps.empty()||
+       snapshot.uniform_fill.kind!=UniformFillKind::None||
+       snapshot.buffers.size()!=program.info.buffers.size()||snapshot.images.size()!=program.info.images.size())
+        return "unsupported_program";
+    counter=Kernel::AddressFold::Fold(counter);
+    bool counter_bound=false;
+    const auto overlaps_read=[&](Range range){
+        for(auto [address,size]:snapshot.specialization_reads)
+            if(Overlaps(range,{Kernel::AddressFold::Fold(address),size}))return true;
+        return false;
+    };
+    std::vector<Range> buffer_ranges;
+    for(size_t i=0;i<program.info.buffers.size();++i){
+        const auto& b=program.info.buffers[i];
+        if(b.descriptor_index==UINT32_MAX)continue;
+        if(b.indirect_root!=BufferResource::NoIndirectBuffer||!b.indirect_resources.empty()||
+           b.image_alias!=BufferResource::NoImageAlias||snapshot.buffers[i].dword_count!=4)
+            return "buffer_layout";
+        const auto d=DecodeNativeDescriptor<ShaderBufferResource>(snapshot.buffers[i]);
+        const auto address=Kernel::AddressFold::Fold(d.Base48());auto size=d.GetSize();
+        if(size&&d.Stride()==0&&d.OutOfBounds()==2&&!b.scalar)
+            size=std::max(size,uint64_t{b.max_byte_extent});
+        if(!address||!size)continue; // exactly the already validated null binding
+        const Range range{address,size};
+        if(!range.Valid()||d.Type()!=0||d.NumRecords()==UINT32_MAX||size>256ull*1024*1024||
+           !Libs::LibKernel::Memory::IsMappedRange(d.Base48(),size)||
+           cache.HasPendingBackingPublication(address,size)||images.HasCachedImageOverlap(address,size))
+            return "buffer_range";
+        if(b.source==0&&b.scalar&&!b.written&&address<=UINT64_MAX-4&&address+4==counter&&range.Contains(counter,4))
+            counter_bound=true;
+        if(b.written&&(!cache.CanPreserveDeferredBuffer(address,size)||overlaps_read(range)))
+            return "buffer_write_owner";
+        buffer_ranges.push_back(range);
+    }
+    if(!counter_bound)return "counter_binding";
+    for(size_t i=0;i<program.info.images.size();++i){
+        const auto& resource=program.info.images[i];
+        if(resource.bindless||resource.indirect_root!=ImageResource::NoIndirectImage||
+           !resource.indirect_resources.empty()||snapshot.images[i].dword_count!=8)
+            return "image_layout";
+        const auto d=DecodeNativeDescriptor<ShaderTextureResource>(snapshot.images[i]);
+        if(d.IsNull())continue;
+        // All descriptor bits and the compiled specialization were matched
+        // before calling this routine: the normal descriptor decoder already
+        // validated them. It performs no cache mutation.
+        const auto desc=ComputeTextureDesc(resource,d).desc;
+        const Range range{desc.info.data.address,desc.info.data.size};
+        if(!range.Valid()||!images.CanPreserveDeferredImage(desc))return "image_owner";
+        if(resource.written&&(overlaps_read(range)||std::ranges::any_of(buffer_ranges,[&](auto b){return Overlaps(range,b);})))
+            return "image_write_alias";
+    }
+    return nullptr;
 }
 
 TextureBinding RenderExecutor::ResolveTexture(const ShaderRecompiler::IR::ImageResource&   resource,

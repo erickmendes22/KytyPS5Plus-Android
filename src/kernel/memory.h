@@ -13,6 +13,7 @@ namespace Libs::Graphics {
 class RenderContext;
 struct NativeSrtSnapshot;
 struct NativeSrtWord;
+namespace ShaderRecompiler::IR { struct CompiledShaderInfo; struct ResourceSnapshot; }
 enum class PageFaultAccess;
 } // namespace Libs::Graphics
 
@@ -141,6 +142,8 @@ bool                   TryReadCleanShaderResourceBacking(uint64_t vaddr, void* d
 bool                   TryReadCompletedShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size);
 std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderTable(uint64_t vaddr, uint64_t size);
 bool CanCaptureNativeShaderWord(uint64_t address);
+const char* DeferredDsCounterRefusal(const Graphics::ShaderRecompiler::IR::CompiledShaderInfo& program,
+    const Graphics::ShaderRecompiler::IR::ResourceSnapshot& snapshot,uint64_t counter);
 std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderWords(
     std::span<const uint32_t> flat,std::span<const Graphics::NativeSrtWord> words);
 // Exact memo validation only: one mapped 4 KiB page, including unobserved gaps.

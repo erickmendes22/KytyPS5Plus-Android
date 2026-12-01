@@ -87,6 +87,8 @@ public:
 	[[nodiscard]] std::shared_ptr<const NativeSrtSnapshot> CaptureNativeShaderTable(uint64_t vaddr,
 	                                                                              uint64_t size);
 	[[nodiscard]] bool CanCaptureNativeShaderWord(uint64_t address);
+	// Proof only: an additional conservative writable binding preserves every byte.
+	[[nodiscard]] bool CanPreserveDeferredBuffer(uint64_t address,uint64_t size);
 	[[nodiscard]] std::shared_ptr<const NativeSrtSnapshot> CaptureNativeShaderWords(
 	    std::span<const uint32_t> flat, std::span<const NativeSrtWord> words);
 	// KYTY_GUEST_READ_WAIT (live knob guest_rb; default on for Android, =0 opts out): a guest

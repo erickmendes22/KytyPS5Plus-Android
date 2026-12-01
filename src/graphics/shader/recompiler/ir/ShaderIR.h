@@ -918,6 +918,7 @@ struct ResourcePlan {
 	std::vector<DescriptorSource>       descriptor_sources;
 	std::vector<uint32_t>               selector_groups;
 	std::vector<ResourceBlock>          control_flow;
+	bool                                ds_counter_gate = false;
 	// Immutable structure of an extracted plan. Values are read afresh on every walk.
 	std::vector<uint8_t>                srt_clean_slots;
 	struct DirectAddressRead {

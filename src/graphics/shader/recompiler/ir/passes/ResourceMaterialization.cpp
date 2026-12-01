@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
+#include "graphics/host_gpu/renderer/demonsCounterGate.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMaterialization.h"
 #include "graphics/shader/recompiler/ir/passes/WalkCost.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
@@ -1579,6 +1580,39 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 		auto first = std::next(plan.value_storage.begin(), control_value_count);
 		for (auto it = first; it != plan.value_storage.end(); ++it) it->Invalidate();
 		plan.value_storage.erase(first, plan.value_storage.end());
+	}
+	// Verify the exact captured plan AND that its counter still has a native
+	// GPU scalar-buffer load at guest PC 0x1c. A flattened/planning-only
+	// counter, changed graph or retained control Phi cannot use this policy.
+	if (plan.shader_hash == DemonsCounterGate::Shader && plan.stage == ShaderType::Compute &&
+	    !program.has_address_writes && !plan.info.bda_writes && !plan.info.uses_dma &&
+	    plan.source_reads.empty() && plan.control_phi_predecessors.empty() &&
+	    !plan.bindless_images &&
+	    DemonsCounterGate::MatchesPlan(plan.control_flow,plan.descriptor_sources.size(),plan.srt_reads.size()) &&
+	    std::ranges::none_of(plan.descriptor_sources,[](const auto& s){return s.indirect_descriptor.has_value();})) {
+		const Inst* counter=nullptr;
+		for(const auto* block:program.blocks)for(const auto& inst:*block) {
+			if(inst.GetOpcode()!=ValueOpcode::ReadConstBuffer)continue;
+			const auto flags=inst.Flags<MemoryFlags>();
+			if(flags.pc!=0x1cu||flags.index>=program.memory_info.size())continue;
+			const auto& mem=program.memory_info[flags.index];
+			const auto offset=inst.Arg(1).Resolve();
+			if(mem.planning_only||mem.kind!=ResourceKind::ScalarBuffer||mem.resource>=program.info.buffers.size()||
+			   !offset.IsImmediate()||offset.GetType()!=Type::U32||uint64_t{mem.offset}+offset.U32()!=4)continue;
+			const auto& b=program.info.buffers[mem.resource];
+			if(b.source!=0||!b.scalar||b.written)continue;
+			counter=&inst;
+		}
+		if(counter)if(auto it=cloned.find(counter);it!=cloned.end()){
+			std::vector<Value> pending{plan.control_flow[1].condition};
+			std::unordered_set<const Inst*> visited;
+			while(!pending.empty()){
+				const auto* inst=pending.back().Resolve().TryInstruction();pending.pop_back();
+				if(!inst||!visited.insert(inst).second)continue;
+				if(inst==it->second){plan.ds_counter_gate=true;break;}
+				for(size_t i=0;i<inst->NumArgs();++i)pending.push_back(inst->Arg(i));
+			}
+		}
 	}
 	plan.uniform_fill = program.uniform_fill.fill.kind != UniformFillKind::None
 	    ? program.uniform_fill : AnalyzeUniformFill(program);

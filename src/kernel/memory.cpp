@@ -16,6 +16,7 @@
 #include "graphics/host_gpu/renderer/pipelineProbe.h"
 #include "graphics/host_gpu/renderer/demonsIndirectWitness.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
+#include "graphics/host_gpu/renderer/pipeline/descriptors.h"
 #include "cpu/guestCpu.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
 #include "kernel/addressFold.h"
@@ -1408,6 +1409,13 @@ std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderTable(uint
 	return GetGpuResources().GetBufferCache().CaptureNativeShaderTable(address, size);
 }
 
+const char* DeferredDsCounterRefusal(const Graphics::ShaderRecompiler::IR::CompiledShaderInfo& program,
+        const Graphics::ShaderRecompiler::IR::ResourceSnapshot& snapshot,uint64_t counter) {
+    if(!g_gpu_resources||!Graphics::GuestGpu::IsGpuThread()||
+       Graphics::GpuPipeline::Enabled()||Graphics::GpuPipeline::BackIfCreated()!=nullptr)
+        return "thread";
+    return Graphics::DeferredDsCounterRefusal(GetGpuResources(),program,snapshot,counter);
+}
 bool CanCaptureNativeShaderWord(uint64_t guest) {
     uint64_t address=0;
     return g_gpu_resources && Kernel::AddressFold::FoldSpan(guest,4,&address) &&

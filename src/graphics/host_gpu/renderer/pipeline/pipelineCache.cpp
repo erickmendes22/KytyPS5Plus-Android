@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
+#include "graphics/host_gpu/renderer/demonsCounterGate.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
 #include "graphics/host_gpu/renderer/pipeline/demonsMaterialScalarPolicy.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
@@ -503,10 +504,10 @@ struct PipelineCache::ProgramCache {
 				if(std::ranges::find(dumped,resource_plan.shader_hash)==dumped.end())
 				if(auto it=std::ranges::find(dumped,uint64_t{0});it!=dumped.end()){
 					*it=resource_plan.shader_hash;
-					Log::WriteToConsoleAndLog(fmt::format("[DS_SRT_PLAN] shader={:016x} blocks={} phi={} sources={} slots={} contiguous_native={} mixed_leaves={}\n",
+					Log::WriteToConsoleAndLog(fmt::format("[DS_SRT_PLAN] shader={:016x} blocks={} phi={} sources={} slots={} contiguous_native={} mixed_leaves={} counter_gate={}\n",
 					    resource_plan.shader_hash,resource_plan.control_flow.size(),resource_plan.control_phi_predecessors.size(),
 					    resource_plan.descriptor_sources.size(),resource_plan.srt_reads.size(),resource_plan.srt_native_snapshot,
-					    std::ranges::count(resource_plan.srt_native_leaf_slots,uint8_t{1})));
+					    std::ranges::count(resource_plan.srt_native_leaf_slots,uint8_t{1}),resource_plan.ds_counter_gate));
 					for(size_t i=0;i<resource_plan.control_flow.size()&&i<256;++i){
 						const auto& b=resource_plan.control_flow[i];std::string edges,sources,slots;
 						for(auto x:b.successors)if(edges.size()<512)edges+=fmt::format("{},",x);
@@ -540,6 +541,7 @@ struct PipelineCache::ProgramCache {
 				EXIT_IF(!ShaderRecompiler::IR::MaterializeResources(
 				    resource_plan, runtime, resources, specialization));
 			} else {
+				if(auto* deferred=TryDeferredCounter(runtime,push_data_cursor))return deferred;
 				if(TryMixedNative(runtime))return MatchPermutation<HasCalls>(push_data_cursor);
 				using Output = ShaderRecompiler::IR::ResourceMemo::Output;
 				static const bool retain_output = [] {
@@ -551,8 +553,102 @@ struct PipelineCache::ProgramCache {
 				    resource_plan.shader_hash != DemonsMaterialScalarPolicy::Shader;
 				EXIT_IF(!memo.Materialize(resource_plan, runtime, resources, specialization,
 				                          retain ? Output::Retain : Output::Copy));
+				RememberCounterWitness();
 			}
 			return MatchPermutation<HasCalls>(push_data_cursor);
+		}
+
+		struct CounterWitness {
+			std::vector<ShaderRecompiler::IR::DescriptorValue> buffers,images,samplers;
+			ShaderRecompiler::IR::ResourceSpecialization spec;
+			bool Matches(const ShaderRecompiler::IR::ResourceSnapshot& s,
+			             const ShaderRecompiler::IR::ResourceSpecialization& p)const{
+				return spec==p&&buffers==s.buffers&&images==s.images&&samplers==s.samplers;
+			}
+		};
+		std::deque<CounterWitness> counter_witnesses;
+		ShaderRecompiler::IR::ResourcePlan::Scratch counter_scratch;
+		unsigned counter_admits=0,counter_refusals=0,counter_failures=0,counter_cooldown=0;
+		void RememberCounterWitness(){
+			if(!resource_plan.ds_counter_gate||resources.native_srt||
+			   std::ranges::any_of(counter_witnesses,[&](const auto& w){return w.Matches(resources,specialization);}))return;
+			if(counter_witnesses.size()==8)counter_witnesses.pop_front();
+			counter_witnesses.push_back({resources.buffers,resources.images,resources.samplers,specialization});
+		}
+		Permutation* TryDeferredCounter(const ShaderRecompiler::IR::SrtRuntime& runtime,uint32_t push_data_cursor) {
+			using namespace ShaderRecompiler::IR;
+			namespace M=Libs::LibKernel::Memory;
+			static const bool enabled=[] {
+				const char* v=std::getenv("KYTY_DS_DEFER_COUNTER");
+				const char* matrix=std::getenv("KYTY_DS_MATRIX");
+				return (!v||std::strcmp(v,"1")==0)&&(!matrix||std::strcmp(matrix,"0")==0);
+			}();
+			if(!enabled||!resource_plan.ds_counter_gate||!runtime.read_clean_memory||
+			   !DemonsSrtHot::Enabled()||Common::PerfStats::CurrentPm4Opcode()!=0x16u||
+			   runtime.indirect_args_address==0||ShaderDump::DsLightingCapture()||DemonsPrelightTrace::Enabled()||
+			   counter_witnesses.empty())return nullptr;
+			const auto hint=DemonsSrtHot::Hint(resource_plan.shader_hash);
+			if(!hint||!M::CanCaptureNativeShaderWord(hint))return nullptr;
+			if(counter_cooldown){--counter_cooldown;return nullptr;}
+			struct State {
+				DemonsCounterGate::Trial trial;
+				uint64_t refused_address=0,refused_bytes=0;
+				static bool Read(void* ptr,uint64_t addr,std::span<uint32_t> values){
+					auto& s=*static_cast<State*>(ptr);
+					const bool ok=M::TryReadCleanShaderResourceRunBacking(addr,values.data(),values.size_bytes());
+					if(!ok&&!s.trial.refused){s.trial.refused=true;s.refused_address=addr;s.refused_bytes=values.size_bytes();}
+					return ok;
+				}
+				static bool Branch(void* ptr,uint64_t addr,std::span<uint32_t> values){
+					auto& s=*static_cast<State*>(ptr);
+					if(addr==s.trial.address&&values.size()==1&&s.trial.Defer(true,addr,4,M::CanCaptureNativeShaderWord(addr)))
+						return false; // unknown, not zero or last frame's value
+					return Read(ptr,addr,values);
+				}
+			} state{{hint}};
+			auto trial=runtime;trial.userdata=&state;
+			trial.read_memory=State::Read;trial.read_specialization_memory=State::Read;
+			trial.read_clean_memory=State::Read;trial.read_branch_memory=State::Branch;
+			trial.read_clean_run=nullptr;trial.read_scalar_run=nullptr;
+			trial.read_completed_ordinary=nullptr;trial.capture_native_srt=nullptr;
+			trial.native_words=nullptr;trial.can_native_word=nullptr;
+			trial.elide_invariant_guards=false;
+			ResourceSnapshot candidate;ResourceSpecialization candidate_spec;
+			const bool walked=MaterializeResources(resource_plan,counter_scratch,trial,candidate,candidate_spec);
+			const char* refusal=!walked?"walk":state.trial.refused?"other_read":!state.trial.deferred?"not_deferred":nullptr;
+			if(!refusal&&!std::ranges::any_of(counter_witnesses,[&](const auto& w){return w.Matches(candidate,candidate_spec);}))
+				refusal="no_strict_witness";
+			Permutation* permutation=nullptr;
+			if(!refusal){
+				for(auto& p:permutations)if(p.specialization==candidate_spec&&
+				   p.program.bindings.push_data_start_dword==PushData::StartFor(push_data_cursor,p.program.bindings.ShaderDataDwords())){
+					permutation=&p;break;
+				}
+				if(!permutation)refusal="no_permutation";
+			}
+			// An unknown branch read is not logged by SrtReadCapture. Preserve
+			// its exact live range for the binder's write/alias overlap audit.
+			if(!refusal){
+				candidate.specialization_reads.emplace_back(hint,4);
+				refusal=M::DeferredDsCounterRefusal(permutation->program,candidate,hint);
+			}
+			const bool owner=!refusal&&M::CanCaptureNativeShaderWord(hint);
+			if(state.trial.Finish(walked,!refusal,permutation!=nullptr,owner,!refusal)){
+				memo.InvalidateOutput();resources=std::move(candidate);specialization=std::move(candidate_spec);
+				counter_failures=0;
+				UfcPerf::NoteFastPath(UfcPerf::FastPath::CounterGateAdmitted);
+				const auto n=++counter_admits;
+				if(n<=8||(n&(n-1u))==0)Log::WriteToConsoleAndLog(fmt::format(
+				    "[DS_COUNTER_GATE] shader={:016x} admitted=1 count={} address=0x{:x}\n",resource_plan.shader_hash,n,hint));
+				return permutation;
+			}
+			UfcPerf::NoteFastPath(UfcPerf::FastPath::CounterGateRefused);
+			const auto n=++counter_refusals;
+			if(n<=8||(n&(n-1u))==0)Log::WriteToConsoleAndLog(fmt::format(
+			    "[DS_COUNTER_GATE] shader={:016x} admitted=0 count={} reason={} address=0x{:x} other=0x{:x}/{}\n",
+			    resource_plan.shader_hash,n,refusal?refusal:"writer_changed",hint,state.refused_address,state.refused_bytes));
+			if(++counter_failures==4){counter_failures=0;counter_cooldown=8;}
+			return nullptr;
 		}
 
 		// Clean-only speculative walk: a refusal cannot submit or publish guest

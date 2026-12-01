@@ -391,6 +391,7 @@ jobs:
             srt_invariant_guard_test
             demons_srt_effect_proof_test
             demons_mixed_srt_copy_test
+            demons_counter_gate_test
             exact_memo_admission_test
             exact_memo_key_test
           )

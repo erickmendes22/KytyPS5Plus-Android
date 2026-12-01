@@ -2614,6 +2614,24 @@ void TextureCache::CommitGpuWrite(Image& image) {
     }
 }
 
+bool TextureCache::CanPreserveDeferredImage(const ImageDesc& desc) {
+    // No alias resolution, layout conversion, HTile/DCC clear or guest upload
+    // can be introduced solely by the conservative branch. Require the same
+    // already materialized native owner, including its storage usage.
+    if(!desc.info.data.Valid()||desc.info.HasMetadata()||desc.info.HasStencil()||
+       desc.info.IsDepth())return false;
+    const std::scoped_lock lock(m_lock);
+    const auto ids=FindImagesInRegion(desc.info.data.address,desc.info.data.size,false);
+    if(ids.size()!=1)return false;
+    const auto* image=m_slot_images.try_get(ids.front());
+    if(!image||!image->registered||image->depth_id||image->info.HasMetadata()||
+       image->info.HasStencil()||image->info.IsDepth()||!image->stencil_ids.empty()||
+       image->binding.needs_rebind||image->backing.image==nullptr||
+       image->IsCpuDirty()||image->IsBufferModified()||
+       !SameBacking(image->info,desc.info,true)||!SameBacking(desc.info,image->info,true))return false;
+    if(desc.type==BindingType::Storage&&(!image->usage.storage||!image->IsGpuModified()))return false;
+    return true;
+}
 bool TextureCache::HasCachedImageOverlap(uint64_t address, uint64_t size) {
 	address = Kernel::AddressFold::Fold(address);
 	if (!GuestRange {address, size}.Valid()) return true; // conservative on invalid ranges

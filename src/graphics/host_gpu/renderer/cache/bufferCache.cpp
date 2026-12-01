@@ -1186,6 +1186,15 @@ Buffer* BufferCache::NativeSrtWordSource(uint64_t guest,uint64_t& address) {
        m_texture_cache.HasCachedImageOverlap(address,4))return nullptr;
     return &source;
 }
+bool BufferCache::CanPreserveDeferredBuffer(uint64_t guest,uint64_t size) {
+    uint64_t address=0;
+    if(!GuestGpu::IsGpuThread()||GpuPipeline::Enabled()||GpuPipeline::BackIfCreated()!=nullptr||
+       !Kernel::AddressFold::FoldSpan(guest,size,&address)||!GuestRange{address,size}.Valid()||
+       HasPendingBackingPublication(address,size)||IsRegionCpuModified(address,size)||
+       m_texture_cache.HasCachedImageOverlap(address,size))return false;
+    const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
+    return id&&*id&&!IsBufferInvalid(*id)&&m_slot_buffers[*id].IsInBounds(address,size);
+}
 bool BufferCache::CanCaptureNativeShaderWord(uint64_t guest) {
     uint64_t address=0;return NativeSrtWordSource(guest,address)!=nullptr;
 }

@@ -18,6 +18,12 @@
 namespace Libs::Graphics {
 
 struct ShaderStageRuntime;
+class RenderContext;
+// Pure preflight, only after the candidate matches a previously compiled and
+// strictly materialized descriptor set. nullptr means the additional bindings preserve data.
+const char* DeferredDsCounterRefusal(RenderContext& context,
+    const ShaderRecompiler::IR::CompiledShaderInfo& program,
+    const ShaderRecompiler::IR::ResourceSnapshot& snapshot,uint64_t counter);
 
 // Demon's Souls GPU radiance: port KytyPC's eager residency for shaders
 // that dereference guest memory through BDA/DMA user-data pointers.
