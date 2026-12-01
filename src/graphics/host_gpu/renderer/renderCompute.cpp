@@ -6832,7 +6832,7 @@ static void LogHotSrtProducer(const ShaderComputeInputInfo& input,uint64_t tick,
         descs+=";";
     }
     Log::WriteToConsoleAndLog(fmt::format(
-        "[DS_SRT_PRODUCER] shader={:016x} tick={} submit={} args=0x{:x} groups_known={} groups={},{},{} user={} flat={} buffers={}\\n",
+        "[DS_SRT_PRODUCER] shader={:016x} tick={} submit={} args=0x{:x} groups_known={} groups={},{},{} user={} flat={} buffers={}\n",
         hash,tick,submit,args_address,counts_known,x,y,z,user,flat,descs));
 }
 
