@@ -42,6 +42,8 @@
 #include "graphics/host_gpu/renderer/pipeline/laneBranchDefaults.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineStats.h"
 #include "graphics/host_gpu/renderer/pipeline/shaderDump.h"
+#include "graphics/host_gpu/renderer/pipeline/yoteiComputeCompilerPolicy.h"
+#include "graphics/host_gpu/renderer/pipeline/yoteiSpirvCompact.h"
 #include "graphics/host_gpu/renderer/demonsPrelightTrace.h"
 #include "graphics/host_gpu/renderer/pipeline/walkFan.h"
 #include "graphics/host_gpu/renderer/render.h"
@@ -597,6 +599,36 @@ struct PipelineCache::ProgramCache {
 			                                          specialization, push_data_start_dword);
             const bool validate_yotei=ShaderDump::YoteiPipelineCapture() &&
                                       options.stage==ShaderType::Compute;
+            // The GameHub compiler crashes even with disable-optimization/no app
+            // cache. Rewrite only the exact captured permutation, before validation
+            // and module creation. Other shaders keep their original SPIR-V.
+            if(validate_yotei && options.shader_hash==0xa893be6e5bb32506ull &&
+               graphics.IsMesaTurnip()) {
+                const auto& props=graphics.GetPhysicalDeviceProperties();
+                const char* opt=std::getenv("KYTY_YOTEI_COMPUTE_SAFE");
+                if(YoteiComputeCompilerPolicy::GameHubWitness(true,true,props.deviceID,
+                    props.driverVersion,VulkanDriver::DriverCacheIdentity(),options.shader_hash,
+                    !opt || std::strcmp(opt,"0")!=0)) {
+                    const auto original=XXH3_64bits(result.spirv.data(),result.spirv.size()*4u);
+                    if(original==0x76cdf900299c4db1ull) {
+                        YoteiSpirvCompact::Stats stats;
+                        const auto before=result.spirv.size()*4u;
+                        if(YoteiSpirvCompact::Rewrite(result.spirv,stats)) {
+                            const auto after=XXH3_64bits(result.spirv.data(),result.spirv.size()*4u);
+                            Log::WriteToConsoleAndLog(fmt::format(
+                                "[YOTEI_EXACT_SPIRV_COMPACT] guest={:016x} original={:016x} transformed={:016x} "
+                                "bytes={}->{} helpers={} scalar_bodies={}->{} calls={}\n",
+                                options.shader_hash,original,after,before,result.spirv.size()*4u,
+                                stats.helpers,stats.old_scalar_bodies,stats.new_scalar_bodies,stats.call_sites));
+                        } else {
+                            Log::WriteToConsoleAndLog("[YOTEI_EXACT_SPIRV_COMPACT] structural proof rejected; unchanged module\n");
+                        }
+                    } else {
+                        Log::WriteToConsoleAndLog(fmt::format(
+                            "[YOTEI_EXACT_SPIRV_COMPACT] different permutation={:016x}; unchanged module\n",original));
+                    }
+                }
+            }
 			if (!ValidateShaderSpirv(options.dump_label, options.shader_hash, result.spirv,
 			                         options.maintenance8_enabled,validate_yotei)) {
                 if(validate_yotei) ShaderDump::RecordYoteiValidationFailure(
