@@ -1,4 +1,6 @@
 #pragma once
+#include "common/srtBatchCompare.h"
+#include "graphics/host_gpu/renderer/demonsSrtRetry.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -108,8 +110,10 @@ struct CleanSrtReplayPlan {
     };
     std::vector<Run> runs;
     bool valid = false, compiled = false;
+    ::Common::SrtBatchCompare::Plan batch;
+    mutable ::Libs::Graphics::DemonsSrtRetry batch_retry;
 
-    void Clear() { runs.clear(); valid = false; compiled = false; }
+    void Clear() { runs.clear(); batch.Clear(); batch_retry.Success(); valid = false; compiled = false; }
 
     template<class Log>
     [[nodiscard]] bool SameShape(const Log& old_log, const Log& next) const {
@@ -131,6 +135,7 @@ struct CleanSrtReplayPlan {
         using Kind = typename Log::Kind;
         Clear();
         compiled = true;
+        batch.Compile(log);
         if (!log.complete || log.merge_adjacent || (log.entries.size() & 1u) != 0u) return;
         bool grouped = false;
         // Reject an uncommon shape as a whole; the existing matcher remains

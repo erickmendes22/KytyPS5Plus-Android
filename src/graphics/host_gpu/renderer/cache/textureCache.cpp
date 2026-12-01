@@ -1,6 +1,7 @@
 #include "graphics/shader/demonsPcRenderParity.h"
 #include "graphics/host_gpu/renderer/demonsPrelightTrace.h"
 #include "graphics/host_gpu/renderer/cache/textureCache.h"
+#include "graphics/host_gpu/renderer/demonsCounterImagePolicy.h"
 #include "graphics/host_gpu/renderer/sampleHtileClearPolicy.h"
 #include "graphics/host_gpu/renderer/demonsRadianceTrace.h"
 #include "graphics/host_gpu/renderer/cache/stencilAssociationPolicy.h"
@@ -2614,23 +2615,51 @@ void TextureCache::CommitGpuWrite(Image& image) {
     }
 }
 
-bool TextureCache::CanPreserveDeferredImage(const ImageDesc& desc) {
-    // No alias resolution, layout conversion, HTile/DCC clear or guest upload
-    // can be introduced solely by the conservative branch. Require the same
-    // already materialized native owner, including its storage usage.
-    if(!desc.info.data.Valid()||desc.info.HasMetadata()||desc.info.HasStencil()||
-       desc.info.IsDepth())return false;
+const char* TextureCache::DeferredImageRefusal(const ImageDesc& desc,bool exact_format) {
+    using namespace DemonsCounterGate;
+    if(!desc.info.data.Valid())return "image_invalid_range";
+    ImageFacts facts{};
+    facts.storage=desc.type==BindingType::Storage;
+    // FindImage runs MaterializeColorClear for DCC/CMask requested by the
+    // descriptor. Never introduce one solely because the gate was deferred.
+    facts.requested_clear=desc.info.HasMetadata();
+    facts.requested_stencil=desc.info.HasStencil()||
+        bool(desc.view_info.aspect&vk::ImageAspectFlagBits::eStencil);
+    if(facts.requested_clear||facts.requested_stencil)return ImageRefusal(facts);
     const std::scoped_lock lock(m_lock);
     const auto ids=FindImagesInRegion(desc.info.data.address,desc.info.data.size,false);
-    if(ids.size()!=1)return false;
-    const auto* image=m_slot_images.try_get(ids.front());
-    if(!image||!image->registered||image->depth_id||image->info.HasMetadata()||
-       image->info.HasStencil()||image->info.IsDepth()||!image->stencil_ids.empty()||
-       image->binding.needs_rebind||image->backing.image==nullptr||
-       image->IsCpuDirty()||image->IsBufferModified()||
-       !SameBacking(image->info,desc.info,true)||!SameBacking(desc.info,image->info,true))return false;
-    if(desc.type==BindingType::Storage&&(!image->usage.storage||!image->IsGpuModified()))return false;
-    return true;
+    const Image* selected=nullptr;
+    facts.unique_region=ids.size()==1;
+    for(const auto id:ids){
+        const auto* image=m_slot_images.try_get(id);
+        if(!image||!image->registered){facts.ambiguous_selection=true;continue;}
+        // A stencil association can take precedence over a SameBacking
+        // result; keep it out of the conservative proof.
+        if(image->depth_id){facts.ambiguous_selection=true;continue;}
+        if(SameBacking(image->info,desc.info,exact_format)){
+            if(selected)facts.ambiguous_selection=true;
+            selected=image;
+        }else if(image->SafeToDownload()&&BcAlias::Matches(desc.info,image->info)){
+            // FindImage can perform an alias conversion after an exact match.
+            facts.alias_conversion=true;
+        }
+    }
+    facts.selected=selected!=nullptr;
+    if(selected){
+        facts.current=!selected->binding.needs_rebind&&selected->backing.image!=nullptr&&
+            !selected->IsCpuDirty()&&!selected->IsBufferModified();
+        facts.native_depth=selected->info.IsDepth();
+        // In PC parity the sampled HTile clear path is disabled. A depth
+        // view of the already current exact owner is non-writing; don't
+        // reject it merely because the owner also has stencil/HTile metadata.
+        facts.depth_safe=DemonsPcRenderParity::Enabled()&&
+            bool(desc.view_info.aspect&vk::ImageAspectFlagBits::eDepth)&&
+            !(selected->info.HasStencil()&&desc.info.data.address>=selected->info.stencil.address&&
+              desc.info.data.End()<=selected->info.stencil.End());
+        facts.storage_ready=selected->usage.storage&&selected->IsGpuModified()&&
+            !selected->info.IsDepth()&&!selected->info.HasStencil()&&selected->stencil_ids.empty();
+    }
+    return ImageRefusal(facts);
 }
 bool TextureCache::HasCachedImageOverlap(uint64_t address, uint64_t size) {
 	address = Kernel::AddressFold::Fold(address);

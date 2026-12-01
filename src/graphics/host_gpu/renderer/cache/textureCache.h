@@ -85,7 +85,7 @@ public:
 	// Never consume a uniform compute fill if its destination overlaps a cached
 	// image: UFC6 aliases a live storage image with a stencil plane.
 	[[nodiscard]] bool HasCachedImageOverlap(uint64_t address, uint64_t size);
-	[[nodiscard]] bool CanPreserveDeferredImage(const ImageDesc& desc);
+	[[nodiscard]] const char* DeferredImageRefusal(const ImageDesc& desc,bool exact_format);
 	[[nodiscard]] uint64_t ImageRegistrationEpoch() const {
 		return m_image_registration_epoch.load(std::memory_order_acquire);
 	}

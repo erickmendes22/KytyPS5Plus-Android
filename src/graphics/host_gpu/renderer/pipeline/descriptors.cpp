@@ -817,9 +817,18 @@ const char* DeferredDsCounterRefusal(RenderContext& context,
         // All descriptor bits and the compiled specialization were matched
         // before calling this routine: the normal descriptor decoder already
         // validated them. It performs no cache mutation.
-        const auto desc=ComputeTextureDesc(resource,d).desc;
+        const auto entry=ComputeTextureDesc(resource,d);
+        const auto& desc=entry.desc;
         const CounterRange range{desc.info.data.address,desc.info.data.size};
-        if(!range.Valid()||!images.CanPreserveDeferredImage(desc))return "image_owner";
+        if(!range.Valid())return "image_invalid_range";
+        if(const auto* refusal=images.DeferredImageRefusal(desc,entry.shader_conversion)){
+            static thread_local unsigned reports=0;
+            if(reports++<16)Log::WriteToConsoleAndLog(fmt::format(
+                "[DS_COUNTER_IMAGE] index={} address=0x{:x} bytes={} storage={} format={} exact={} reason={}\n",
+                i,range.address,range.bytes,resource.written,static_cast<uint32_t>(desc.info.pixel_format),
+                entry.shader_conversion,refusal));
+            return refusal;
+        }
         if(resource.written&&(overlaps_read(range)||std::ranges::any_of(buffer_ranges,[&](auto b){return Overlaps(range,b);})))
             return "image_write_alias";
     }

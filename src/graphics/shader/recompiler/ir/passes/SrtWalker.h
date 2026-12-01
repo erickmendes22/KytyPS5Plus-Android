@@ -2,6 +2,7 @@
 #define EMULATOR_INCLUDE_EMULATOR_GRAPHICS_SHADER_RECOMPILER_SRTWALKER_H_
 
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
+#include "common/srtBatchCompare.h"
 
 #include <algorithm>
 #include <array>
@@ -67,6 +68,9 @@ struct SrtRuntime {
 	// Optional non-mutating copy of a mapped clean interval within one 4 KiB page.
 	// Unlike scalar runs, exact validation can include gaps between logged reads.
 	SrtMemoryReader read_clean_run = nullptr;
+	// Optional pure exact replay: one backing-map lock, ordered comparisons.
+	::Common::SrtBatchCompare::Result (*compare_clean_batch)(
+	    const ::Common::SrtBatchCompare::Plan&,std::span<const uint8_t>) = nullptr;
 	// The exact memo may omit user SGPRs outside the extracted resource plan.
 	// Only callers with stable, caller-owned user_data and coherent readers opt in.
 	bool project_exact_user_data = false;

@@ -246,6 +246,20 @@ bool SrtReadLogMatches(const SrtReadLog& log, const SrtRuntime& runtime,
 		const auto mapped = [&](uint64_t address, uint64_t bytes) {
 			return runtime.mapped != nullptr && runtime.mapped(address, bytes);
 		};
+		if(compiled&&compiled->batch.valid&&runtime.compare_clean_batch&&compiled->batch_retry.Ready()){
+			using Result=::Common::SrtBatchCompare::Result;
+			using namespace ::Libs::Graphics::UfcPerf;
+			const auto result=runtime.compare_clean_batch(compiled->batch,log.values);
+			if(result!=Result::Refused){
+				compiled->batch_retry.Success();
+				NoteFastPath(FastPath::SrtBatchComparisons);
+				NoteFastPath(FastPath::SrtBatchParts,compiled->batch.parts.size());
+				NoteFastPath(FastPath::SrtBatchGroups,compiled->batch.groups.size());
+				return result==Result::Equal;
+			}
+			compiled->batch_retry.Failure();
+			NoteFastPath(FastPath::SrtBatchRefused);
+		}
 		bool matches = false;
 		if (compiled != nullptr && compiled->valid && runtime.read_clean_run != nullptr) {
 			matches = MatchCompiledCleanSrtLog(log, *compiled, read, mapped,

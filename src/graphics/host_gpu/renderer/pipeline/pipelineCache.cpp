@@ -1,6 +1,7 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/host_gpu/renderer/demonsCounterGate.h"
+#include "graphics/host_gpu/renderer/demonsSrtRetry.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
 #include "graphics/host_gpu/renderer/pipeline/demonsMaterialScalarPolicy.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
@@ -568,7 +569,8 @@ struct PipelineCache::ProgramCache {
 		};
 		std::deque<CounterWitness> counter_witnesses;
 		ShaderRecompiler::IR::ResourcePlan::Scratch counter_scratch;
-		unsigned counter_admits=0,counter_refusals=0,counter_failures=0,counter_cooldown=0;
+		unsigned counter_admits=0,counter_refusals=0;
+		DemonsSrtRetry counter_retry;
 		void RememberCounterWitness(){
 			if(!resource_plan.ds_counter_gate||resources.native_srt||
 			   std::ranges::any_of(counter_witnesses,[&](const auto& w){return w.Matches(resources,specialization);}))return;
@@ -588,8 +590,7 @@ struct PipelineCache::ProgramCache {
 			   runtime.indirect_args_address==0||ShaderDump::DsLightingCapture()||DemonsPrelightTrace::Enabled()||
 			   counter_witnesses.empty())return nullptr;
 			const auto hint=DemonsSrtHot::Hint(resource_plan.shader_hash);
-			if(!hint||!M::CanCaptureNativeShaderWord(hint))return nullptr;
-			if(counter_cooldown){--counter_cooldown;return nullptr;}
+			if(!hint||!counter_retry.Ready()||!M::CanCaptureNativeShaderWord(hint))return nullptr;
 			struct State {
 				DemonsCounterGate::Trial trial;
 				uint64_t refused_address=0,refused_bytes=0;
@@ -611,7 +612,7 @@ struct PipelineCache::ProgramCache {
 			trial.read_memory=State::Read;trial.read_specialization_memory=State::Read;
 			trial.read_clean_memory=State::Read;trial.read_branch_memory=State::Branch;
 			trial.current_resource_branch=&state.current_branch;
-			trial.read_clean_run=nullptr;trial.read_scalar_run=nullptr;
+			trial.read_clean_run=nullptr;trial.read_scalar_run=nullptr;trial.compare_clean_batch=nullptr;
 			trial.read_completed_ordinary=nullptr;trial.capture_native_srt=nullptr;
 			trial.native_words=nullptr;trial.can_native_word=nullptr;
 			trial.elide_invariant_guards=false;
@@ -637,7 +638,7 @@ struct PipelineCache::ProgramCache {
 			const bool owner=!refusal&&M::CanCaptureNativeShaderWord(hint);
 			if(state.trial.Finish(walked,!refusal,permutation!=nullptr,owner,!refusal)){
 				memo.InvalidateOutput();resources=std::move(candidate);specialization=std::move(candidate_spec);
-				counter_failures=0;
+				counter_retry.Success();
 				UfcPerf::NoteFastPath(UfcPerf::FastPath::CounterGateAdmitted);
 				const auto n=++counter_admits;
 				if(n<=8||(n&(n-1u))==0)Log::WriteToConsoleAndLog(fmt::format(
@@ -649,7 +650,7 @@ struct PipelineCache::ProgramCache {
 			if(n<=8||(n&(n-1u))==0)Log::WriteToConsoleAndLog(fmt::format(
 			    "[DS_COUNTER_GATE] shader={:016x} admitted=0 count={} reason={} address=0x{:x} other=0x{:x}/{}\n",
 			    resource_plan.shader_hash,n,refusal?refusal:"writer_changed",hint,state.refused_address,state.refused_bytes));
-			if(++counter_failures==4){counter_failures=0;counter_cooldown=8;}
+			counter_retry.Failure();
 			return nullptr;
 		}
 
@@ -658,13 +659,15 @@ struct PipelineCache::ProgramCache {
 		bool TryMixedNative(const ShaderRecompiler::IR::SrtRuntime& runtime) {
 			using namespace ShaderRecompiler::IR;
 			static const bool enabled=[] {const char* v=std::getenv("KYTY_DS_SRT_MIXED_NATIVE");return !v||std::strcmp(v,"0")!=0;}();
+			// The #819 device admitted only these two vertex shaders. Avoid the
+			// measured repeated PS refusal until its CPU sampler dependency is solved.
+			if(resource_plan.shader_hash!=0x1114dd977f3d0adbull&&resource_plan.shader_hash!=0xaff9c7ef505c6253ull)return false;
 			if(!enabled || !runtime.read_clean_memory || resource_plan.srt_native_leaf_slots.empty() ||
 			   !DemonsSrtHot::Enabled() || ShaderDump::DsLightingCapture() || DemonsPrelightTrace::Enabled())return false;
 			const auto op=Common::PerfStats::CurrentPm4Opcode();
 			if(op!=0x2du && op!=0x35u)return false;
 			const auto hint=DemonsSrtHot::Hint(resource_plan.shader_hash);
-			if(!hint || !Libs::LibKernel::Memory::CanCaptureNativeShaderWord(hint))return false;
-			if(mixed_cooldown){--mixed_cooldown;return false;}
+			if(!hint||!mixed_retry.Ready()||!Libs::LibKernel::Memory::CanCaptureNativeShaderWord(hint))return false;
 			struct State{bool refused=false;uint64_t address=0,bytes=0;const char* site=nullptr;} state;
 			const auto read=+[](void* userdata,uint64_t addr,std::span<uint32_t> words) {
 				auto& s=*static_cast<State*>(userdata);
@@ -678,7 +681,7 @@ struct PipelineCache::ProgramCache {
 			auto trial=runtime;trial.userdata=&state;
 			trial.read_memory=read;trial.read_specialization_memory=read;
 			trial.read_branch_memory=read;trial.read_clean_memory=read;
-			trial.read_clean_run=nullptr;trial.read_scalar_run=nullptr;
+			trial.read_clean_run=nullptr;trial.read_scalar_run=nullptr;trial.compare_clean_batch=nullptr;
 			trial.capture_native_srt=nullptr;trial.read_completed_ordinary=nullptr;
 			trial.elide_invariant_guards=false;
 			std::vector<NativeSrtWord> words;
@@ -691,7 +694,7 @@ struct PipelineCache::ProgramCache {
 				if(native){
 					candidate.native_srt=std::move(native);candidate.flattened_srt.clear();
 					memo.InvalidateOutput();resources=std::move(candidate);specialization=std::move(candidate_spec);
-					mixed_failures=0;
+					mixed_retry.Success();
 					if(mixed_success_reports++<8)Log::WriteToConsoleAndLog(fmt::format(
 					    "[DS_SRT_MIXED] shader={:016x} words={} admitted=1\n",resource_plan.shader_hash,words.size()));
 					return true;
@@ -700,11 +703,12 @@ struct PipelineCache::ProgramCache {
 			if(mixed_reports++<8)Log::WriteToConsoleAndLog(fmt::format(
 			    "[DS_SRT_MIXED] shader={:016x} words={} admitted=0 walked={} refused={} first_addr=0x{:x} bytes={} site={}\n",
 			    resource_plan.shader_hash,words.size(),walked,state.refused,state.address,state.bytes,state.site?state.site:"none"));
-			if(++mixed_failures==4){mixed_failures=0;mixed_cooldown=128;}
+			mixed_retry.Failure();
 			return false;
 		}
 		ShaderRecompiler::IR::ResourcePlan::Scratch mixed_scratch;
-		unsigned mixed_failures=0,mixed_cooldown=0,mixed_reports=0,mixed_success_reports=0;
+		DemonsSrtRetry mixed_retry;
+		unsigned mixed_reports=0,mixed_success_reports=0;
 
 		// The installed permutation for the current resources/specialization, if any.
 		template <bool HasCalls>
@@ -1253,6 +1257,10 @@ struct PipelineCache::ProgramCache {
 					    addr, words.data(), words.size_bytes());
 				};
 			}
+            static const bool batch_replay=[]{
+                const char* v=std::getenv("KYTY_DS_SRT_BATCH_COMPARE");return !v||std::strcmp(v,"1")==0;
+            }();
+            if(batch_replay&&!diagnostic)runtime.compare_clean_batch=Libs::LibKernel::Memory::CompareCleanShaderResourceBatch;
             runtime.read_clean_run = +[](void*, uint64_t addr, std::span<uint32_t> words) {
                 return !words.empty() && Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(
                     addr, words.data(), words.size_bytes());

@@ -471,6 +471,7 @@ public:
 		return false;
 	}
 
+	uint64_t MappingGeneration()const{return m_generation.load(std::memory_order_acquire);}
 	uint64_t ClampRangeSize(uint64_t virtual_addr, uint64_t size) {
 		if (virtual_addr == 0 || size == 0 || size > UINT64_MAX - virtual_addr) {
 			return 0;
@@ -1229,8 +1230,7 @@ static void ReadGuestForSrt(uint64_t vaddr, void* data, size_t size) {
 // A shared negative proof for both the strict and memo readers. This is
 // classification only: every success still reads the current guest backing
 // under its mapping lock. The regular coherent path handles all refusals.
-static bool TryReadSrtCleanPage(Graphics::RenderContext& renderer, uint64_t address,
-                                void* data, uint64_t size) {
+static bool ProveSrtCleanPage(Graphics::RenderContext& renderer, uint64_t address,uint64_t size) {
     static const bool enabled = [] {
         const char* option = std::getenv("KYTY_DS_SRT_PAGE_PROOF");
         const char* exact = std::getenv("KYTY_DS_SRT_EXACT");
@@ -1242,7 +1242,7 @@ static bool TryReadSrtCleanPage(Graphics::RenderContext& renderer, uint64_t addr
             (!matrix || std::strcmp(matrix, "0") == 0);
     }();
     constexpr uint64_t Page = 4096;
-    if (!enabled || !data || size == 0 || size > Page - (address & (Page-1)) ||
+    if (!enabled || size == 0 || size > Page - (address & (Page-1)) ||
         Graphics::GpuPipeline::BackIfCreated() != nullptr) return false;
     const auto page = address & ~(Page-1);
     auto& buffers = renderer.GetBufferCache();
@@ -1259,8 +1259,13 @@ static bool TryReadSrtCleanPage(Graphics::RenderContext& renderer, uint64_t addr
     // original mapping proof and don't reuse a proof across a topology change.
     if (buffers.HasPendingBackingPublication(address, size) ||
         be != buffers.DirtyTopologyEpoch() || ie != images.ImageRegistrationEpoch()) return false;
-    const bool read = TryReadBacking(address, data, size);
-    if (read) Graphics::UfcPerf::NoteFastPath(Graphics::UfcPerf::FastPath::SrtCleanPageProof);
+    return true;
+}
+
+static bool TryReadSrtCleanPage(Graphics::RenderContext& renderer,uint64_t address,void* data,uint64_t size) {
+    if(!data||!ProveSrtCleanPage(renderer,address,size))return false;
+    const bool read=TryReadBacking(address,data,size);
+    if(read)Graphics::UfcPerf::NoteFastPath(Graphics::UfcPerf::FastPath::SrtCleanPageProof);
     return read;
 }
 
@@ -1364,6 +1369,7 @@ bool TryReadCleanShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size
     auto& buffers = renderer.GetBufferCache();
     const auto generation = buffers.GpuDirtyGeneration();
     if (buffers.HasGpuDirtyBytes(vaddr, size) ||
+        buffers.HasPendingBackingPublication(vaddr,size) ||
         renderer.GetTextureCache().HasCachedImageOverlap(vaddr, size) ||
         generation != buffers.GpuDirtyGeneration()) return false;
     return TryReadBacking(vaddr, data, size);
@@ -1388,6 +1394,39 @@ bool TryReadCleanShaderResourceRunBacking(uint64_t vaddr, void* data, uint64_t s
     // any copy. A refused union therefore has no readback/publication effects;
     // the scalar matcher may safely try just the original logged fragments.
     return TryReadBacking(vaddr, data, size);
+}
+
+::Common::SrtBatchCompare::Result CompareCleanShaderResourceBatch(
+        const ::Common::SrtBatchCompare::Plan& plan,std::span<const uint8_t> expected) {
+    using namespace ::Common::SrtBatchCompare;
+    const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::CoherentRead);
+    if(!plan.valid||!g_gpu_resources||!g_guest_address_space||!g_virtual_ranges||
+       !Graphics::GuestGpu::IsGpuThread()||Graphics::GpuPipeline::Enabled()||
+       Graphics::GpuPipeline::BackIfCreated()!=nullptr)return Result::Refused;
+    auto& renderer=GetGpuResources();auto& buffers=renderer.GetBufferCache();
+    auto& images=renderer.GetTextureCache();
+    const auto generation=buffers.GpuDirtyGeneration();
+    const auto image_epoch=images.ImageRegistrationEpoch();
+    const auto mapping_epoch=g_virtual_ranges->MappingGeneration();
+    // Prove ownership before taking the backing lock: never acquire renderer
+    // locks from within that lock. No guest bytes are retained between calls.
+    for(const auto& group:plan.groups){
+        uint64_t address=0;
+        if(!group.bytes||group.bytes>4096||
+           !Kernel::AddressFold::FoldSpan(group.address,group.bytes,&address)||
+           !IsGpuAddressRange(address,group.bytes)||
+           (address&4095u)+group.bytes>4096u||
+           !IsMappedRange(group.address,group.bytes))return Result::Refused;
+        if(!ProveSrtCleanPage(renderer,address,group.bytes)&&
+           (buffers.HasGpuDirtyBytes(address,group.bytes)||
+            buffers.HasPendingBackingPublication(address,group.bytes)||
+            images.HasCachedImageOverlap(address,group.bytes)))return Result::Refused;
+    }
+    const auto unchanged=[&]{return generation==buffers.GpuDirtyGeneration()&&
+        image_epoch==images.ImageRegistrationEpoch()&&mapping_epoch==g_virtual_ranges->MappingGeneration();};
+    if(!unchanged())return Result::Refused;
+    const auto result=g_guest_address_space->CompareSrtBacking(plan,expected);
+    return unchanged()?result:Result::Refused;
 }
 
 bool TryReadCompletedShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size) {
