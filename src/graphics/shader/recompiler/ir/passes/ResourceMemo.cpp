@@ -1,5 +1,6 @@
 #include "graphics/shader/recompiler/ir/passes/ResourceMemo.h"
 #include "graphics/shader/recompiler/ir/passes/ExactMemoKey.h"
+#include "graphics/shader/recompiler/ir/passes/ExactMemoDependencies.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMemoRebase.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
 
@@ -26,6 +27,7 @@ std::atomic<uint64_t> g_rebased {0};     // hits whose value sources changed (ba
 std::atomic<uint64_t> g_rebase_fail {0}; // hits that could not be rebased: walked
 std::atomic<bool>     g_rebase {true};
 std::atomic<uint64_t> g_admission_skips{0}, g_cooldown_skips{0}, g_cooldown_hits{0};
+std::atomic<uint64_t> g_projected_hits{0}, g_projected_input_hits{0};
 
 // KYTY_SRT_MEMO_TRACE: per differing key word (user data 0..63, 64 = shader base, 65 = dispatch
 // inputs, 66 = user-data size) how many misses differed there from the closest entry.
@@ -164,7 +166,9 @@ ResourceMemo::Stats ResourceMemo::TakeStats() {
 	        .rebase_fail = g_rebase_fail.exchange(0, std::memory_order_relaxed),
 	        .admission_skips = g_admission_skips.exchange(0, std::memory_order_relaxed),
 	        .cooldown_skips = g_cooldown_skips.exchange(0, std::memory_order_relaxed),
-	        .cooldown_hits = g_cooldown_hits.exchange(0, std::memory_order_relaxed)};
+	        .cooldown_hits = g_cooldown_hits.exchange(0, std::memory_order_relaxed),
+	        .projected_hits = g_projected_hits.exchange(0, std::memory_order_relaxed),
+	        .projected_input_hits = g_projected_input_hits.exchange(0, std::memory_order_relaxed)};
 }
 
 std::string ResourceMemo::TakeMissReport() {
@@ -333,21 +337,27 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		Bump(g_uncached);
 		return MaterializeResources(plan, runtime, snapshot, specialization);
 	}
-	// Rebase on/off changes the key layout: start over when it flips.
+	// Key policy or plan identity changes: discard entries before selecting a
+	// new dependency mask. Extracted plans are immutable for this memo's lifetime.
 	const bool exact = runtime.read_clean_memory != nullptr;
 	const bool rebase = !exact && g_rebase.load(std::memory_order_relaxed);
-	if (!m_classified || rebase != m_rebase || exact != m_exact) {
+	if (!m_classified || rebase != m_rebase || exact != m_exact ||
+	    runtime.defer_gpu_srt_reads != m_defer_gpu_srt_reads ||
+	    (exact && m_exact_plan != &plan)) {
 		m_classes    = rebase ? ClassifyUserData(plan) : UserDataClasses {};
 		m_classified = true;
 		m_rebase     = rebase;
 		m_exact      = exact;
+		m_defer_gpu_srt_reads = runtime.defer_gpu_srt_reads;
+		m_exact_plan = &plan;
+		m_exact_user_data_mask = exact ? ExactMemoDependencyMask(plan) : UINT64_MAX;
 		m_exact_attempts = m_exact_hits = m_exact_cooldown = 0;
 		m_exact_admission.Reset();
 		m_entries.clear();
 		m_index.clear();
 		m_hand = 0;
 	}
-	// Recover the serial 789 path: full user-data key and bounded eight slots.
+	// Preserve the serial cache's bounded eight slots and admission policy.
 	// During backoff retain any useful entries; don't log or insert new misses.
 	bool collect = true;
 	if (exact) {
@@ -374,7 +384,8 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		}
 	}
 	const ExactMemoKey exact_key {runtime.user_data, runtime.shader_base,
-	                              runtime.indirect_args_address, runtime.workgroup_counts};
+	                              runtime.indirect_args_address, runtime.workgroup_counts,
+	                              m_exact_user_data_mask};
 	if (exact) m_hash = exact_key.Hash();
 	else BuildKey(runtime);
 	uint32_t slot = NoSlot;
@@ -385,15 +396,23 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	}
 	if (slot != NoSlot) {
 		auto& entry = m_entries[slot];
-		if (SrtReadLogMatches(entry.log, runtime)) {
+		const bool projected = exact && exact_key.Projected();
+		const bool projected_input = projected && exact_key.ExcludedDiffer(entry.key);
+		if (SrtReadLogMatches(entry.log, runtime) &&
+		    (!projected || entry.snapshot.user_data.size() == runtime.user_data.size())) {
 			snapshot       = entry.snapshot;
 			specialization = entry.specialization;
 			// The snapshot carries all user data, including words the walk did not read.
 			if (!exact) snapshot.user_data.assign(runtime.user_data.begin(), runtime.user_data.end());
+			else if (projected) exact_key.RefreshExcluded(snapshot.user_data);
 			const auto rebased = exact ? RebaseResult::Same : Rebase(plan, runtime, entry, snapshot);
 			if (rebased != RebaseResult::Failed) {
 				entry.referenced = true;
 				Bump(g_hits);
+				if (projected) {
+					Bump(g_projected_hits);
+					if (projected_input) Bump(g_projected_input_hits);
+				}
 				if (exact) {
 					if (collect) ++m_exact_hits;
 					else Bump(g_cooldown_hits);

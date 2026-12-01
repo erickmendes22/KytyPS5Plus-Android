@@ -60,6 +60,8 @@ struct SrtRuntime {
 	SrtMemoryReader           read_clean_memory = nullptr;
 	// Optional proof plus coherent copy of a mapped span of ordinary scalar loads.
 	SrtMemoryReader read_scalar_run = nullptr;
+	// Runtime representation changes invalidate memo entries before reuse.
+	bool defer_gpu_srt_reads = false;
 };
 
 // Every input one resource materialization took from outside its plan, in order: guest memory

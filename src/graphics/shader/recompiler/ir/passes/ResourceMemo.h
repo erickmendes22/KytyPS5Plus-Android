@@ -32,6 +32,8 @@ public:
 		uint64_t rebased  = 0; // hits whose base addresses were patched (ResourceMemoRebase.h)
 		uint64_t rebase_fail = 0; // hits that could not be rebased: walked
 		uint64_t admission_skips = 0, cooldown_skips = 0, cooldown_hits = 0;
+		uint64_t projected_hits = 0; // exact hits with at least one excluded input word
+		uint64_t projected_input_hits = 0; // excluded words already differed before validation
 	};
 
 	// Same contract as MaterializeResources.
@@ -92,6 +94,9 @@ private:
 	bool                   m_classified = false;
 	bool                   m_rebase     = false;
 	bool                   m_exact      = false;
+	bool                   m_defer_gpu_srt_reads = false;
+	uint64_t              m_exact_user_data_mask = UINT64_MAX;
+	const ResourcePlan*   m_exact_plan = nullptr;
 	uint32_t m_exact_attempts = 0, m_exact_hits = 0, m_exact_cooldown = 0;
 	ExactMemoAdmission m_exact_admission;
 	std::vector<DescriptorValue> m_current;
