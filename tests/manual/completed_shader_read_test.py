@@ -97,7 +97,7 @@ def run(args, output):
             "\nstd::shared_ptr<const NativeSrtSnapshot> BufferCache::CaptureNativeShaderTable"),
         "CaptureNativeShaderTable": (
             "std::shared_ptr<const NativeSrtSnapshot> BufferCache::CaptureNativeShaderTable",
-            "\nvoid BufferCache::ReadMemory"),
+            "\nBuffer* BufferCache::NativeSrtWordSource"),
     }
     parts = {name: extract(source, *boundary) for name, boundary in boundaries.items()}
     download = extract(source, "bool BufferCache::DownloadBufferMemory",
