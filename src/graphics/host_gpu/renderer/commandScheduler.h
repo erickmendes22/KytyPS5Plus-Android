@@ -56,6 +56,11 @@ public:
 	void                      DeferOperation(Common::UniqueFunction<void>&& operation);
 	void                      DeferPriorityOperation(Common::UniqueFunction<void>&& operation);
 	[[nodiscard]] bool        HasPendingPriorityOperations();
+	// GPU-thread-only empty-queue proof: new callbacks are queued by this thread,
+	// and the priority runner decrements only after its backing writes complete.
+	[[nodiscard]] bool HasOutstandingPriorityOperations() const noexcept {
+		return m_priority_outstanding.load(std::memory_order_acquire) != 0;
+	}
 	// --idle-submit: draws and dispatches recorded into the open command buffer.
 	void NoteWork() noexcept { m_work_since_submit++; }
 	// The GPU has completed every command buffer handed to it, so it idles until the open one is

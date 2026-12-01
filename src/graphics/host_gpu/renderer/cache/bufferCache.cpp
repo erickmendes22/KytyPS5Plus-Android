@@ -9,6 +9,7 @@
 #include "graphics/host_gpu/renderer/uploadStats.h"
 #include "graphics/host_gpu/renderer/gpuPipeline.h"
 #include "graphics/host_gpu/renderer/pipelineProbe.h"
+#include "graphics/host_gpu/renderer/ufcPerf.h"
 
 #include "common/alignment.h"
 #include "common/assert.h"
@@ -961,6 +962,72 @@ uint64_t BufferCache::PrepareGuestRead(uint64_t vaddr, uint64_t size) {
 		m_scheduler.Flush();
 	}
 	return writer;
+}
+
+bool BufferCache::TryReadCompletedShaderBytes(uint64_t vaddr, void* data, uint64_t size) {
+	static const bool enabled = [] {
+		const char* option = std::getenv("KYTY_DS_SRT_COMPLETED_READ");
+		if (option != nullptr) return option[0] == '1' && option[1] == '\0';
+		const char* ds = std::getenv("KYTY_DS_BVH_SRT_COHERENCE");
+		return ds != nullptr && ds[0] == '1' && ds[1] == '\0';
+	}();
+	uint64_t folded = 0;
+	if (!enabled || !m_targeted_readback || !ShaderWriteRetickEnabled() ||
+	    !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() ||
+	    GpuPipeline::BackIfCreated() != nullptr || data == nullptr ||
+	    size == 0 || size > 64 || !Kernel::AddressFold::FoldSpan(vaddr, size, &folded)) {
+		return false;
+	}
+	vaddr = folded;
+	constexpr uint64_t PageSize = 4096;
+	const auto page = Common::AlignDown(vaddr, PageSize);
+	if (size > PageSize - (vaddr - page) || !GuestRange {vaddr, size}.Valid()) return false;
+	UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCompletedTry);
+
+	// Queued or active older downloads may still publish backing. The global
+	// empty-queue proof also covers image callbacks and configurations where the
+	// per-range publication ledger is disabled. This method never drains them.
+	if (m_scheduler.HasOutstandingPriorityOperations() ||
+	    HasPendingBackingPublication(vaddr, size)) return false;
+
+	const auto* owner = m_page_table.Find(vaddr >> PageTable::kPageBits);
+	if (owner == nullptr || !*owner || IsBufferInvalid(*owner)) return false;
+	auto& buffer = m_slot_buffers[*owner];
+	// Noncoherent invalidation can cover neighboring cache atoms, whose writers
+	// need a wider wait. Only host-coherent allocations admit this exact read.
+	if (!buffer.IsCoherent() || !buffer.IsInBounds(vaddr, size) ||
+	    !m_memory_tracker.IsRegionGpuModified(vaddr, size)) return false;
+
+	const std::shared_lock dirty_lock(m_gpu_modified_mutex);
+	if (!m_gpu_modified_ranges.Contains(vaddr, size)) return false;
+	const auto known = m_scheduler.GetMasterSemaphore().KnownGpuTick();
+	const auto writer = WriterTick(vaddr, vaddr + size);
+	// WriterTick includes pending shader writes and buffer migration copies.
+	// Missing/pruned entries are deliberately not sufficient for this path.
+	if (writer == 0 || writer > known) return false;
+	UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCompletedWriter);
+
+	// Ordinary readback publishes all dirty bytes of the page before releasing
+	// its protection. Avoid that wait only if another dirty range needs a newer
+	// tick; otherwise publish normally so repeated SRT reads become clean.
+	uint64_t page_writer = 0;
+	m_gpu_modified_ranges.ForEachInRange(page, PageSize, [&](uint64_t begin, uint64_t end) {
+		if (page_writer <= known) page_writer = std::max(page_writer, WriterTick(begin, end));
+	});
+	if (page_writer <= known) return false;
+	UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCompletedPageWait);
+
+	const auto view = buffer.ReadbackView();
+	const auto offset = buffer.Offset(vaddr);
+	if (offset > view.size() || size > view.size() - offset) return false;
+	// Submit ends with the targeted-readback host barrier. Its completed writer
+	// and coherent mapping make these exact bytes visible without invalidation.
+	// Keep every dirty interval, pending writer and protected page unchanged:
+	// a later guest read/write fault still performs the full publication.
+	std::memcpy(data, view.data() + offset, static_cast<size_t>(size));
+	UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCompletedRead);
+	UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCompletedBytes, size);
+	return true;
 }
 
 void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {

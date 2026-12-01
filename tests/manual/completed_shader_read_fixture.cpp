@@ -1,0 +1,328 @@
+// Host-only control-flow regression fixture. The production BufferCache bodies
+// are extracted by completed_shader_read_test.py; none is copied here.
+// Tracker, page index, folding and exact intervals are real. Vulkan execution,
+// native bytes, backing, protection syscalls and scheduler are controlled mocks.
+// Preserving dirty bytes can force ResourceMemo revalidation/rematerialization
+// until normal publication. This fixture does not measure that net runtime cost
+// and does not relax any clean-read or strict coherence rule.
+#include "graphics/host_gpu/memoryTracker.h"
+#include "graphics/host_gpu/rangeSet.h"
+#include "graphics/host_gpu/renderer/cache/multiLevelPageTable.h"
+#include "kernel/addressFold.h"
+#include "common/alignment.h"
+#include "common/virtualMemory.h"
+#include <array>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <shared_mutex>
+#include <span>
+#include <stdexcept>
+#include <vector>
+#include <string>
+#include <cstdio>
+
+using Libs::Graphics::MemoryTracker;
+using Libs::Graphics::PageManager;
+using Libs::Graphics::RangeSet;
+using Libs::Graphics::GuestRange;
+using Mode=Common::VirtualMemory::Mode;
+static std::map<uint64_t,Mode> protection;
+static uint64_t protection_calls=0;
+static void Check(bool b,const char* why){if(!b)throw std::runtime_error(why);}
+namespace Common {
+int DbgExitHandler(char const*,int,std::string_view s){throw std::runtime_error(std::string(s));}
+int DbgExitHandler(char const*,int,fmt::text_style,std::string_view s){throw std::runtime_error(std::string(s));}
+int DbgExitIfHandler(char const* s,char const*,int){throw std::runtime_error(s);}
+int DbgNotImplementedHandler(char const* s,char const*,int){throw std::runtime_error(s);}
+void DbgExit(int){throw std::runtime_error("DbgExit");}
+void RunProcessExitHooks() noexcept {}
+}
+namespace Libs::LibKernel::Memory {
+bool ProtectGuestHostMemory(uint64_t addr,uint64_t size,Mode mode){
+ ++protection_calls;
+ for(uint64_t p=addr;p<addr+size;p+=4096)protection[p]=mode;
+ return true;
+}
+void WriteBacking(uint64_t,const void*,uint64_t) noexcept;
+}
+namespace Common::PerfStats {
+enum class ReadbackMode { InPlaceDone,InPlaceWait,InPlaceFlush,Count };
+enum class Wait { SemOther,SemDownload };
+enum class Counter { DownloadBytes,SyncDownloads };
+struct ScopedWaitSite { explicit ScopedWaitSite(Wait){} };
+Wait CurrentWaitSite(){return Wait::SemOther;}
+void Count(Counter,uint64_t=1){}
+}
+namespace GuestGpu {bool on_gpu=true;bool IsGpuThread(){return on_gpu;}}
+namespace GpuPipeline {bool enabled=false,created=false;bool Enabled(){return enabled;}void* BackIfCreated(){return created?&created:nullptr;}}
+namespace UfcPerf {
+enum class FastPath { SrtCompletedTry,SrtCompletedWriter,SrtCompletedPageWait,SrtCompletedRead,SrtCompletedBytes,Count };
+std::array<uint64_t,static_cast<size_t>(FastPath::Count)> counts{};
+void NoteFastPath(FastPath path,uint64_t n=1){counts[static_cast<size_t>(path)]+=n;}
+}
+namespace WalkFan {void NoteBackingWrite(uint64_t,uint64_t){}}
+namespace vk {struct BufferCopy {uint64_t srcOffset,dstOffset,size;};}
+struct Harness;
+static Harness* active=nullptr;
+struct Master {
+ uint64_t known=40;
+ bool IsFree(uint64_t tick)const{return tick<=known;}
+ uint64_t KnownGpuTick()const{return known;}
+};
+struct Scheduler {
+ Master master;
+ uint64_t current=42;
+ std::vector<uint64_t> waits,priority;
+ std::vector<std::pair<uint64_t,std::function<void()>>> gpu,publications;
+ bool outstanding=false;
+ bool HasOutstandingPriorityOperations()const{return outstanding;}
+ Master& GetMasterSemaphore(){return master;}
+ uint64_t CurrentTick()const{return current;}
+ void Wait(uint64_t tick){
+  waits.push_back(tick);
+  for(auto& [t,f]:gpu)if(t<=tick&&f){f();f=nullptr;}
+  master.known=std::max(master.known,tick);
+  if(tick==current)++current;
+ }
+ void WaitPriorityOperations(uint64_t tick){
+  priority.push_back(tick);
+  for(auto& [t,f]:publications)if(t<=tick&&f){f();f=nullptr;}
+ }
+};
+struct Buffer {
+ static constexpr uint64_t Base=0x200010000ull;
+ std::array<uint8_t,4096> native{};
+ bool coherent=true,host_visible=true;
+ bool is_deleted=false;
+ std::vector<std::pair<uint64_t,uint64_t>> invalidations;
+ uint64_t CpuAddress()const{return Base;}
+ uint64_t Size()const{return native.size();}
+ uint64_t Offset(uint64_t address)const{return address-Base;}
+ bool IsCoherent()const{return coherent;}
+ bool IsInBounds(uint64_t address,uint64_t size)const{return address>=Base&&size<=Size()&&address-Base<=Size()-size;}
+ std::span<const uint8_t> ReadbackView(){return host_visible?std::span<const uint8_t>{native}:std::span<const uint8_t>{};}
+ void InvalidateReadback(uint64_t off,uint64_t size){invalidations.emplace_back(off,size);}
+};
+struct Harness {
+ PageManager pages;
+ MemoryTracker m_memory_tracker{pages};
+ RangeSet m_gpu_modified_ranges;
+ std::shared_mutex m_gpu_modified_mutex;
+ struct WriteTick{uint64_t end,tick;};
+ std::map<uint64_t,WriteTick> m_write_ticks;
+ std::vector<std::pair<uint64_t,uint64_t>> m_pending_writes;
+ Scheduler m_scheduler;
+ Buffer buffer;
+ bool m_targeted_readback=true,retick=true;
+ using PageTable=Libs::Graphics::MultiLevelPageTable<uint32_t,14,Common::AddressLayout::kTrackerAddressBits,20>;
+ PageTable m_page_table;
+ struct Slots {Buffer* value;Buffer& operator[](uint32_t){return *value;}} m_slot_buffers{&buffer};
+ bool IsBufferInvalid(uint32_t id)const{return id!=1||buffer.is_deleted;}
+ bool ShaderWriteRetickEnabled()const{return retick;}
+ bool HasPendingBackingPublication(uint64_t,uint64_t)const{return pending_publication;}
+ std::array<uint8_t,4096> backing{};
+ std::vector<std::pair<uint64_t,uint64_t>> publications;
+ bool pending_publication=false;
+ Harness(){
+  m_page_table[Buffer::Base>>PageTable::kPageBits]=1;
+  m_memory_tracker.ForEachUploadRange(Buffer::Base,4096,false,[](uint64_t,uint64_t)noexcept{},[]()noexcept{});
+ }
+ ~Harness(){
+  if(m_memory_tracker.IsRegionGpuModified(Buffer::Base,4096))m_memory_tracker.UnmarkRegionAsGpuModified(Buffer::Base,4096);
+  m_memory_tracker.UntrackMemory(Buffer::Base,4096);
+ }
+ void SetWriteTick(uint64_t,uint64_t,uint64_t);
+ uint64_t WriterTick(uint64_t,uint64_t)const;
+ Common::PerfStats::ReadbackMode ReadBackInPlace(Buffer&,const std::vector<std::pair<uint64_t,uint64_t>>&,uint64_t);
+ std::vector<vk::BufferCopy> CollectPage(uint64_t,uint64_t);
+ bool TryReadCompletedShaderBytes(uint64_t,void*,uint64_t);
+ void Write(uint64_t offset,uint32_t value,uint64_t tick){
+  const auto addr=Buffer::Base+offset;
+  m_gpu_modified_ranges.Add(addr,4);
+  m_memory_tracker.MarkRegionAsGpuModified(addr,4);
+  SetWriteTick(addr,addr+4,tick);
+  auto f=[this,offset,value]{std::memcpy(buffer.native.data()+offset,&value,4);};
+  if(tick<=m_scheduler.master.known)f();else m_scheduler.gpu.emplace_back(tick,f);
+ }
+ void OldRead(uint64_t offset,uint64_t size,bool is_write=false){
+  active=this;
+  const uint64_t addr=Buffer::Base+offset;
+  auto copies=CollectPage(addr,size);
+  if(!copies.empty()){
+   std::vector<std::pair<uint64_t,uint64_t>> ranges;
+   uint64_t writer=0;
+   for(const auto& c:copies){ranges.emplace_back(c.srcOffset,c.size);writer=std::max(writer,WriterTick(Buffer::Base+c.srcOffset,Buffer::Base+c.srcOffset+c.size));}
+   ReadBackInPlace(buffer,ranges,writer);
+   if(!is_write)m_memory_tracker.UnmarkRegionAsGpuModified(addr,size);
+  }
+  if(is_write)m_memory_tracker.TakeGpuPagesForCpu(addr,size);
+ }
+ // The actual candidate method below is extracted unchanged from production.
+ bool ExactCompleted(uint64_t offset,uint64_t size,void* output,bool explicit_srt=true){
+  return explicit_srt&&TryReadCompletedShaderBytes(Buffer::Base+offset,output,size);
+ }
+ uint32_t Back(uint64_t off)const{uint32_t x;std::memcpy(&x,backing.data()+off,4);return x;}
+ std::vector<std::pair<uint64_t,uint64_t>> Dirty()const{
+  std::vector<std::pair<uint64_t,uint64_t>> r;m_gpu_modified_ranges.ForEach([&](auto b,auto e){r.emplace_back(b,e);});return r;
+ }
+};
+namespace Libs::LibKernel::Memory {
+void WriteBacking(uint64_t address,const void* data,uint64_t size) noexcept{
+ Check(active!=nullptr,"missing backing model");
+ std::memcpy(active->backing.data()+address-Buffer::Base,data,size);
+ active->publications.emplace_back(address,size);
+}
+}
+#include "production-extract.inc"
+static void Setup(Harness& h,uint32_t value=0x12345678,uint64_t exact_tick=40){h.Write(64,value,exact_tick);h.Write(192,0xabcdef12,42);}
+static void CoreCase(uint32_t value,bool cpu_overwrite,bool guest_fault){
+ Harness base,candidate;Setup(base,value);Setup(candidate,value);
+ base.OldRead(64,4);Check(base.Back(64)==value,"baseline value");
+ Check(base.m_scheduler.waits==std::vector<uint64_t>{42},"baseline waits full-page newest writer");
+ uint32_t got=0xffffffff;
+ const auto before=candidate.backing;const auto dirty=candidate.Dirty();
+ const auto native_before=candidate.buffer.native;const auto protect_before=protection_calls;
+ Check(candidate.ExactCompleted(64,4,&got),"candidate must cover completed exact writer");
+ Check(got==value,"candidate returns same current value");
+ Check(candidate.backing==before&&candidate.Dirty()==dirty&&candidate.publications.empty(),"candidate changed backing/ownership");
+ Check(candidate.m_memory_tracker.IsRegionGpuModified(Buffer::Base,4096),"candidate released page protection");
+ Check(candidate.m_scheduler.waits.empty()&&candidate.m_scheduler.priority.empty(),"candidate unexpectedly waited");
+ Check(candidate.buffer.native==native_before&&candidate.buffer.invalidations.empty(),"candidate mutated or invalidated native bytes");
+ Check(protection_calls==protect_before,"candidate changed page protection");
+ if(cpu_overwrite){
+  base.OldRead(64,4,true);candidate.OldRead(64,4,true);
+  const uint32_t cpu=0x44556677;std::memcpy(base.backing.data()+64,&cpu,4);std::memcpy(candidate.backing.data()+64,&cpu,4);
+  Check(base.backing==candidate.backing&&candidate.Back(192)==0xabcdef12,"CPU overwrite lost neighboring GPU bytes");
+  Check(candidate.m_memory_tracker.IsRegionCpuModified(Buffer::Base,4096)&&!candidate.m_memory_tracker.IsRegionGpuModified(Buffer::Base,4096),"CPU ownership transition wrong");
+ }else if(guest_fault){
+  candidate.OldRead(64,4);
+  Check(candidate.backing==base.backing&&candidate.Dirty()==base.Dirty(),"real guest fault did not converge to baseline");
+  Check(candidate.publications==base.publications,"fault publication ranges differ");
+ }
+ const char* mode=cpu_overwrite?"cpu_overwrite":guest_fault?"guest_fault":"direct";
+ std::printf("{\"case\":\"completed_exact_%u_%s\",\"baseline_wait_tick\":42,\"candidate_waits\":0,\"read_value\":%u,\"status\":\"pass\"}\n",value,mode,got);
+}
+int main(int argc,char** argv){
+ try{
+  setenv("KYTY_DS_BVH_SRT_COHERENCE","1",1);
+  unsetenv("KYTY_DS_SRT_COMPLETED_READ");
+  if(argc>1){
+   if(std::string_view(argv[1])=="--disabled")setenv("KYTY_DS_SRT_COMPLETED_READ","0",1);
+   else unsetenv("KYTY_DS_BVH_SRT_COHERENCE");
+   Harness h;Setup(h);uint32_t value=0;
+   Check(!h.ExactCompleted(64,4,&value),"disabled configuration admitted");
+   Check(h.m_scheduler.waits.empty()&&h.publications.empty(),"disabled configuration had effects");
+   std::printf("{\"case\":\"%s\",\"status\":\"pass\"}\n",std::string_view(argv[1])=="--disabled"?"configuration_opt_out":"configuration_other_title");
+   return 0;
+  }
+  for(uint32_t value:{0u,0x12345678u,0xffffffffu})for(int mode=0;mode<3;++mode)CoreCase(value,mode==1,mode==2);
+  for(int reason=0;reason<22;++reason){
+   static constexpr const char* names[]={
+    "own_writer_unfinished","own_write_unstamped","noncoherent_allocation",
+    "unmappable_allocation","pending_buffer_publication","partial_gpu_ownership",
+    "guest_fault_excluded","cross_page_request","missing_or_pruned_writer",
+    "priority_callback_outstanding","deleted_buffer","missing_owner",
+    "targeted_disabled","shader_retick_disabled","non_gpu_thread","pipeline_enabled",
+    "page_not_gpu_owned","null_destination","empty_request","oversized_request",
+    "nonresident_page","recorder_created"};
+   Harness h;Setup(h);uint32_t got=0xffffffff;uint64_t offset=64,size=4;bool explicit_srt=true;void* destination=&got;
+   switch(reason){
+    case 0:h.SetWriteTick(Buffer::Base+64,Buffer::Base+68,41);break;
+    case 1:h.m_pending_writes.emplace_back(Buffer::Base+64,Buffer::Base+68);break;
+    case 2:h.buffer.coherent=false;break;
+    case 3:h.buffer.host_visible=false;break;
+    case 4:h.pending_publication=true;h.m_scheduler.publications.emplace_back(40,[&h]{h.backing[64]=0xfe;});break;
+    case 5:size=8;break;
+    case 6:explicit_srt=false;break;
+    case 7:offset=4094;break;
+    case 8:h.m_write_ticks.erase(Buffer::Base+64);break;
+    case 9:h.m_scheduler.outstanding=true;break;
+    case 10:h.buffer.is_deleted=true;break;
+    case 11:h.m_page_table[Buffer::Base>>Harness::PageTable::kPageBits]=0;break;
+    case 12:h.m_targeted_readback=false;break;
+    case 13:h.retick=false;break;
+    case 14:GuestGpu::on_gpu=false;break;
+    case 15:GpuPipeline::enabled=true;break;
+    case 16:h.m_memory_tracker.UnmarkRegionAsGpuModified(Buffer::Base,4096);break;
+    case 17:destination=nullptr;break;
+    case 18:size=0;break;
+    case 19:size=65;break;
+    case 20:offset=16384;break;
+    case 21:GpuPipeline::created=true;break;
+   }
+   const auto before=h.backing;const auto dirty=h.Dirty();
+   Check(!h.ExactCompleted(offset,size,destination,explicit_srt),"negative control admitted");
+   Check(h.backing==before&&h.Dirty()==dirty&&h.publications.empty()&&h.m_scheduler.waits.empty(),"refusal had side effects");
+   if(reason==4){h.OldRead(64,4);Check(h.Back(64)==0x12345678,"older pending publication overwrote latest data");}
+   GuestGpu::on_gpu=true;GpuPipeline::enabled=false;GpuPipeline::created=false;
+   std::printf("{\"case\":\"%s\",\"status\":\"pass\"}\n",names[reason]);
+  }
+  {
+   Harness h;Setup(h);h.m_scheduler.Wait(42);uint32_t got;
+   Check(!h.ExactCompleted(64,4,&got),"no-unnecessary-wait case must retain old publication");
+   h.OldRead(64,4);Check(h.Back(64)==0x12345678,"completed page baseline value");
+   std::puts("{\"case\":\"page_already_complete\",\"status\":\"pass\"}");
+  }
+  {
+   Harness h;Setup(h);uint32_t got=0;
+   Check(h.TryReadCompletedShaderBytes(Buffer::Base+64+Kernel::AddressFold::kFoldSize,&got,4),"folded exact address refused");
+   Check(got==0x12345678,"folded exact address wrong value");
+   Check(!h.TryReadCompletedShaderBytes(UINT64_MAX-1,&got,4),"wrapped address admitted");
+   Check(!h.TryReadCompletedShaderBytes(Kernel::AddressFold::kFoldSize-1,&got,4),"cross-fold span admitted");
+   std::puts("{\"case\":\"folded_and_invalid_spans\",\"status\":\"pass\"}");
+  }
+  {
+   Harness h;Setup(h);uint32_t got;
+   const auto before=h.backing;const auto dirty=h.Dirty();
+   for(int i=0;i<16;++i)Check(h.ExactCompleted(64,4,&got)&&got==0x12345678,"repeated exact read changed value");
+   Check(h.backing==before&&h.Dirty()==dirty&&h.publications.empty()&&h.m_scheduler.waits.empty(),"repeated read changed ownership");
+   h.m_scheduler.Wait(42);
+   Check(!h.ExactCompleted(64,4,&got),"completed page did not stop repeated inspection");
+   h.OldRead(64,4);
+   Check(h.Dirty().empty()&&!h.m_memory_tracker.IsRegionGpuModified(Buffer::Base,4096),"completed page retained dirty");
+   std::puts("{\"case\":\"repeated_then_complete\",\"status\":\"pass\"}");
+  }
+  {
+   Harness baseline,candidate;
+   for(int i=0;i<16;++i){baseline.Write(64+i*4,100+i,40);candidate.Write(64+i*4,100+i,40);}
+   baseline.Write(192,0xabcdef12,42);candidate.Write(192,0xabcdef12,42);
+   std::array<uint32_t,16> got{};
+   baseline.OldRead(64,64);
+   Check(candidate.ExactCompleted(64,64,got.data()),"64 byte completed read refused");
+   Check(std::memcmp(got.data(),baseline.backing.data()+64,64)==0,"64 byte value differs");
+   Check(candidate.m_scheduler.waits.empty()&&candidate.publications.empty(),"64 byte read had side effects");
+   std::puts("{\"case\":\"completed_64_bytes\",\"status\":\"pass\"}");
+  }
+  {
+   Harness h;h.Write(64,0x12345678,40);h.Write(192,0xabcdef12,40);
+   h.SetWriteTick(Buffer::Base+320,Buffer::Base+324,42);
+   h.m_pending_writes.emplace_back(Buffer::Base+384,Buffer::Base+388);
+   uint32_t got;
+   Check(!h.ExactCompleted(64,4,&got),"clean neighbors falsely counted as dirty writer");
+   h.OldRead(64,4);Check(h.m_scheduler.waits.empty()&&h.Back(64)==0x12345678,"clean-neighbor fallback wrong");
+   std::puts("{\"case\":\"clean_neighbor_writer_excluded\",\"status\":\"pass\"}");
+  }
+  {
+   Harness h;Setup(h);h.m_pending_writes.emplace_back(Buffer::Base+192,Buffer::Base+196);uint32_t got;
+   Check(h.ExactCompleted(64,4,&got)&&got==0x12345678,"pending neighbor incorrectly blocks exact completed read");
+   Check(h.m_pending_writes.size()==1,"pending neighbor stamp changed");
+   std::puts("{\"case\":\"pending_neighbor_retained\",\"status\":\"pass\"}");
+  }
+  {
+   Harness h;Setup(h);h.buffer.native.fill(0);
+   // JoinOverlap records a copy into a replacement native buffer and marks
+   // the whole old buffer pending, even though its old writer had completed.
+   h.m_pending_writes.emplace_back(Buffer::Base,Buffer::Base+4096);
+   h.m_scheduler.gpu.emplace_back(42,[&h]{
+    const uint32_t value=0x12345678;std::memcpy(h.buffer.native.data()+64,&value,4);
+   });
+   uint32_t got;
+   Check(!h.ExactCompleted(64,4,&got),"replacement buffer copy was read before completion");
+   h.OldRead(64,4);
+   Check(h.Back(64)==0x12345678&&h.m_scheduler.waits==std::vector<uint64_t>{42},"replacement copy fallback lost its wait");
+   std::puts("{\"case\":\"pending_buffer_migration\",\"status\":\"pass\"}");
+  }
+  std::puts("readback dependency repro: 38 production-body controls passed; modeled GPU, no device timing");
+ }catch(const std::exception& e){std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}
+}
