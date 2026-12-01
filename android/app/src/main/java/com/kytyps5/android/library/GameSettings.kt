@@ -34,9 +34,9 @@ data class GameSettings(
     val demonsSoulsPcFrameSync: Boolean = false,
     val demonsSoulsIdleBackoff: Boolean = true,
     val demonsSouls1080p: Boolean = true,
-    val reservePm4: Boolean = false,
-    val projectSrt: Boolean = true,
-    val scalarReadback: Boolean = true,
+    val reservePm4: Boolean = true,
+    val projectSrt: Boolean = false,
+    val scalarReadback: Boolean = false,
     val demonsSoulsPixelTrace: Boolean = false,
     val demonsSoulsPerFaceBias: Boolean = false,
     val demonsSoulsPcDpp: Boolean = false,
@@ -44,6 +44,10 @@ data class GameSettings(
     val demonsSoulsIsolateDepthOccluders: Boolean = false,
     val demonsSoulsMatrix: Int = 0, // A/B1/B2/C1/C2/D1/D2/E/F
     val demonsSoulsDepthEqualRelax: Int = 0, // 0=guest, 1=LE (optional), 2=GE (optional), 3=guest
+    val demonsSouls720p: Boolean = false,
+    val demonsSoulsLitePostFx: Boolean = false,
+    val demonsSoulsLiteLighting: Boolean = false,
+    val demonsSoulsLiteGeometry: Boolean = false,
 ) {
     fun toJson(): String = JSONObject()
         .put("resolution", resolution?.storageValue ?: JSONObject.NULL)
@@ -64,6 +68,10 @@ data class GameSettings(
         .put("projectSrt", projectSrt)
         .put("scalarReadback", scalarReadback)
         .put("demonsSouls1080p", demonsSouls1080p)
+        .put("demonsSouls720p", demonsSouls720p)
+        .put("demonsSoulsLitePostFx", demonsSoulsLitePostFx)
+        .put("demonsSoulsLiteLighting", demonsSoulsLiteLighting)
+        .put("demonsSoulsLiteGeometry", demonsSoulsLiteGeometry)
         .put("demonsSoulsPixelTrace", demonsSoulsPixelTrace)
         .put("demonsSoulsPerFaceBias", demonsSoulsPerFaceBias)
         .put("demonsSoulsPcDpp", demonsSoulsPcDpp)
@@ -97,10 +105,14 @@ data class GameSettings(
                     // Ignore V1 saved default=true (Action #242); do not carry it into the new CPU-poll test.
                     demonsSoulsPcFrameSync = obj.optBoolean("demonsSoulsPcFrameSyncV2", false),
                     demonsSoulsIdleBackoff = obj.optBoolean("demonsSoulsIdleBackoff", true),
-                    reservePm4 = obj.optBoolean("reservePm4", false),
-                    projectSrt = obj.optBoolean("projectSrt", true),
-                    scalarReadback = obj.optBoolean("scalarReadback", true),
+                    reservePm4 = obj.optBoolean("reservePm4", true),
+                    projectSrt = obj.optBoolean("projectSrt", false),
+                    scalarReadback = obj.optBoolean("scalarReadback", false),
                     demonsSouls1080p = obj.optBoolean("demonsSouls1080p", true),
+                    demonsSouls720p = obj.optBoolean("demonsSouls720p", false),
+                    demonsSoulsLitePostFx = obj.optBoolean("demonsSoulsLitePostFx", false),
+                    demonsSoulsLiteLighting = obj.optBoolean("demonsSoulsLiteLighting", false),
+                    demonsSoulsLiteGeometry = obj.optBoolean("demonsSoulsLiteGeometry", false),
                     demonsSoulsPixelTrace = obj.optBoolean("demonsSoulsPixelTrace", false),
                     demonsSoulsPerFaceBias = obj.optBoolean("demonsSoulsPerFaceBias", false),
                     demonsSoulsPcDpp = obj.optBoolean("demonsSoulsPcDpp", false),

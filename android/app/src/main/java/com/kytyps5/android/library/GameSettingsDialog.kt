@@ -97,13 +97,27 @@ class GameSettingsDialog(
             isChecked = current.projectSrt
         }
         val scalarReadback = Switch(activity).apply {
-            text = "Ler apenas os bytes SRT necessários e medir downloads"
+            text = "Ler apenas os bytes SRT necessários (experimental)"
             isChecked = current.scalarReadback
         }
-        val ds1080p = Switch(activity).apply {
-            text = "Demon's Souls: internal 1080p (WantsPerf; reversible file backup)"
-            textSize = 14f
-            isChecked = current.demonsSouls1080p
+        val dsResolution = spinner(listOf(
+            "Original do jogo",
+            "WantsPerf: 900p interno / 1080p apresentação",
+            "720p interno experimental (WantsPerf + patch em RAM)",
+        )).apply {
+            setSelection(if (current.demonsSouls720p) 2 else if (current.demonsSouls1080p) 1 else 0)
+        }
+        val dsLitePostFx = Switch(activity).apply {
+            text = "Reduzir pós-processamento (motion blur, DOF, film grain)"
+            isChecked = current.demonsSoulsLitePostFx
+        }
+        val dsLiteLighting = Switch(activity).apply {
+            text = "Sombras de contato OFF, distância de sombras e SSR reduzidas"
+            isChecked = current.demonsSoulsLiteLighting
+        }
+        val dsLiteGeometry = Switch(activity).apply {
+            text = "Tesselação: reduzir distância de detalhe (experimental)"
+            isChecked = current.demonsSoulsLiteGeometry
         }
         val dsMatrix = spinner(listOf(
             "Normal — Gameplay (sem captura pesada)",
@@ -211,8 +225,13 @@ class GameSettingsDialog(
                 addView(reservePm4)
                 addView(projectSrt)
                 addView(scalarReadback)
-                addView(ds1080p)
-                addView(label("Controls the game\u0027s own PS5 renderconfig files, not just the window. Originals are preserved alongside each file. Does not fix black geometry by itself.", secondary = true))
+                addView(label("Resolução interna do jogo", bold = true))
+                addView(dsResolution)
+                addView(label("720p experimental altera dois pontos verificados do executável 1.07 apenas em RAM; mantém a apresentação e a interface do WantsPerf. Configs originais preservadas.", secondary = true))
+                addView(dsLitePostFx)
+                addView(dsLiteLighting)
+                addView(dsLiteGeometry)
+                addView(label("Cortes opcionais no motor; não desativam iluminação principal, culling nem tesselação inteira. Validação visual e FPS ainda necessários.", secondary = true))
                 addView(label("Diagnóstico avançado (opcional)", bold = true))
                 addView(dsMatrix)
                 addView(label("Use Normal para jogar. E/F ativam capturas GPU pesadas; selecione apenas para um teste solicitado.", secondary = true))
@@ -271,7 +290,11 @@ class GameSettingsDialog(
                         reservePm4 = reservePm4.isChecked,
                         projectSrt = projectSrt.isChecked,
                         scalarReadback = scalarReadback.isChecked,
-                        demonsSouls1080p = titleId.equals("PPSA01341", ignoreCase = true) && ds1080p.isChecked,
+                        demonsSouls1080p = titleId.equals("PPSA01341", ignoreCase = true) && dsResolution.selectedItemPosition != 0,
+                        demonsSouls720p = titleId.equals("PPSA01341", ignoreCase = true) && dsResolution.selectedItemPosition == 2,
+                        demonsSoulsLitePostFx = titleId.equals("PPSA01341", ignoreCase = true) && dsLitePostFx.isChecked,
+                        demonsSoulsLiteLighting = titleId.equals("PPSA01341", ignoreCase = true) && dsLiteLighting.isChecked,
+                        demonsSoulsLiteGeometry = titleId.equals("PPSA01341", ignoreCase = true) && dsLiteGeometry.isChecked,
                         demonsSoulsPixelTrace = titleId.equals("PPSA01341", ignoreCase = true) && dsPixelTrace.isChecked,
                         demonsSoulsPerFaceBias = titleId.equals("PPSA01341", ignoreCase = true) && dsFaceBias.isChecked,
                         demonsSoulsPcDpp = titleId.equals("PPSA01341", ignoreCase = true) && dsPcDpp.isChecked,

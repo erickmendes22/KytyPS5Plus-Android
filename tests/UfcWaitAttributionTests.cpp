@@ -219,7 +219,7 @@ int main(int argc, char** argv) {
         ScopesAndSubsets();
         NestedFamilies();
         ConcurrentCounts();
-        if (details || scalar) {
+        { // DS opcode attribution must also work with scalar readback OFF.
             DownloadOpcodes();
             {
                 ScopedDownloadReader guest(Common::PerfStats::kReaderGuestRead);

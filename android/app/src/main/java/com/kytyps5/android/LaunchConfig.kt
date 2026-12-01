@@ -99,9 +99,9 @@ object LaunchArgs {
         shadowScale: ShadowScale = ShadowScale.NATIVE,
         inlineWaitSubmit: Boolean = true,
         nativeSrtSnapshot: Boolean = true,
-        reservePm4: Boolean = false,
-        projectSrt: Boolean = true,
-        scalarReadback: Boolean = true,
+        reservePm4: Boolean = true,
+        projectSrt: Boolean = false,
+        scalarReadback: Boolean = false,
     ): Array<String> =
         arrayOf(
             FLAG_GAME, gamePath,

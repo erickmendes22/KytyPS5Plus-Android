@@ -51,6 +51,24 @@ class DemonsSoulsDisplayModeTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun explicit720pRequiresRenderConfigs() {
+        val root = Files.createTempDirectory("ds-720-missing").toFile()
+        try {
+            assertFalse(DemonsSoulsDisplayMode.configure(root, true, requirePerfFiles = true).ok)
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun graphicsOptionsRefuseUnverifiedExecutable() {
+        val root = Files.createTempDirectory("ds-lite-unknown").toFile()
+        try {
+            val misc = File(root, "misc").apply { mkdirs() }
+            val config = File(misc, "renderconfig_ps5_perf.txt").apply { writeText("+r_Wants4K=WantsPerf\n") }
+            assertFalse(DemonsSoulsDisplayMode.configure(root, true, liteGeometry = true).ok)
+            assertEquals("+r_Wants4K=WantsPerf\n", config.readText())
+            assertFalse(File(misc, config.name + ".kytyps5-original").exists())
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun missingAndUnrelatedFilesAreLeftUntouched() {
         val root = Files.createTempDirectory("ds-display-other").toFile()
         try {

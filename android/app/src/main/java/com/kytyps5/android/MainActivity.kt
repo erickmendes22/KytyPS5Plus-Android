@@ -622,9 +622,25 @@ class MainActivity : Activity() {
 
     private fun launch(game: GameEntry) {
         val perGame = settings.gameSettings(game.path)
+        var dsPatchFile: File? = null
         // Host graphics defaults remain unchanged. The only modification is a
         // title-scoped, managed guest engine config block which is reversible.
         if (game.titleId.equals("PPSA01341", ignoreCase = true)) {
+            val firstBoot = perGame.demonsSoulsSkipPrompts && !perGame.demonsSoulsNexusRoute
+            if (firstBoot || perGame.demonsSouls720p) {
+                val prepared = DemonsSoulsFirstBootPatch.prepare(File(game.path),
+                    File(filesDir, "game-patches"), firstBoot, perGame.demonsSouls720p)
+                dsPatchFile = prepared.path
+                if (dsPatchFile == null) {
+                    val reason = "Demon's Souls memory patch not applied: " +
+                        (prepared.error ?: "unknown error")
+                    Log.w("KytyDSBoot", reason)
+                    showMessage(reason)
+                    if (perGame.demonsSouls720p) return
+                } else {
+                    Log.i("KytyDSBoot", "Verified memory patch: " + prepared.verifiedMapping)
+                }
+            }
             // The exact PC workaround for fog freeze is to decline the
             // Tutorial journey, NOT to force DemoLoopA (which enters it).
             // Remove the conflicting managed block before writing the new one.
@@ -659,12 +675,17 @@ class MainActivity : Activity() {
                 Log.w("KytyDSFogRollback", fog.message)
                 showMessage(fog.message)
             }
-            val display = DemonsSoulsDisplayMode.configure(File(game.path), perGame.demonsSouls1080p)
+            val display = DemonsSoulsDisplayMode.configure(File(game.path),
+                perGame.demonsSouls1080p || perGame.demonsSouls720p,
+                perGame.demonsSoulsLitePostFx, perGame.demonsSoulsLiteLighting,
+                perGame.demonsSoulsLiteGeometry, requirePerfFiles = perGame.demonsSouls720p)
             if (!display.ok) {
                 // The original files must be left untouched if the backup was
                 // modified or filesystem access fails. Don't prevent game boot.
                 Log.w("KytyDSDisplay", display.message)
                 showMessage(display.message)
+                if (perGame.demonsSouls720p || perGame.demonsSoulsLitePostFx ||
+                    perGame.demonsSoulsLiteLighting || perGame.demonsSoulsLiteGeometry) return
             } else {
                 Log.i("KytyDSDisplay", display.message)
             }
@@ -719,22 +740,7 @@ class MainActivity : Activity() {
                                 "--gpu-frames-in-flight", "0")
             }
         }
-        if (game.titleId.equals("PPSA01341", ignoreCase = true) &&
-            perGame.demonsSoulsSkipPrompts && !perGame.demonsSoulsNexusRoute) {
-            val prepared = DemonsSoulsFirstBootPatch.prepare(File(game.path), File(filesDir, "game-patches"))
-            val patchPath = prepared.path
-            if (patchPath == null) {
-                // Never block boot when this optional, version-specific patch cannot be verified.
-                val reason = "Demon's Souls optional first-boot patch not applied: " +
-                    (prepared.error ?: "unknown error")
-                Log.w("KytyDSBoot", reason)
-                showMessage(reason)
-            } else {
-                args += arrayOf("--game-patch", patchPath.absolutePath)
-                Log.i("KytyDSBoot", "First-boot patch validated: " +
-                    (prepared.verifiedMapping ?: "(no mapping details)") + " " + patchPath.absolutePath)
-            }
-        }
+        dsPatchFile?.let { args += arrayOf("--game-patch", it.absolutePath) }
         if (game.titleId.equals("PPSA01341", ignoreCase = true)) {
             // Before starting the guest; only the checksum-valid, exact bad saved
             // position established by #774 can be recovered. All other saves stay intact.

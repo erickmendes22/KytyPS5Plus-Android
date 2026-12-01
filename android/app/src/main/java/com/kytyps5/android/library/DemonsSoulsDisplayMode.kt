@@ -2,6 +2,7 @@ package com.kytyps5.android.library
 
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -28,6 +29,86 @@ object DemonsSoulsDisplayMode {
             "+r_Wants4K = WantsPerf" + newline
     }
 
+    // Verify exact registration-site references AND the read-only CVar strings
+    // from PPSA01341 1.07 before applying an optional graphics configuration.
+    private data class Control(val key: String, val code: Long, val signature: String, val data: Long,
+                               val cap: Double? = null)
+    private val postFx = listOf(
+        Control("r_motionBlurEnable", 0x921d66, "488d05495eae01", 0x2407bb6),
+        Control("r_dofEnable", 0x9218a5, "488d056e0fac01", 0x23e281a),
+        Control("filmGrain_enable", 0x925bd6, "488d0550f6ac01", 0x23f522d),
+    )
+    private val lighting = listOf(
+        Control("r_contactShadowsEnabled", 0x947101, "488d05a124b601", 0x24a95a9),
+        Control("r_ssrMaxIterations", 0x94d2fe, "488d0506abab01", 0x2407e0b, 64.0),
+        Control("sunShadowMaxDistance", 0x947a8e, "488d05c696af01", 0x244115b, 750.0),
+    )
+    private val geometry = listOf(
+        Control("r_tessellationFadeOutStart", 0x961da7, "488d059be1a601", 0x23cff49, 60.0),
+        Control("r_tessellationFadeOutRange", 0x961e44, "488d055960aa01", 0x2407ea4, 60.0),
+    )
+    private fun selectedControls(post: Boolean, light: Boolean, geo: Boolean): List<Control> =
+        (if (post) postFx else emptyList()) +
+        (if (light) lighting else emptyList()) +
+        (if (geo) geometry else emptyList())
+
+    private fun verifyControls(gameDir: File, controls: List<Control>) {
+        if (controls.isEmpty()) return
+        val candidates = listOf(File(gameDir, "decrypted/eboot.bin"), File(gameDir, "eboot.bin"))
+        val ok = candidates.any { candidate ->
+            candidate.isFile && runCatching {
+                RandomAccessFile(candidate, "r").use { raf ->
+                    Ps5ExecutableMapping.locate(raf, controls.map { c ->
+                        Ps5ExecutableMapping.Probe(c.code, c.signature.chunked(2).map { it.toInt(16).toByte() }.toByteArray())
+                    })
+                    Ps5ExecutableMapping.locate(raf, controls.map { c ->
+                        Ps5ExecutableMapping.Probe(c.data, (c.key + '\u0000').toByteArray(Charsets.UTF_8))
+                    }, 4L)
+                }
+            }.isSuccess
+        }
+        require(ok) { "Demon's Souls graphics controls: 1.07 executable signatures not verified" }
+    }
+
+    private fun applyControl(original: String, control: Control): String {
+        val pattern = Regex("(?m)^([ \\t]*\\+?" + Regex.escape(control.key) +
+            "[ \\t]*=[ \\t]*)([^#;\\r\\n]*?)([ \\t]*)(?=[#;]|\\r?$)")
+        fun value(old: String?): String {
+            val cap = control.cap ?: return "false"
+            val next = if (old == null) cap else {
+                val n = old.trim().toDoubleOrNull()
+                require(n != null && n.isFinite() && n >= 0.0) { "Unknown numeric value for " + control.key }
+                if (n <= cap) return old.trim()
+                cap
+            }
+            return next.toInt().toString()
+        }
+        if (pattern.containsMatchIn(original)) {
+            return pattern.replace(original) { match ->
+                match.groupValues[1] + value(match.groupValues[2]) + match.groupValues[3]
+            }
+        }
+        val newline = if (original.contains("\r\n")) "\r\n" else "\n"
+        return original + (if (original.endsWith("\n") || original.isEmpty()) "" else newline) +
+            "+" + control.key + " = " + value(null) + newline
+    }
+
+    private fun profileConfig(original: String, perf: Boolean, controls: List<Control>): String =
+        controls.fold(if (perf) performanceConfig(original) else original) { config, control ->
+            applyControl(config, control)
+        }
+
+    private fun knownConfig(original: String, actual: String): Boolean {
+        // Recognize only deterministic managed variants; preserve unknown edits.
+        for (mask in 0 until 16) {
+            if (runCatching {
+                    profileConfig(original, mask and 1 != 0,
+                        selectedControls(mask and 2 != 0, mask and 4 != 0, mask and 8 != 0))
+                }.getOrNull() == actual) return true
+        }
+        return false
+    }
+
     private fun writeAtomic(target: File, value: String) {
         val temp = File.createTempFile(".ds-mode-", ".tmp", target.parentFile)
         try {
@@ -46,16 +127,22 @@ object DemonsSoulsDisplayMode {
         }
     }
 
-    fun configure(gameDir: File, enabled: Boolean): Result {
+    fun configure(gameDir: File, enabled: Boolean, litePostFx: Boolean = false,
+                  liteLighting: Boolean = false, liteGeometry: Boolean = false,
+                  requirePerfFiles: Boolean = false): Result {
+        val controls = selectedControls(litePostFx, liteLighting, liteGeometry)
+        val active = enabled || controls.isNotEmpty()
         val misc = File(gameDir, "misc")
         val configs = misc.listFiles()
             ?.filter { it.isFile && fileName.matches(it.name) }
             ?.sortedBy { it.name.lowercase() }.orEmpty()
-        if (configs.isEmpty()) return Result(true, message = "No PS5 render config files found")
+        if (configs.isEmpty()) return Result(!requirePerfFiles && controls.isEmpty(),
+            message = "No PS5 render config files found")
         data class Update(val file: File, val text: String)
         val backups = mutableListOf<Update>()
         val edits = mutableListOf<Update>()
         try {
+            verifyControls(gameDir, controls)
             // Verify all files before modifying any; do not overwrite user edits.
             for (config in configs) {
                 val backup = File(config.parentFile, config.name + BACKUP_SUFFIX)
@@ -64,19 +151,19 @@ object DemonsSoulsDisplayMode {
                 }
                 val before = config.readText(Charsets.UTF_8)
                 val original = if (backup.exists()) backup.readText(Charsets.UTF_8) else before
-                val expected = performanceConfig(original)
-                if (backup.exists() && before != expected && before != original) {
+                val expected = profileConfig(original, enabled, controls)
+                if (backup.exists() && !knownConfig(original, before)) {
                     return Result(false, message = "Render config changed externally: " + config.name)
                 }
-                if (enabled && !backup.exists()) backups += Update(backup, original)
-                val wanted = if (enabled) expected else original
+                if (active && !backup.exists()) backups += Update(backup, original)
+                val wanted = expected
                 if (before != wanted) edits += Update(config, wanted)
             }
             backups.forEach { writeAtomic(it.file, it.text) }
             edits.forEach { writeAtomic(it.file, it.text) }
             return Result(true, changed = edits.isNotEmpty(),
-                message = if (enabled) "PS5 internal resolution: WantsPerf (1080p)"
-                else "PS5 original render configs restored")
+                message = "PS5 render config: " + (if (enabled) "WantsPerf" else "original mode") +
+                    ", postFxLite=$litePostFx lightingLite=$liteLighting geometryLite=$liteGeometry")
         } catch (error: Exception) {
             return Result(false, message = "Resolution config: " +
                 (error.message ?: error.javaClass.simpleName))

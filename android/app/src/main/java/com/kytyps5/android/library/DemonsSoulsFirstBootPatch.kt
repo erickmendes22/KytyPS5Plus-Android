@@ -25,7 +25,7 @@ object DemonsSoulsFirstBootPatch {
     private data class Site(val label: String, val va: Long, val length: Int, val signature: String,
                             val replacementOffset: Int, val replacement: ByteArray)
 
-    private val sites = listOf(
+    private val firstBootSites = listOf(
         Site("skip character-creation transition", 0x7c0a4fL, 32,
              "498b3fb8011f0afa488d3532e16d02488d55d0", 0x17, ByteArray(5) { 0x90.toByte() }),
         Site("skip new-profile language/brightness/settings screens", 0x7c9254L, 16,
@@ -35,9 +35,29 @@ object DemonsSoulsFirstBootPatch {
              ByteArray(5) { 0x90.toByte() }),
     )
 
+    // Mode 1 loads presentation 1920x1080 and internal 1600x900.
+    // Redirect only the second RIP-relative load to an existing 1280x720 pair.
+    private val internal720Sites = listOf(
+        Site("720p mode-1 display setter", 0x90a65bL, 16,
+             "c5fb100dadd1be01c5fb1005c5ebbe01", 12, hexBytes("05a5be01")),
+        Site("720p mode-1 display constructor", 0x90b1c0L, 16,
+             "c5fb100d48c6be01c5fb100560e0be01", 12, hexBytes("a099be01")),
+    )
+    private val resolutionData = listOf(
+        Ps5ExecutableMapping.Probe(0x24f4b70L, hexBytes("00050000d0020000")),
+        Ps5ExecutableMapping.Probe(0x24f9230L, hexBytes("4006000084030000")),
+        Ps5ExecutableMapping.Probe(0x24f7810L, hexBytes("8007000038040000")),
+        Ps5ExecutableMapping.Probe(0x250eb08L, hexBytes("53bb3ffe")),
+        Ps5ExecutableMapping.Probe(0x250eb1cL, hexBytes("a4c63ffe")),
+    )
+
     data class Result(val path: File? = null, val error: String? = null, val verifiedMapping: String? = null)
 
-    fun prepare(gameDir: File, outputDir: File): Result {
+    fun prepare(gameDir: File, outputDir: File, firstBoot: Boolean = true,
+                internal720p: Boolean = false): Result {
+        val sites = (if (firstBoot) firstBootSites else emptyList()) +
+            (if (internal720p) internal720Sites else emptyList())
+        if (sites.isEmpty()) return Result(error = "No selected Demon's Souls memory patches")
         val candidates = listOf(File(gameDir, "decrypted/eboot.bin"), File(gameDir, "eboot.bin"))
         val errors = mutableListOf<String>()
         for (eboot in candidates) {
@@ -49,8 +69,10 @@ object DemonsSoulsFirstBootPatch {
                     val mapping = Ps5ExecutableMapping.locate(
                         raf, sites.map { Ps5ExecutableMapping.Probe(it.va, hexBytes(it.signature)) }
                     )
+                    if (internal720p) Ps5ExecutableMapping.locate(raf, resolutionData, 4L)
                     verifiedMapping = mapping.format + ", executable file base 0x" +
-                        mapping.fileBase.toString(16) + " (three verified signatures)"
+                        mapping.fileBase.toString(16) + " (${sites.size} verified code signatures" +
+                        (if (internal720p) ", five verified resolution/table data signatures)" else ")")
                     for (site in sites) {
                         val offset = mapping.fileOffset(site.va)
                         if (offset + site.length > raf.length()) {
@@ -75,7 +97,7 @@ object DemonsSoulsFirstBootPatch {
                 }
                 outputDir.mkdirs()
                 if (!outputDir.isDirectory) return Result(error = "Cannot create private patch directory")
-                val output = File(outputDir, OUT)
+                val output = File(outputDir, if (internal720p) "demons-souls-graphics-1.07.json" else OUT)
                 val patch = JSONObject().put("id", TITLE).put("version", VERSION)
                     .put("process", "eboot.bin").put("mods", patches).toString(2) + "\n"
                 val temp = File.createTempFile(".ds-boot-", ".json", outputDir)

@@ -1,0 +1,13 @@
+# Demon's Souls 1.07 optional guest graphics profiles after #811
+
+Source: supplied decrypted SELF (PPSA01341 01.007.000), SHA-256 d499226cdc4b074eb8ec72ac03ad469bb80f48e580164c08157e6fd0c608c2c5. No executable is included in this repository.
+
+## Resolution
+SELF executable physical base 0xfe50; ELF VA 0. Read-only segment physical base 0x1e8ba80; ELF VA 0x1e7c000.
+The display-mode jump tables at 0x250eb08 and 0x250eb1c dispatch mode 1 to 0x90a65b and 0x90b1c0. The original instructions load 1920x1080 from VA 0x24f7810 and 1600x900 from VA 0x24f9230. Two exact 16-byte signatures redirect only the second load to existing 1280x720 data at VA 0x24f4b70. Output/UI, mode identity, 4K ceiling, other branches and executable on disk are untouched. Verify both code sites, three data pairs and two jump entries before producing a single memory-patch plan; native loader independently checks APP_VER/title/process/original bytes. WantsPerf configs still required. This proves the two changed loads, not that all game render targets follow them; gameplay RT dimensions, UI, camera and visual output still require device validation.
+
+## Controls
+Registration references: r_motionBlurEnable 0x921d66, r_dofEnable 0x9218a5, filmGrain_enable 0x925bd6, r_contactShadowsEnabled 0x947101, r_ssrMaxIterations 0x94d2fe (registered max 256), sunShadowMaxDistance 0x947a8e (registered max 1000), r_tessellationFadeOutStart 0x961da7 and r_tessellationFadeOutRange 0x961e44 (registered max 100). Opt-in reversible renderconfig controls: post FX false; contact shadows false, SSR iterations capped at 64, sun shadow distance capped at 750; tessellation fade start/range capped at 60. Existing lower numeric values are preserved. Runtime effect and actual settings/units need validation; no SSR override flag forced. No global culling/tessellation/lighting suppression. All profile switches OFF by default.
+
+## A/B
+#811 last seven complete DS_COST windows: reservation+SRT+scalar 131/35.766s, SRT+scalar no reservation 114/36.146s, only reservation 138/35.455s. Keep previous saved selections; fresh defaults reserve PM4 ON, projection/scalar OFF. Download attribution independent of scalar. Do not equate output 1280x720 to internal RTs. First test 900p vs experimental 720p in same scene/camera/driver/temperature with host scale native. Then test each profile independently. Record RT extents, flips/s, PM4 CPU ms/flip, opcode waits, draw/dispatch counts, shadow and depth/lighting parity, peak memory. Revert individual settings if any geometry, UI or progression corruption or FPS regression. No claimed device FPS gain.

@@ -34,7 +34,7 @@ object Ps5ExecutableMapping {
     private fun u64(b: ByteArray, at: Int): Long = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
         .getLong(at)
 
-    fun locate(file: RandomAccessFile, probes: List<Probe>): Mapping {
+    fun locate(file: RandomAccessFile, probes: List<Probe>, requiredFlags: Long = 1L): Mapping {
         require(probes.isNotEmpty() && probes.all { it.virtualAddress >= 0 && it.prefix.isNotEmpty() })
         val start = bytes(file, 0, 0x20)
         val self = start[0] == 0x4f.toByte() && start[1] == 0x15.toByte() &&
@@ -69,7 +69,7 @@ object Ps5ExecutableMapping {
             val program = bytes(file, elfStart + phOffset + i * phSize, 56)
             val type = u32(program, 0)
             val flags = u32(program, 4)
-            if (type != 1L || (flags and 1L) == 0L) continue
+            if (type != 1L || (flags and requiredFlags) != requiredFlags) continue
             val elfFileOffset = u64(program, 8)
             val virtualBase = u64(program, 16)
             val fileLength = u64(program, 32)
@@ -91,7 +91,7 @@ object Ps5ExecutableMapping {
             }
         }
         require(candidates.size == 1) {
-            "Could not uniquely map all three first-boot signatures to one executable segment " +
+            "Could not uniquely map all requested signatures to one ELF load segment " +
                 "(format=" + (if (self) "PS5 SELF" else "ELF") +
                 ", matches=" + candidates.size + ")"
         }
