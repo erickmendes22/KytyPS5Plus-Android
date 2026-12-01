@@ -207,6 +207,16 @@ bool ReadShaderCleanReplay(void*, uint64_t address, std::span<uint32_t> values) 
         address, values.data(), values.size_bytes());
 }
 
+bool DsGpuSrtWordsEnabled() {
+	static const bool requested = [] {
+		const char* value = std::getenv("KYTY_DS_SRT_GPU_WORDS");
+		return value != nullptr && value[0] == '1' && value[1] == '\0';
+	}();
+	return requested && DsCoherentSrtEnabled() &&
+	       DemonsCausalMatrix::Mode() == DemonsCausalMatrix::Control &&
+	       !ShaderDump::DsLightingCapture();
+}
+
 bool ReadShaderScalarMemory(void*, uint64_t address, std::span<uint32_t> values) {
 	if (values.empty()) return true; // an empty scalar read is a successful no-op
 	const bool coherent = DsCoherentSrtEnabled() && GuestGpu::IsGpuThread();
@@ -386,6 +396,14 @@ bool ValidateShaderSpirv(const char* label, uint64_t shader_hash,
 }
 
 } // namespace
+
+bool ReadSrtScalarForBinding(uint64_t address, uint32_t& value) {
+	return ReadShaderScalarMemory(nullptr, address, {&value, 1});
+}
+
+bool ReadSrtCleanForBinding(uint64_t address, std::span<uint32_t> values) {
+	return ReadShaderCleanReplay(nullptr, address, values);
+}
 
 std::size_t PipelineCache::GraphicsPipelineKeyHash::operator()(const GraphicsPipelineKey& key) const {
 	std::size_t hash = 0;
@@ -841,6 +859,7 @@ struct PipelineCache::ProgramCache {
 		}
 		ShaderRecompiler::CompileOptions options;
 		options.stage       = stage;
+		options.gpu_srt_reads = DsGpuSrtWordsEnabled();
 		static const bool demons_invariant_position = PipelineCacheTitleId() == "PPSA01341";
 		const bool pre_raster = stage == ShaderType::Vertex || stage == ShaderType::Local ||
 		                        stage == ShaderType::TessellationControl ||
@@ -1010,6 +1029,7 @@ struct PipelineCache::ProgramCache {
 		if (exact_memo && DemonsCausalMatrix::Mode() == DemonsCausalMatrix::Control &&
 		    DsCoherentSrtEnabled() && GuestGpu::IsGpuThread()) {
 			runtime.read_clean_memory = ReadShaderCleanReplay;
+			runtime.defer_gpu_srt_reads = DsGpuSrtWordsEnabled();
 			runtime.read_scalar_run = +[](void* ctx, uint64_t addr, std::span<uint32_t> words) {
 				return Libs::LibKernel::Memory::IsMappedRange(addr, words.size_bytes()) &&
 				       ReadShaderCleanReplay(ctx, addr, words);
@@ -1421,7 +1441,8 @@ struct PipelineCache::ProgramCache {
             fmt::format(" ssbo_chunk={} clock_ps={} loopguard={}/{} bindless_images={}", f.storage_buffer_chunk_bytes, f.device_clock_period_ps,
                         LoopGuard::Spec() != nullptr ? LoopGuard::Spec() : "",
                         LoopGuard::Limit(), options.bindless_images) +
-            fmt::format(" lodclamp_v2={} ds_pc_dpp={}", f.shader_resource_min_lod, DemonsPcDppPolicy::Enabled());
+            fmt::format(" lodclamp_v2={} ds_pc_dpp={} srt_gpu_words={}", f.shader_resource_min_lod,
+                        DemonsPcDppPolicy::Enabled(), options.gpu_srt_reads);
 		return XXH3_64bits(text.data(), text.size()) ^ (f.invariant_position ? 0xca029dfb62ec438aull : 0);
 	}
 

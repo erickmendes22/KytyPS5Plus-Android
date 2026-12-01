@@ -1115,6 +1115,13 @@ void RenderExecutor::PrepareBindings(const ShaderStageRuntime& runtime,
 	const auto& program  = *runtime.program;
 	const auto& snapshot = *runtime.resources;
 	prepared.runtime = &runtime;
+    prepared.srt_gpu_words.Reset(&snapshot, program.info.srt_gpu_words.size(), snapshot.has_deferred_srt);
+    prepared.srt_gpu_flat.clear();
+    prepared.srt_gpu_write_ranges.clear();
+    prepared.srt_gpu_writers_known = true;
+    if (!program.info.srt_gpu_words.empty())
+        prepared.srt_gpu_words.allow_probe = ShaderRecompiler::IR::SrtGpuWordAdmission::BeginDraw(
+            program.shader_hash, static_cast<uint32_t>(program.stage));
 	prepared.gds = {nullptr, 0, VK_WHOLE_SIZE};
 	prepared.flattened_srt = {};
 	prepared.shader_data_buffer = {};
@@ -1260,18 +1267,96 @@ void RenderExecutor::FindBuffers(std::span<PreparedBindings* const> stages) {
 			source = {address, size, split_chunks ? BufferId {} : cache.FindBuffer(address, size)};
 		}
 	}
+    // A leaf cannot be loaded during a draw that may itself overwrite it.
+    // Gather known writes from every active stage, using the finalized native
+    // source bounds (including sentinel clamping). Unknown address writes veto
+    // delegation. Images, including clean/write-only owners, are checked by
+    // the resident-range helper after image discovery.
+    for (auto* reader : stages) {
+        if (!reader->runtime->resources->has_deferred_srt) continue;
+        auto& ranges = reader->srt_gpu_write_ranges;
+        ranges.clear();
+        reader->srt_gpu_writers_known = true;
+        for (const auto* writer : stages) {
+            const auto& program = *writer->runtime->program;
+            if (program.has_address_writes || program.info.bda_writes)
+                reader->srt_gpu_writers_known = false;
+            for (const auto& resource : program.info.buffers) {
+                if (!resource.written) continue;
+                if (resource.descriptor_index >= writer->buffer_sources.size()) {
+                    reader->srt_gpu_writers_known = false;
+                    continue;
+                }
+                const auto& source = writer->buffer_sources[resource.descriptor_index];
+                if (source.address == 0 || source.size == 0) continue;
+                if (!GuestRange {source.address, source.size}.Valid()) {
+                    reader->srt_gpu_writers_known = false;
+                    continue;
+                }
+                ranges.push_back({source.address, source.size});
+            }
+        }
+        std::ranges::sort(ranges, {}, &GuestRange::address);
+        size_t kept = 0;
+        for (const auto range : ranges) {
+            if (kept != 0 && range.address <= ranges[kept - 1].address + ranges[kept - 1].size) {
+                auto& previous = ranges[kept - 1];
+                previous.size = std::max(previous.address + previous.size,
+                                         range.address + range.size) - previous.address;
+            } else {
+                ranges[kept++] = range;
+            }
+        }
+        ranges.resize(kept);
+    }
 }
 
 void RenderExecutor::RebindBuffers(PreparedBindings& prepared) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Buffers);
 	KYTY_PROFILER_FUNCTION();
-	prepared.write_preparation_tick = BufferCache::ShaderWriteRetickEnabled()
-	    ? m_context.GetCommandScheduler().CurrentTick() : UINT64_MAX;
 	EXIT_IF(prepared.runtime == nullptr || !*prepared.runtime);
 	const auto& program   = *prepared.runtime->program;
 	const auto& snapshot  = *prepared.runtime->resources;
 	const auto& layout    = program.bindings;
 	EXIT_IF(prepared.buffer_sources.size() != layout.BufferSlotCount());
+    if (!program.info.srt_gpu_words.empty()) {
+        auto& leaves = prepared.srt_gpu_words;
+        leaves.allow_probe &= prepared.srt_gpu_writers_known;
+        const auto resident = [&](uint64_t address, uint64_t size) {
+            uint64_t folded = 0;
+            if (!Kernel::AddressFold::FoldSpan(address, size, &folded)) return false;
+            const auto& writes = prepared.srt_gpu_write_ranges;
+            const auto end = folded + size;
+            const auto next = std::ranges::lower_bound(writes, end, {}, &GuestRange::address);
+            if (next != writes.begin()) {
+                const auto& previous = *std::prev(next);
+                if (previous.address + previous.size > folded) return false;
+            }
+            return m_context.GetBufferCache().TryUseResidentSrtRange(address, size);
+        };
+        // Fallbacks can publish/read back and submit. Finish them before taking
+        // ordinary native buffer bindings or tagging their write-preparation tick.
+        const bool ready = !snapshot.has_deferred_srt || leaves.Resolve(
+            &snapshot, std::span {program.info.srt_gpu_words},
+            std::span {snapshot.flattened_srt}, prepared.srt_gpu_flat,
+            LibKernel::Memory::IsMappedRange, resident, ReadSrtCleanForBinding, ReadSrtScalarForBinding);
+        // The stable scalar bridge uses the baseline zero+log policy and cannot
+        // refuse a one-word read. Failure here is an inconsistent ABI/identity.
+        EXIT_IF(!ready);
+        if (!leaves.admission_reported) {
+            UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtGpuCandidates, program.info.srt_gpu_words.size());
+            UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtGpuLeaves, leaves.stats.resident);
+            UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCpuFallback, leaves.stats.fallback_reads);
+            UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCleanRuns, leaves.stats.clean_runs);
+            UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtResidentProbes, leaves.stats.range_probes);
+            ShaderRecompiler::IR::SrtGpuWordAdmission::Observe(program.shader_hash,
+                static_cast<uint32_t>(program.stage), leaves.stats.range_probes,
+                leaves.stats.resident);
+            leaves.admission_reported = true;
+        }
+    }
+	prepared.write_preparation_tick = BufferCache::ShaderWriteRetickEnabled()
+	    ? m_context.GetCommandScheduler().CurrentTick() : UINT64_MAX;
 
 	prepared.buffers.resize(layout.BufferSlotCount());
 	EXIT_IF(prepared.shader_data.size() != layout.ShaderDataDwords());
@@ -1363,10 +1448,13 @@ void RenderExecutor::RebindBuffers(PreparedBindings& prepared) {
 		pack_memory_offset(index, buffer_offset);
 	}
 	if (layout.descriptor_counts[static_cast<size_t>(BindingKind::FlattenedSrt)] != 0) {
+        const auto flat = !program.info.srt_gpu_words.empty() && !prepared.srt_gpu_words.uses_snapshot
+            ? std::span<const uint32_t> {prepared.srt_gpu_flat}
+            : std::span<const uint32_t> {snapshot.flattened_srt};
         if (prepared.bindless_patches.empty()) {
-            prepared.flattened_srt = NativeUpload(m_context, snapshot.flattened_srt);
+            prepared.flattened_srt = NativeUpload(m_context, flat);
         } else {
-            m_bindless_srt.assign(snapshot.flattened_srt.begin(), snapshot.flattened_srt.end());
+            m_bindless_srt.assign(flat.begin(), flat.end());
             for (const auto& patch: prepared.bindless_patches) {
                 if (size_t {patch.mapping_offset} + 1u >= m_bindless_srt.size()) {
                     EXIT("bindless heap mapping exceeds flattened SRT size\\n");

@@ -1233,6 +1233,10 @@ bool TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,
 	    Graphics::GuestGpu::IsGpuThread() && IsGpuAddressRange(vaddr, size)) {
 		auto& renderer = GetGpuResources();
 		auto& buffers = renderer.GetBufferCache();
+		// A queued download can have left the exact dirty-byte ledger before its
+		// callback publishes guest backing. Resolve this range's own producer;
+		// a skipped scalar read must not supply an incidental wait for another.
+		buffers.WaitPendingBackingPublication(vaddr, size);
 		const auto dirty_generation = buffers.GpuDirtyGeneration();
 		if (buffers.HasGpuDirtyBytes(vaddr, size)) {
 			static std::atomic_uint32_t dirty_buffer {0};
@@ -1311,6 +1315,7 @@ bool TryReadCleanShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size
     auto& buffers = renderer.GetBufferCache();
     const auto generation = buffers.GpuDirtyGeneration();
     if (buffers.HasGpuDirtyBytes(vaddr, size) ||
+        buffers.HasPendingBackingPublication(vaddr, size) ||
         renderer.GetTextureCache().HasCachedImageOverlap(vaddr, size) ||
         generation != buffers.GpuDirtyGeneration()) return false;
     return TryReadBacking(vaddr, data, size);

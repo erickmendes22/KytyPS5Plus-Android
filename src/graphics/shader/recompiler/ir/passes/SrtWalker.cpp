@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
+#include "graphics/shader/recompiler/ir/passes/SrtGpuWordRuntime.h"
 #include "graphics/shader/recompiler/ir/passes/SrtCleanReplay.h"
 
 #include "common/abi.h"
@@ -309,6 +310,52 @@ bool SrtReadCapture::ReadOrdinary(void* userdata, uint64_t address, std::span<ui
 bool SrtReadCapture::ReadsHostMemory(const SrtRuntime& runtime) {
 	return runtime.read_memory == ReadOrdinary &&
 	       static_cast<const SrtReadCapture*>(runtime.userdata)->m_source.read_memory == nullptr;
+}
+
+void SrtReadCapture::CaptureDeferredRead(const SrtRuntime& runtime, uint64_t address,
+                                        uint64_t bytes) {
+	const auto* source = &runtime;
+	if (source->read_memory == LoggedOrdinaryRead && t_read_source != nullptr)
+		source = t_read_source;
+	if (source->read_memory == ReadOrdinary)
+		static_cast<SrtReadCapture*>(source->userdata)->m_ranges.emplace_back(address, bytes);
+}
+
+bool SrtReadCapture::TryReadCleanWords(const SrtRuntime& runtime, uint64_t address,
+                                      std::span<uint32_t> values) {
+	const auto* source = &runtime;
+	if (source->read_memory == ReadOrdinary)
+		source = &static_cast<SrtReadCapture*>(source->userdata)->m_source;
+	const bool logged = source->read_memory == LoggedOrdinaryRead;
+	if (t_read_log != nullptr && !logged) return false;
+	if (logged) source = t_read_source;
+	if (source == nullptr) return false;
+	if (source->read_memory == ReadOrdinary)
+		source = &static_cast<SrtReadCapture*>(source->userdata)->m_source;
+	if (source->read_clean_memory == nullptr ||
+	    !source->read_clean_memory(source->userdata, address, values)) return false;
+	if (logged && t_read_log != nullptr) {
+		// The address-only pass just proved each word's mapping. Collapse only
+		// that exact uninterrupted tail into its contiguous union; a dependency
+		// read between them prevents this shortcut. Replay can now validate one
+		// span, matching the existing direct scalar-run log shape.
+		auto& log = *t_read_log;
+		const auto count = values.size();
+		bool maps = count != 0 && count <= log.entries.size();
+		const auto first = maps ? log.entries.size() - count : 0;
+		for (size_t i = 0; maps && i < count; ++i) {
+			const auto& entry = log.entries[first + i];
+			maps = entry.kind == SrtReadLog::Kind::Mapped && entry.ok &&
+			       entry.bytes == 4 && entry.address == address + 4u * i;
+		}
+		if (maps) {
+			log.entries.resize(first);
+			log.last_entry[static_cast<size_t>(SrtReadLog::Kind::Mapped)] = UINT32_MAX;
+			LogAccess(SrtReadLog::Kind::Mapped, address, nullptr, values.size_bytes(), true);
+		}
+		LogAccess(SrtReadLog::Kind::Ordinary, address, values.data(), values.size_bytes(), true);
+	}
+	return true;
 }
 
 SrtRuntime CleanRuntime(SrtRuntime runtime) {
@@ -1312,8 +1359,9 @@ bool SrtWalker::EvaluateRawRead(const Inst& inst, uint64_t& result) {
 	return ReadRawAddress(base, address, vector, result);
 }
 
-bool SrtWalker::EvaluateDirectAddress(const ResourcePlan::DirectAddressRead& direct, uint64_t& result) {
-	uint64_t low = 0, high = 0, address = 0;
+bool SrtWalker::ResolveDirectAddress(const ResourcePlan::DirectAddressRead& direct,
+                                    uint64_t& base, uint64_t& address) {
+	uint64_t low = 0, high = 0;
 	// The ordinary evaluator still supplies live operands, including the same
 	// memo and read-log behaviour. Only static decoding was eliminated.
 	if (m_runtime.read_clean_memory && direct.user_pair != UINT32_MAX &&
@@ -1334,9 +1382,50 @@ bool SrtWalker::EvaluateDirectAddress(const ResourcePlan::DirectAddressRead& dir
 	} else if (!EvaluateWide(direct.low, low) || !EvaluateWide(direct.high, high)) {
 		return false;
 	}
-	const auto base = ((high << 32u) | static_cast<uint32_t>(low)) & AddressMask;
-	if (!AddSignedAddress(base & ~uint64_t {3}, direct.relative, address)) return false;
-	return ReadRawAddress(base, address, false, result);
+	base = ((high << 32u) | static_cast<uint32_t>(low)) & AddressMask;
+	return AddSignedAddress(base & ~uint64_t {3}, direct.relative, address);
+}
+
+bool SrtWalker::EvaluateDirectAddress(const ResourcePlan::DirectAddressRead& direct, uint64_t& result) {
+	uint64_t base = 0, address = 0;
+	return ResolveDirectAddress(direct, base, address) &&
+	       ReadRawAddress(base, address, false, result);
+}
+
+bool SrtWalker::EvaluateGpuWordAddress(uint32_t slot, uint64_t& address, uint32_t& fallback) {
+	const auto* inst = m_program.srt_reads[slot].value.Resolve().TryInstruction();
+	if (inst == nullptr || inst->GetOpcode() != ValueOpcode::LoadAddressU32 ||
+	    inst->Flags<SrtReadFlags>().clean != 0u) return false;
+	uint64_t base = 0;
+	if (slot < m_program.srt_direct_reads.size() &&
+	    m_program.srt_direct_reads[slot].inst == inst) {
+		if (!ResolveDirectAddress(m_program.srt_direct_reads[slot], base, address)) return false;
+	} else {
+		const auto flags = inst->Flags<SrtReadFlags>();
+		if (flags.index >= m_program.memory_info.size()) return false;
+		const auto* handle = inst->Arg(0).Resolve().TryInstruction();
+		if (handle == nullptr || handle->NumArgs() != 2) return false;
+		uint64_t low = 0, high = 0, offset = 0;
+		if (!Arg(*handle, 0, low) || !Arg(*handle, 1, high) || !Arg(*inst, 1, offset)) return false;
+		base = ((high << 32u) | static_cast<uint32_t>(low)) & AddressMask;
+		const auto immediate = static_cast<int64_t>(
+		    static_cast<int32_t>(m_program.memory_info[flags.index].offset));
+		const auto relative = (immediate & ~int64_t {3}) +
+		                      static_cast<int64_t>(static_cast<uint32_t>(offset) & ~3u);
+		if (!AddSignedAddress(base & ~uint64_t {3}, relative, address)) return false;
+	}
+	// Same unmapped/null-page policy as ReadRawAddress, at the original walk
+	// point. Binding checks current mapping again before consuming the address.
+	if ((m_runtime.mapped != nullptr && !m_runtime.mapped(address, sizeof(uint32_t))) ||
+	    (base < GUEST_MEMORY_MIN && SrtReadCapture::ReadsHostMemory(m_runtime))) {
+		address = 0;
+		return true;
+	}
+	// Zero is the ABI's CPU-value tag, so even a custom reader that maps address
+	// zero keeps its ordinary callback rather than delegating a tagged address.
+	if (address == 0) return m_runtime.read_memory(m_runtime.userdata, address, {&fallback, 1});
+	SrtReadCapture::CaptureDeferredRead(m_runtime, address, sizeof(uint32_t));
+	return true;
 }
 
 bool SrtWalker::ReadRawAddress(uint64_t base, uint64_t address, bool vector, uint64_t& result) {
@@ -1909,12 +1998,37 @@ bool SrtWalker::EvaluateDescriptor(uint32_t source, DescriptorValue& result) {
 	return true;
 }
 
-bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
+bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat, bool* has_deferred) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::SrtWalk);
+	if (has_deferred != nullptr) *has_deferred = false;
+	bool pending_gpu_values = false;
+	const auto completed = [&](bool ok) {
+		if (has_deferred != nullptr) *has_deferred = ok && pending_gpu_values;
+		return ok;
+	};
 	if (!m_program.srt_plan_complete) return false;
+	const auto flat_words = std::max<size_t>(m_program.srt_reads.size(),
+	                                        m_program.info.flattened_srt_words);
+	const bool pc_relight = m_program.shader_hash == 0xbcbcc6ba1e68c974ull &&
+	    DemonsPcRenderParity::Enabled() && m_runtime.read_specialization_memory != nullptr &&
+	    m_clean_evaluator != nullptr;
+	// The PC parity experiment has a separate full-refresh/fallback path. Keep
+	// its CPU-only contract; no guest payload may bypass its output flag.
+	const bool defer_gpu_words = !pc_relight && m_runtime.defer_gpu_srt_reads && !m_program.info.srt_gpu_words.empty() &&
+	    m_runtime.read_memory != nullptr && m_runtime.mapped != nullptr &&
+	    !SrtThreadReaderActive() && !SrtReadCapture::ReadsHostMemory(m_runtime) &&
+	    SrtGpuWordAdmission::MayDefer(m_program.shader_hash, static_cast<uint32_t>(m_program.stage));
+	const auto gpu_word = [&](uint32_t slot) {
+		return defer_gpu_words && slot < m_program.srt_reads.size() &&
+		       m_program.srt_reads[slot].gpu_address_offset != UINT32_MAX;
+	};
+	if (!m_program.info.srt_gpu_words.empty()) {
+		flat.resize(flat_words);
+		std::fill(flat.begin() + m_program.srt_reads.size(), flat.end(), 0u);
+	}
 	// The x86 code walker reads memory itself, past a thread reader (ScopedSrtThreadReader).
 	if (m_program.srt_code && m_runtime.read_memory == nullptr && (!KYTY_HOST_X86 || t_thread_reader == nullptr)) {
-		flat.resize(m_program.srt_reads.size());
+		flat.resize(flat_words);
 		m_scratch.active_sources.clear();
 		m_context.values.resize(m_program.evaluation_value_count);
 #if KYTY_HOST_X86
@@ -1939,6 +2053,19 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 	const auto refresh = [&](uint32_t slot) {
 		if (slot >= m_program.srt_reads.size()) return false;
 		const auto& read = m_program.srt_reads[slot];
+		if (gpu_word(slot)) {
+			const auto lo = read.gpu_address_offset;
+			if (lo < m_program.srt_reads.size() || size_t {lo} + 1u >= flat.size() ||
+			    read.flat_offset >= flat.size()) return false;
+			uint64_t address = 0;
+			uint32_t fallback = 0;
+			const ScopedSpecializationSite site("srt");
+			if (!EvaluateGpuWordAddress(slot, address, fallback)) return false;
+			flat[read.flat_offset] = fallback;
+			flat[lo] = static_cast<uint32_t>(address);
+			flat[lo + 1u] = static_cast<uint32_t>(address >> 32u);
+			return true;
+		}
 		bool clean;
 		if (m_program.srt_clean_slots.size() == m_program.srt_reads.size()) {
 			clean = m_program.srt_clean_slots[slot] != 0;
@@ -1969,7 +2096,8 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 		for (size_t i = 0; i < count;) {
 			const uint32_t slot = slot_at(i);
 			size_t batch = 0;
-			if (i >= scalar_until && m_runtime.read_scalar_run && slot < m_program.srt_direct_reads.size() &&
+			if ((!pending_gpu_values || !gpu_word(slot)) && i >= scalar_until &&
+			    m_runtime.read_scalar_run && slot < m_program.srt_direct_reads.size() &&
 			    (!t_read_log || m_runtime.read_memory == LoggedOrdinaryRead)) {
 				const auto& first = m_program.srt_direct_reads[slot];
 				if (first.run_length > 1 && size_t(first.user_pair) + 1 < m_runtime.user_data.size()) {
@@ -1981,6 +2109,7 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 						const auto limit = std::min<size_t>({first.run_length, count - i,
 						                                    (4096 - (addr & 4095)) / 4});
 						for (; batch < limit && slot_at(i + batch) == slot + batch; ++batch) {
+							if (pending_gpu_values && gpu_word(slot + batch)) break;
 							const auto index = m_program.srt_direct_reads[slot + batch].result_slot;
 							if (m_program.srt_reads[slot + batch].flat_offset >= flat.size() ||
 							    (index < m_context.values.size() &&
@@ -2007,6 +2136,50 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 					}
 				}
 			}
+			if (gpu_word(slot)) {
+				const auto first = i;
+				// Resolve every CPU dependency once, in the original slot order.
+				// Clean nested tables can then use the same small coherent copy as
+				// direct runs, while GPU-written leaves keep their guest payload.
+				while (i < count && i - first < 16 && gpu_word(slot_at(i))) {
+					if (!refresh(slot_at(i))) return false;
+					++i;
+				}
+				const auto address_at = [&](size_t position) {
+					const auto lo = m_program.srt_reads[slot_at(position)].gpu_address_offset;
+					return uint64_t {flat[lo]} | (uint64_t {flat[lo + 1u]} << 32u);
+				};
+				for (size_t begin = first; begin < i;) {
+					const auto address = address_at(begin);
+					if (address == 0) { ++begin; continue; }
+					size_t end = begin + 1u;
+					while (end < i && address_at(end) == address + (end - begin) * 4u &&
+					       (address_at(end) >> 12u) == (address >> 12u)) ++end;
+					std::array<uint32_t, 16> words;
+					// A direct run already refused this exact proof above. Do not
+					// repeat it before deferring the same words.
+					if (!pending_gpu_values && begin >= scalar_until && SrtReadCapture::TryReadCleanWords(
+					        m_runtime, address, {words.data(), end - begin})) {
+						m_context.values.resize(m_program.evaluation_value_count);
+						for (size_t j = begin; j < end; ++j) {
+							const auto& read = m_program.srt_reads[slot_at(j)];
+							flat[read.flat_offset] = words[j - begin];
+							flat[read.gpu_address_offset] = flat[read.gpu_address_offset + 1u] = 0;
+							const auto index = read.value.ResolveInstruction()->EvaluationIndex(
+							    m_program.evaluation_value_count);
+							if (index >= m_context.values.size())
+								m_context.values.resize(m_program.evaluation_value_count);
+							m_context.values[index] = {words[j - begin], m_context.generation};
+						}
+					} else {
+						// Do not copy a later CPU-clean group before an earlier
+						// deferred fallback has had a chance to publish it.
+						pending_gpu_values = true;
+					}
+					begin = end;
+				}
+				continue;
+			}
 			if (!refresh(slot)) return false;
 			++i;
 		}
@@ -2015,14 +2188,11 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 	auto& active = m_scratch.active_sources;
 	if (m_program.control_flow.empty()) {
 		active.clear();
-		flat.resize(m_program.srt_reads.size());
-		return refresh_sequence(m_program.srt_reads.size(), [](size_t i) { return uint32_t(i); });
+		flat.resize(flat_words);
+		return completed(refresh_sequence(m_program.srt_reads.size(), [](size_t i) { return uint32_t(i); }));
 	}
 	// PC U59 determines active sources with the strict walker before a separate flat refresh.
 	// Keep this parity experiment confined to the relight program with verified descriptor provenance.
-	const bool pc_relight = m_program.shader_hash == 0xbcbcc6ba1e68c974ull &&
-	    DemonsPcRenderParity::Enabled() && m_runtime.read_specialization_memory != nullptr &&
-	    m_clean_evaluator != nullptr;
 	auto& visited = m_scratch.visited_blocks;
 	auto& reachable = m_scratch.reachable_blocks;
 	auto& pending = m_scratch.pending_blocks;
@@ -2076,8 +2246,8 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 		}
 		visited = path.reached;
 		active = path.active;
-		flat.assign(m_program.srt_reads.size(), 0u);
-		return refresh_sequence(path.slots.size(), [&](size_t i) { return path.slots[i]; });
+		flat.assign(flat_words, 0u);
+		return completed(refresh_sequence(path.slots.size(), [&](size_t i) { return path.slots[i]; }));
 	}
 	for (;;) {
 		reachable.assign(m_program.control_flow.size(), 0u);
@@ -2108,7 +2278,7 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 		if (m_clean_evaluator != nullptr) m_clean_evaluator->ResetUnknowns();
 		if (branch.has_value()) branch->ResetUnknowns();
 	}
-	flat.assign(m_program.srt_reads.size(), 0u);
+	flat.assign(flat_words, 0u);
 	if (m_program.sources_outside_blocks.size() == m_program.descriptor_sources.size()) {
 		active = m_program.sources_outside_blocks;
 	} else {
@@ -2132,7 +2302,7 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 		if (complete) return true;
 		// Retain the Android reachable-read fallback for unsupported inactive reads.
 		// Do not replace a descriptor with arbitrary words or change the guest condition.
-		flat.assign(m_program.srt_reads.size(), 0u);
+		flat.assign(flat_words, 0u);
 		m_reachable_blocks = &visited;
 		m_clean_evaluator->m_reachable_blocks = &visited;
 		ResetUnknowns();
@@ -2143,7 +2313,7 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 		const auto& slots = m_program.control_flow[index].srt_reads;
 		if (!refresh_sequence(slots.size(), [&](size_t i) { return slots[i]; })) return false;
 	}
-	return true;
+	return completed(true);
 }
 
 bool ValidateRuntimeValue(const ResourcePlan& program, Value value, RuntimeValueType type) {

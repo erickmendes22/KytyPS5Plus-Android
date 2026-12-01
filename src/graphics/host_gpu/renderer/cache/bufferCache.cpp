@@ -365,11 +365,15 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 	std::optional<uint64_t> publication_token;
 	if constexpr (async) {
 		static const bool track_publications = [] {
-			const char* value = std::getenv("KYTY_DS_GPU_ZERO_INDIRECT");
-			return value != nullptr && value[0] == '1' && value[1] == '\0';
+			const auto enabled = [](const char* name) {
+				const char* value = std::getenv(name);
+				return value != nullptr && value[0] == '1' && value[1] == '\0';
+			};
+			return enabled("KYTY_DS_GPU_ZERO_INDIRECT") || enabled("KYTY_DS_SRT_GPU_WORDS");
 		}();
         if (track_publications || DemonsIndirectWitness::Enabled()) {
 			BackingPublication publication;
+			publication.tick = m_scheduler.CurrentTick();
 			publication.ranges.reserve(copies.size());
 			for (const auto& copy: copies) {
 				publication.ranges.push_back({buffer_address + copy.srcOffset, copy.size});
@@ -1115,6 +1119,29 @@ Buffer* BufferCache::PeekVertexProducerBuffer(uint64_t address,uint64_t size){
     return b.IsInBounds(address,size)?&b:nullptr;
 }
 
+bool BufferCache::TryUseResidentSrtRange(uint64_t address, uint64_t size) {
+    uint64_t folded = 0;
+    if (!GuestGpu::IsGpuThread() || !m_scheduler.Active() || size == 0 || size > 64 ||
+        !Kernel::AddressFold::FoldSpan(address, size, &folded) ||
+        address >= Kernel::AddressFold::kFoldSize ||
+        !GuestRange {folded, size}.Valid() ||
+        !LibKernel::Memory::IsMappedRange(address, size)) return false;
+    const auto* owner = m_page_table.Find(folded >> PageTable::kPageBits);
+    if (owner == nullptr || !*owner) return false;
+    auto& buffer = m_slot_buffers[*owner];
+    if (buffer.is_deleted || !buffer.IsInBounds(folded, size) || !buffer.HasDeviceAddress() ||
+        m_texture_cache.HasCachedImageOverlap(folded, size) ||
+        HasPendingBackingPublication(folded, size) ||
+        m_memory_tracker.IsRegionCpuModified(folded, size)) return false;
+    // Low spans are identical with the shader's compile-time folding switch
+    // either on or off. Higher/shifted domains keep the CPU fallback.
+    // Existing draw/dispatch and transfer producers publish their writes to
+    // later shader reads. This uses that same BDA backing; a per-consumer
+    // barrier would unnecessarily end otherwise reusable render passes.
+    TouchBuffer(buffer);
+    return true;
+}
+
 BufferId BufferCache::FindBuffer(uint64_t vaddr, uint64_t size) {
 	vaddr = Kernel::AddressFold::Fold(vaddr); // guest -> host (kernel/addressFold.h)
 	if (vaddr == 0) {
@@ -1752,6 +1779,27 @@ bool BufferCache::HasPendingBackingPublication(uint64_t vaddr, uint64_t size) co
 			return range.address < end && vaddr < range.address + range.size;
 		});
 	});
+}
+
+void BufferCache::WaitPendingBackingPublication(uint64_t vaddr, uint64_t size) {
+	vaddr = Kernel::AddressFold::Fold(vaddr);
+	if (size == 0 || size > UINT64_MAX - vaddr) return;
+	uint64_t tick = 0;
+	{
+		const std::scoped_lock lock(m_pending_publication_mutex);
+		const uint64_t end = vaddr + size;
+		for (const auto& publication: m_pending_publications) {
+			if (std::ranges::any_of(publication.ranges, [&](const GuestRange& range) {
+				return range.address < end && vaddr < range.address + range.size;
+			})) tick = std::max(tick, publication.tick);
+		}
+	}
+	if (tick == 0) return;
+	// The callback removes its publication under the same mutex. Never hold it
+	// while waiting. Wait also submits an open producer tick; unrelated newer
+	// command buffers are not part of this backing-read dependency.
+	m_scheduler.Wait(tick);
+	m_scheduler.WaitPriorityOperations(tick);
 }
 
 nlohmann::json BufferCache::IndirectWitnessState(uint64_t address,uint64_t bytes){

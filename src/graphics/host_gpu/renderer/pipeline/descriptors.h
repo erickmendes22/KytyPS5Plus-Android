@@ -8,6 +8,7 @@
 #include "graphics/host_gpu/renderer/image/image.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
+#include "graphics/shader/recompiler/ir/passes/SrtGpuWordRuntime.h"
 #include "graphics/shader/shaderBindings.h"
 
 #include <cstdint>
@@ -54,6 +55,10 @@ struct PreparedBindings {
 	vk::DescriptorBufferInfo              shader_data_buffer;
 	vk::DescriptorBufferInfo              shared_memory;
 	std::vector<uint32_t>                 shader_data;
+    ShaderRecompiler::IR::SrtGpuWordBindings srt_gpu_words;
+    std::vector<uint32_t> srt_gpu_flat;
+    std::vector<GuestRange> srt_gpu_write_ranges;
+    bool srt_gpu_writers_known = true;
     struct BindlessPatch {
         uint32_t mapping_offset = 0, region = 0, count = 0;
     };

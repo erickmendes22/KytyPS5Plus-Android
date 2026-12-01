@@ -87,6 +87,9 @@ public:
 	// Returns the number of newly materialized cache pages.
 	[[nodiscard]] uint32_t MakeResident(uint64_t vaddr, uint64_t size);
 	[[nodiscard]] BufferId FindBuffer(uint64_t vaddr, uint64_t size);
+    // Direct SRT leaves reuse the existing guest BDA table only. No buffer
+    // discovery, upload, image publication or timeline wait is initiated here.
+    [[nodiscard]] bool TryUseResidentSrtRange(uint64_t address, uint64_t size);
     [[nodiscard]] Buffer* PeekVertexProducerBuffer(uint64_t address,uint64_t size);
     // F-only diagnostics. Both state and reference use existing owners only;
     // no FindBuffer/ObtainBuffer/upload/publication is initiated by the query.
@@ -149,6 +152,8 @@ public:
 	// While an asynchronous GPU readback is awaiting publication, the exact
 	// GPU-dirty ledger may be empty even though guest backing is still stale.
 	[[nodiscard]] bool HasPendingBackingPublication(uint64_t vaddr, uint64_t size) const;
+	// GPU thread: finish only overlapping queued publications, before reading backing.
+	void WaitPendingBackingPublication(uint64_t vaddr, uint64_t size);
 	// Bumped whenever bytes become GPU-written (GPU thread): a page seen without GPU-written
 	// bytes stays so while this is unchanged.
 	[[nodiscard]] uint64_t UnregisterEpoch() const noexcept { return m_unregister_epoch; }
@@ -314,6 +319,7 @@ private:
 	mutable std::shared_mutex                         m_gpu_modified_mutex;
 	struct BackingPublication {
 		uint64_t token = 0;
+		uint64_t tick = 0;
 		std::vector<GuestRange> ranges;
 	};
 	mutable std::mutex                                m_pending_publication_mutex;

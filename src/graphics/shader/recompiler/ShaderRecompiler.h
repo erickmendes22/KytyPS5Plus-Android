@@ -26,6 +26,8 @@ struct CompileOptions {
 	bool                        maintenance8_enabled       = false;
 	// Off until Vulkan descriptor indexing and shader/host binder are integrated.
 	bool                        bindless_images            = false;
+	// Only shader-only scalar SRT leaves in programs already using BDA.
+	bool                        gpu_srt_reads              = false;
 	ShaderDeviceFeatures        device_features {};
 	ShaderDeviceQuirks          device_quirks {};
 	const char*                 dump_label                 = nullptr;

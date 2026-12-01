@@ -60,7 +60,8 @@ struct SrtRuntime {
 	SrtMemoryReader           read_clean_memory = nullptr;
 	// Optional proof plus coherent copy of a mapped span of ordinary scalar loads.
 	SrtMemoryReader read_scalar_run = nullptr;
-	// Runtime representation changes invalidate memo entries before reuse.
+	// Explicit serial GPU-thread contract; compiled slots still accept CPU
+	// values when this is off, and old deferred snapshots are finalized at bind.
 	bool defer_gpu_srt_reads = false;
 };
 
@@ -144,6 +145,12 @@ public:
 	SrtRuntime ObservedRuntime();
 	// True when the runtime's ordinary reads copy host memory directly.
 	static bool ReadsHostMemory(const SrtRuntime& runtime);
+	// Preserve write-range exclusion metadata without fetching a deferred leaf.
+	static void CaptureDeferredRead(const SrtRuntime& runtime, uint64_t address, uint64_t bytes);
+	// Non-mutating grouped read with the original callback userdata, including
+	// capture/log wrappers. Success records the CPU values in the ordinary log.
+	static bool TryReadCleanWords(const SrtRuntime& runtime, uint64_t address,
+	                             std::span<uint32_t> values);
 
 private:
 	static bool ReadStrict(void* userdata, uint64_t address, std::span<uint32_t> values);
@@ -231,7 +238,7 @@ public:
 	bool Evaluate(Value value, uint32_t& result);
 	bool EvaluateDescriptor(uint32_t source, DescriptorValue& result);
 	// Refreshes reachable scalar reads and active descriptor sources in one walk.
-	bool RefreshFlatBuffer(std::vector<uint32_t>& flat);
+	bool RefreshFlatBuffer(std::vector<uint32_t>& flat, bool* has_deferred = nullptr);
 	[[nodiscard]] ResourcePlan::Scratch& WalkScratch() const { return m_scratch; }
 
 private:
@@ -243,6 +250,9 @@ private:
 	bool EvaluateWide(Value value, uint64_t& result,
 	                  const ResourcePlan::DirectAddressRead* direct = nullptr);
 	bool EvaluateDirectAddress(const ResourcePlan::DirectAddressRead& direct, uint64_t& result);
+	bool ResolveDirectAddress(const ResourcePlan::DirectAddressRead& direct,
+	                          uint64_t& base, uint64_t& address);
+	bool EvaluateGpuWordAddress(uint32_t slot, uint64_t& address, uint32_t& fallback);
 	bool ReadRawAddress(uint64_t base, uint64_t address, bool vector, uint64_t& result);
 	bool Arg(const Inst& inst, size_t index, uint64_t& result);
 	bool EvaluatePhi(const Inst& inst, uint64_t& result);

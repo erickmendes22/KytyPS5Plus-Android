@@ -28,6 +28,11 @@ struct RenderDepthInfo;
 class CommandBuffer;
 class CommandScheduler;
 
+// Stable scalar fallback for deferred SRT leaves; uses exactly the ordinary
+// materializer's coherent-read/zero policy without retaining a walker callback.
+bool ReadSrtScalarForBinding(uint64_t address, uint32_t& value);
+bool ReadSrtCleanForBinding(uint64_t address, std::span<uint32_t> values);
+
 namespace HW {
 class Context;
 class Shader;
