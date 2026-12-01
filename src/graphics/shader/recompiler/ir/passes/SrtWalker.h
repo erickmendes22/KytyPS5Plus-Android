@@ -59,7 +59,10 @@ struct SrtRuntime {
 	uint64_t                  indirect_args_address = 0;
 	// Optional non-mutating proof/read for exact coherent memo replay only.
 	SrtMemoryReader           read_clean_memory = nullptr;
-	// Optional proof plus coherent copy of a mapped span of ordinary scalar loads.
+	// Optional non-mutating proof plus coherent copy of mapped ordinary loads.
+	// Offer these run capabilities only when a successful proof makes replacing
+	// the individual ordinary callbacks observationally equivalent. A stateful
+	// reader must omit them or refuse any interval requiring its side effects.
 	SrtMemoryReader read_scalar_run = nullptr;
 	// Optional non-mutating copy of a mapped clean interval within one 4 KiB page.
 	// Unlike scalar runs, exact validation can include gaps between logged reads.
@@ -254,6 +257,7 @@ private:
 	bool EvaluateWide(Value value, uint64_t& result,
 	                  const ResourcePlan::DirectAddressRead* direct = nullptr);
 	bool EvaluateDirectAddress(const ResourcePlan::DirectAddressRead& direct, uint64_t& result);
+	bool CurrentDirectBase(const ResourcePlan::DirectAddressRead& direct, uint64_t& base) const;
 	size_t RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot, size_t count, size_t& attempted);
 	bool ReadRawAddress(uint64_t base, uint64_t address, bool vector, uint64_t& result);
 	bool Arg(const Inst& inst, size_t index, uint64_t& result);

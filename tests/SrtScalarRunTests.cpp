@@ -11,6 +11,9 @@
 #ifndef SRT_CAPTURE_RUN_CANDIDATE
 #define SRT_CAPTURE_RUN_CANDIDATE 1
 #endif
+#ifndef SRT_NESTED_RUN_CANDIDATE
+#define SRT_NESTED_RUN_CANDIDATE 1
+#endif
 
 namespace ScalarRunTests {
 using namespace Libs::Graphics::ShaderRecompiler::IR;
@@ -47,6 +50,48 @@ Program MakeProgram(uint32_t count, uint32_t stride) {
     return p;
 }
 
+Program MakeNestedProgram(uint32_t count, uint32_t stride, uint32_t parents, bool distinct = false) {
+    Program p;
+    p.stage = Libs::Graphics::ShaderType::Compute;
+    p.srt_plan_complete = p.resource_tracking_complete = true;
+    p.user_data_count = 2;
+    p.info.uses_flattened_srt = p.info.uses_dma = true;
+    p.memory_info.push_back({.kind = ResourceKind::ScalarAddress, .planning_only = true});
+    auto& block = AddValueBlock(p);
+    const auto emit = [&](ValueOpcode op, std::initializer_list<Value> args = {}) {
+        return Value(&block.AppendNewInst(op, args));
+    };
+    using Register = decltype(std::declval<Value>().ScalarRegister());
+    const auto root = emit(ValueOpcode::GetAddressResource, {
+        emit(ValueOpcode::GetUserData, {Value(Register(0))}),
+        emit(ValueOpcode::GetUserData, {Value(Register(1))})});
+    const auto load = [&](Value base, uint32_t offset) {
+        const auto value = emit(ValueOpcode::LoadAddressU32, {base, Value(offset), Value(0u), Value(true)});
+        value.Instruction()->SetFlags(MemoryFlags{.index = 0});
+        return value;
+    };
+    const auto table = emit(ValueOpcode::GetSrtResource);
+    const auto retain = [&](Value value) {
+        const auto slot = uint32_t(p.srt_reads.size());
+        p.srt_reads.push_back({value, slot});
+        emit(ValueOpcode::ReferenceU32, {emit(ValueOpcode::ReadConst, {table, Value(slot)})});
+    };
+    const auto low = load(root, 0), high = load(root, 4);
+    if (parents & 1u) retain(low);
+    if (parents & 2u) retain(high);
+    const auto common = emit(ValueOpcode::GetAddressResource, {low, high});
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto base = distinct ? emit(ValueOpcode::GetAddressResource, {load(root, 0), load(root, 4)}) : common;
+        retain(load(base, i * stride));
+    }
+    DescriptorSource descriptor;
+    descriptor.dword_count = 4;
+    descriptor.dwords = {Value(0x300000u), Value(0u), Value(256u), Value(0u)};
+    p.descriptor_sources.push_back(descriptor);
+    p.info.buffers.push_back({.source = 0});
+    return p;
+}
+
 struct Reader {
     std::array<uint32_t, 2> user{0x100000u, 0};
     uint64_t base = 0x100000u;
@@ -54,6 +99,7 @@ struct Reader {
     uint64_t dirty = 0, image = 0, pending = 0, unmapped = 0;
     uint64_t ordinary = 0, narrow = 0, broad = 0, broad_ok = 0, maps = 0, publishes = 0;
     bool stateful = false;
+    bool mutate_user_data = false, mutate_user_on_publish = false;
     static inline thread_local Reader* current = nullptr;
     bool Range(uint64_t addr, uint64_t size) const {
         return size != 0 && addr >= base && size <= sizeof(bytes) &&
@@ -79,9 +125,11 @@ struct Reader {
             Contains(addr, values.size_bytes(), r.image)) {
             ++r.publishes;
             r.dirty = r.image = 0;
+            if (r.mutate_user_on_publish) r.user[0] += 64u;
         }
         const bool ok = r.Copy(addr, values);
         if (r.stateful) for (auto& word : r.bytes) word += 13;
+        if (r.mutate_user_data) r.user[0] += 4u;
         return ok;
     }
     static bool ProofImpl(void* data, uint64_t addr, std::span<uint32_t> values, bool broad) {
@@ -116,9 +164,9 @@ struct Reader {
         auto result = SrtRuntime{.user_data = user, .read_memory = Ordinary, .userdata = this,
             .read_specialization_memory = Ordinary, .mapped = Mapped,
             .read_branch_memory = Ordinary, .read_clean_memory = Proof,
-            .read_scalar_run = stateful ? nullptr : Narrow};
+            .read_scalar_run = stateful || mutate_user_data ? nullptr : Narrow};
 #if SRT_WIDE_RUN_CANDIDATE
-        result.read_clean_run = wide && !stateful ? Broad : nullptr;
+        result.read_clean_run = wide && !stateful && !mutate_user_data ? Broad : nullptr;
 #else
         (void)wide;
 #endif
@@ -361,6 +409,199 @@ void ObservedFunctional() {
         SRT_CAPTURE_RUN_CANDIDATE);
 }
 
+void NestedFunctional() {
+    uint64_t checked = 0, reference_reads = 0, candidate_reads = 0, successful = 0;
+    for (uint32_t count : {2u, 4u, 8u, 16u, 64u})
+    for (uint32_t stride : {4u, 8u, 16u, 64u})
+    for (uint32_t parents : {0u, 1u, 2u, 3u}) {
+        auto program = MakeNestedProgram(count, stride, parents);
+        auto plan = ExtractResourcePlan(program);
+        for (bool captured : {false, true})
+        for (bool logging : {false, true})
+        for (uint32_t draw = 0; draw < 4; ++draw)
+        for (uint32_t mode = 0; mode < 5; ++mode) {
+            plan.capture_specialization_reads = captured;
+            Reader reference, candidate;
+            reference.Reset(draw, 0);
+            const uint64_t table = reference.base + 4096u + (draw & 1u) * 4000u;
+            reference.bytes[0] = uint32_t(table);
+            reference.bytes[1] = uint32_t(table >> 32u);
+            candidate = reference;
+            const uint64_t middle = table + (count / 2u) * stride;
+            if (mode == 1) reference.dirty = candidate.dirty = middle;
+            if (mode == 2) reference.image = candidate.image = middle + 4u;
+            if (mode == 3) reference.unmapped = candidate.unmapped = middle;
+            // A reader with side effects supplies no pure run capability.
+            if (mode == 4) reference.stateful = candidate.stateful = true;
+            ResourceSnapshot a, b;
+            ResourceSpecialization va, vb;
+            SrtReadLog la, lb;
+            const auto run = [&](Reader& memory, bool batching, auto& snapshot, auto& variant, auto& log) {
+                auto runtime = memory.Runtime(batching);
+                if (!batching) { runtime.read_scalar_run = nullptr; runtime.read_clean_run = nullptr; }
+                if (!logging) return MaterializeResources(plan, runtime, snapshot, variant);
+                ScopedSrtReadLog scope(log, runtime, true);
+                return MaterializeResources(plan, scope.Runtime(), snapshot, variant);
+            };
+            const bool oka = run(reference, false, a, va, la);
+            const bool okb = run(candidate, true, b, vb, lb);
+            Check(oka == okb && Same(a, b) && va == vb && reference.bytes == candidate.bytes &&
+                      reference.publishes == candidate.publishes,
+                  "nested grouping changed order, pointer generation, publication or output");
+            // Existing root-UD narrow runs may coalesce the two pointer fields.
+            // Captured runs and nested fields must retain the original log.
+            if (logging && captured)
+                Check(SameLog(la, lb), "nested capture changed semantic log entries");
+            reference_reads += reference.ordinary;
+            candidate_reads += candidate.ordinary;
+            successful += candidate.broad_ok;
+            ++checked;
+        }
+    }
+
+    // Distinct retained pointer expressions must not be merged because they
+    // happened to return the same address in a previous invocation.
+    for (bool distinct : {false, true}) {
+        auto program = MakeNestedProgram(8, 16, 3, distinct);
+        auto plan = ExtractResourcePlan(program);
+        const auto& first = plan.srt_direct_reads[2];
+        Check(distinct || !SRT_NESTED_RUN_CANDIDATE || first.clean_run_length == 8,
+              "nested group did not compile the shared pointer identity");
+        Check(!distinct || first.clean_run_length == 1,
+              "nested group merged distinct pointer expressions");
+    }
+
+    // Evaluate low and high under separate reader contexts first. Neither
+    // completed context can be treated as the current walker's memo.
+    for (uint32_t clean_parent : {1u, 2u, 3u}) {
+        auto program = MakeNestedProgram(8, 16, 3);
+        auto plan = ExtractResourcePlan(program);
+        plan.capture_specialization_reads = true;
+        for (uint32_t i = 0; i < 2; ++i) {
+            const bool clean = ((clean_parent >> i) & 1u) != 0;
+            plan.srt_clean_slots[i] = clean;
+            auto* inst = plan.srt_reads[i].value.ResolveInstruction();
+            auto flags = inst->Flags<SrtReadFlags>();
+            flags.clean = clean;
+            inst->SetFlags(flags);
+        }
+        // The extracted plan keeps this table and the retained instruction's
+        // policy consistent. Recompile the structural groups after marking it.
+        CompileSrtWalker(plan);
+        Reader reference, candidate;
+        reference.Reset(clean_parent, 0);
+        reference.bytes[0] = uint32_t(reference.base + 4096u);
+        reference.bytes[1] = uint32_t(reference.base >> 32u);
+        candidate = reference;
+        const auto runtime = [&](Reader& memory, bool batching) {
+            auto r = memory.Runtime(batching);
+            if (!batching) { r.read_scalar_run = nullptr; r.read_clean_run = nullptr; }
+            r.read_specialization_memory = +[](void* data, uint64_t address, std::span<uint32_t> out) {
+                auto& m = *static_cast<Reader*>(data);
+                if (!Reader::Ordinary(data, address, out)) return false;
+                if (address == m.base) out[0] += 4096u;
+                return true;
+            };
+            return r;
+        };
+        ResourceSnapshot a, b;
+        ResourceSpecialization va, vb;
+        const bool oka = MaterializeResources(plan, runtime(reference, false), a, va);
+        const bool okb = MaterializeResources(plan, runtime(candidate, true), b, vb);
+        Check(oka && okb && Same(a, b) && va == vb,
+              "nested group borrowed another reader context's pointer");
+    }
+    std::printf("nested-run checked=%llu reference_callbacks=%llu candidate_callbacks=%llu broad=%llu candidate=%d\n",
+        static_cast<unsigned long long>(checked), static_cast<unsigned long long>(reference_reads),
+        static_cast<unsigned long long>(candidate_reads), static_cast<unsigned long long>(successful),
+        SRT_NESTED_RUN_CANDIDATE);
+}
+
+void MemoStateFunctional() {
+    uint32_t checked = 0;
+    for (uint32_t stride : {4u, 16u})
+    for (uint32_t state = 0; state < 12; ++state) {
+        auto program = MakeNestedProgram(8, stride, 0);
+        auto plan = ExtractResourcePlan(program);
+        Reader reference, candidate;
+        reference.Reset(state, 0);
+        const uint64_t table = reference.base + 4096u;
+        reference.bytes[0] = uint32_t(table);
+        reference.bytes[1] = uint32_t(table >> 32u);
+        candidate = reference;
+        SrtReadLog la, lb;
+        std::vector<uint32_t> a, b;
+        std::vector<std::pair<uint64_t, uint64_t>> ra, rb;
+        const auto run = [&](Reader& memory, bool batch, auto& flat, auto& log, auto& ranges) {
+            auto runtime = memory.Runtime(batch);
+            if (!batch) { runtime.read_scalar_run = nullptr; runtime.read_clean_run = nullptr; }
+            ScopedSrtReadLog logging(log, runtime, true);
+            SrtReadCapture capture(logging.Runtime(), ranges);
+            ResourcePlan::Scratch scratch;
+            SrtWalker walker(plan, scratch, capture.ObservedRuntime());
+            auto& context = scratch.evaluation_contexts.front();
+            context.values.resize(plan.evaluation_value_count);
+            context.unknown_epoch = table + 128u;
+            const auto& first = plan.srt_direct_reads[0];
+            auto& low = context.values[first.low_slot];
+            auto& high = context.values[first.high_slot];
+            const auto generation = context.generation;
+            if (state == 0 || state == 1 || state >= 3) low = {table, generation};
+            if (state == 0 || state == 2 || state >= 3) high = {table >> 32u, generation};
+            if (state == 3) low = {table + 4096u, generation - 4u};
+            if (state == 4) high = {1u, generation - 4u};
+            if (state == 5) low.generation = generation | 1u;
+            if (state == 6) high.generation = generation | 1u;
+            if (state == 7) low = {context.unknown_epoch, generation | 2u};
+            if (state == 8) high = {context.unknown_epoch, generation | 2u};
+            if (state >= 9) {
+                auto& other = scratch.evaluation_contexts.emplace_back();
+                other.session = &walker;
+                other.read_policy = 1u;
+                other.generation = generation;
+                other.values.resize(plan.evaluation_value_count);
+                other.values[first.low_slot] = {table + 4096u, generation};
+                other.values[first.high_slot] = {0u, generation};
+                if (state != 10) low = {};
+                if (state != 11) high = {};
+            }
+            return walker.RefreshFlatBuffer(flat);
+        };
+        const bool oka = run(reference, false, a, la, ra);
+        const bool okb = run(candidate, true, b, lb, rb);
+        Check(oka == okb && a == b && SameLog(la, lb) && ra == rb,
+              "nested group used partial, stale, Visiting, Unknown or foreign-context memo");
+        ++checked;
+    }
+    for (uint32_t parents : {0u, 1u, 2u, 3u})
+    for (bool captured : {false, true})
+    for (bool on_publish : {false, true}) {
+        auto program = MakeNestedProgram(8, 16, parents);
+        auto plan = ExtractResourcePlan(program);
+        plan.capture_specialization_reads = captured;
+        Reader reference, candidate;
+        reference.Reset(parents, 0);
+        reference.bytes[0] = uint32_t(reference.base + 4096u);
+        reference.bytes[1] = uint32_t(reference.base >> 32u);
+        reference.mutate_user_data = !on_publish;
+        reference.mutate_user_on_publish = on_publish;
+        if (on_publish) reference.dirty = reference.base;
+        candidate = reference;
+        ResourceSnapshot a, b;
+        ResourceSpecialization va, vb;
+        auto runtime = reference.Runtime(false);
+        runtime.read_scalar_run = nullptr;
+        const bool oka = MaterializeResources(plan, runtime, a, va);
+        const bool okb = MaterializeResources(plan, candidate.Runtime(true), b, vb);
+        Check(oka == okb && Same(a, b) && va == vb && reference.user == candidate.user &&
+                  (on_publish || reference.ordinary == candidate.ordinary) &&
+                  reference.publishes == candidate.publishes,
+              "nested grouping changed callback-induced userdata mutation or refusal order");
+        ++checked;
+    }
+    std::printf("nested-memo-state checked=%u candidate=%d\n", checked, SRT_NESTED_RUN_CANDIDATE);
+}
+
 void Benchmark() {
     for (uint32_t count : {1u, 16u, 64u, 128u})
     for (uint32_t stride : {4u, 16u, 64u}) {
@@ -402,5 +643,7 @@ int main(int argc, char** argv) {
     MaterializationRegressionMain();
     ScalarRunTests::Functional();
     ScalarRunTests::ObservedFunctional();
+    ScalarRunTests::NestedFunctional();
+    ScalarRunTests::MemoStateFunctional();
     return 0;
 }

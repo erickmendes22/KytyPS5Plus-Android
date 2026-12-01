@@ -1040,10 +1040,18 @@ void CompileSrtWalker(ResourcePlan& program) {
 				direct.user_pair = reg - program.user_data_base;
 		}
 	}
+	const auto same_base = [](const auto& first, const auto& next) {
+		if (first.inst == nullptr || next.inst == nullptr) return false;
+		if (first.user_pair != UINT32_MAX && first.user_pair == next.user_pair) return true;
+		// Equal memo indices denote the same retained low/high instructions,
+		// not merely addresses that happened to match in an earlier refresh.
+		return first.low_slot != UINT32_MAX && first.high_slot != UINT32_MAX &&
+		       first.low_slot == next.low_slot && first.high_slot == next.high_slot;
+	};
 	for (size_t i = program.srt_direct_reads.size(); i > 1; --i) {
 		auto& prev = program.srt_direct_reads[i - 2];
 		const auto& next = program.srt_direct_reads[i - 1];
-		if (prev.user_pair != UINT32_MAX && prev.user_pair == next.user_pair &&
+		if (same_base(prev, next) &&
 		    prev.relative + 4 == next.relative)
 			prev.run_length = std::min<unsigned>(16, 1u + next.run_length);
 	}
@@ -1052,12 +1060,13 @@ void CompileSrtWalker(ResourcePlan& program) {
 	// Bound both scan work and read amplification; this is never a page cache.
 	for (size_t i = 0; i < program.srt_direct_reads.size(); ++i) {
 		auto& first = program.srt_direct_reads[i];
-		if (first.user_pair == UINT32_MAX) continue;
+		if (first.inst == nullptr || (first.user_pair == UINT32_MAX &&
+		    (first.low_slot == UINT32_MAX || first.high_slot == UINT32_MAX))) continue;
 		int64_t previous = first.relative;
 		const auto end = std::min(program.srt_direct_reads.size(), i + 128u);
 		for (size_t j = i + 1; j < end; ++j) {
 			const auto& next = program.srt_direct_reads[j];
-			if (next.user_pair != first.user_pair || next.relative < previous + 4 ||
+			if (!same_base(first, next) || next.relative < previous + 4 ||
 			    next.relative - previous > 64 || next.relative - first.relative > 4092) break;
 			++first.clean_run_length;
 			previous = next.relative;
@@ -1512,6 +1521,27 @@ bool SrtWalker::EvaluateDirectAddress(const ResourcePlan::DirectAddressRead& dir
 	const auto base = ((high << 32u) | static_cast<uint32_t>(low)) & AddressMask;
 	if (!AddSignedAddress(base & ~uint64_t {3}, direct.relative, address)) return false;
 	return ReadRawAddress(base, address, false, result);
+}
+
+bool SrtWalker::CurrentDirectBase(const ResourcePlan::DirectAddressRead& direct, uint64_t& base) const {
+	uint64_t low = 0, high = 0;
+	if (direct.user_pair != UINT32_MAX && size_t(direct.user_pair) + 1u < m_runtime.user_data.size()) {
+		low = m_runtime.user_data[direct.user_pair];
+		high = m_runtime.user_data[direct.user_pair + 1u];
+	} else {
+		// Do not evaluate a pointer to enable batching. Both halves must already
+		// be completed in this precise context and generation. Unknown, visiting,
+		// stale and another EXEC/reader context retain the original scalar path.
+		if (!m_active_mask.IsEmpty() || direct.low_slot >= m_context.values.size() ||
+		    direct.high_slot >= m_context.values.size()) return false;
+		const auto& lo = m_context.values[direct.low_slot];
+		const auto& hi = m_context.values[direct.high_slot];
+		if (lo.generation != m_context.generation || hi.generation != m_context.generation) return false;
+		low = lo.value;
+		high = hi.value;
+	}
+	base = ((high << 32u) | static_cast<uint32_t>(low)) & AddressMask;
+	return true;
 }
 
 bool SrtWalker::ReadRawAddress(uint64_t base, uint64_t address, bool vector, uint64_t& result) {
@@ -2122,11 +2152,8 @@ bool SrtWalker::EvaluateDescriptor(uint32_t source, DescriptorValue& result) {
 size_t SrtWalker::RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot,
                                 size_t count, size_t& attempted) {
 	const auto& first = m_program.srt_direct_reads[slot];
-	if (first.clean_run_length > first.run_length &&
-	    size_t(first.user_pair) + 1 < m_runtime.user_data.size()) {
-		const auto pair = first.user_pair;
-		const uint64_t base = ((uint64_t(m_runtime.user_data[pair + 1]) << 32) |
-		                       m_runtime.user_data[pair]) & AddressMask;
+	uint64_t base = 0;
+	if (first.clean_run_length > first.run_length && CurrentDirectBase(first, base)) {
 		uint64_t address = 0;
 		if (base >= GUEST_MEMORY_MIN &&
 		    AddSignedAddress(base & ~uint64_t{3}, first.relative, address)) {
@@ -2150,14 +2177,17 @@ size_t SrtWalker::RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot,
 			std::array<uint32_t, 1024> words;
 			if (batch >= 2) ::Libs::Graphics::UfcPerf::NoteFastPath(
 			    ::Libs::Graphics::UfcPerf::FastPath::SrtMissWideAttempts);
-			if (batch >= 2 && mapped && mapped(address, bytes) &&
+			if (batch >= 2 && SrtReadCapture::CanBatchOrdinaryReads(m_runtime) &&
+			    mapped && mapped(address, bytes) &&
 			    m_runtime.read_clean_run(m_runtime.userdata, address, {words.data(), bytes / 4u})) {
 				::Libs::Graphics::UfcPerf::NoteFastPath(::Libs::Graphics::UfcPerf::FastPath::SrtMissWideReads);
 				::Libs::Graphics::UfcPerf::NoteFastPath(::Libs::Graphics::UfcPerf::FastPath::SrtMissWideWords, bytes / 4u);
 				::Libs::Graphics::UfcPerf::NoteFastPath(::Libs::Graphics::UfcPerf::FastPath::SrtMissWideFields, batch);
 				m_context.values.resize(m_program.evaluation_value_count);
-				NoteUserDataRead(pair);
-				NoteUserDataRead(pair + 1u);
+				if (first.user_pair != UINT32_MAX) {
+					NoteUserDataRead(first.user_pair);
+					NoteUserDataRead(first.user_pair + 1u);
+				}
 				const bool captured = SrtReadCapture::CapturesOrdinaryReads(m_runtime);
 				for (size_t j = 0; j < batch; ++j) {
 					const auto& read = m_program.srt_direct_reads[slot + j];
@@ -2168,13 +2198,14 @@ size_t SrtWalker::RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot,
 					flat[m_program.srt_reads[slot + j].flat_offset] = word;
 				}
 				if (t_read_log) {
+					const bool scalar_log = captured || first.user_pair == UINT32_MAX;
 					// Preserve the old narrow reader's <=64-byte access
 					// groups. Splitting every contiguous field into its
 					// own entry would overflow the exact-log entry budget.
 					for (size_t j = 0; j < batch;) {
 						const auto relative = m_program.srt_direct_reads[slot + j].relative;
 						size_t n = 1;
-						while (!captured && n < 16 && j + n < batch &&
+						while (!scalar_log && n < 16 && j + n < batch &&
 						       m_program.srt_direct_reads[slot + j + n].relative == relative + int64_t(n * 4u)) ++n;
 						const auto offset = uint64_t(relative - first.relative);
 						LogAccess(SrtReadLog::Kind::Mapped, address + offset, nullptr, n * 4u, true);
@@ -2245,16 +2276,16 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 		}
 		return evaluator.Evaluate(read.value, flat[read.flat_offset]);
 	};
-	// Only batch consecutive, reachable ordinary reads. Strict/captured reads use
-	// their original callbacks. A failed proof changes no memo or descriptor.
+	// Only batch consecutive, reachable ordinary reads. Capture observers keep
+	// the original semantic ranges; strict readers retain their callbacks.
+	// A failed proof changes no memo or descriptor.
 	const auto refresh_sequence = [&](size_t count, auto slot_at) {
 		size_t scalar_until = 0;
 		size_t clean_until = 0;
 		for (size_t i = 0; i < count;) {
 			const uint32_t slot = slot_at(i);
 			if (i >= clean_until && m_runtime.read_clean_run && m_runtime.mapped &&
-			    slot < m_program.srt_direct_reads.size() &&
-			    SrtReadCapture::CanBatchOrdinaryReads(m_runtime)) {
+			    slot < m_program.srt_direct_reads.size()) {
 				const auto& first = m_program.srt_direct_reads[slot];
 				if (first.clean_run_length > first.run_length) {
 					const auto bound = std::min<size_t>(first.clean_run_length, count - i);
@@ -2267,13 +2298,10 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 				}
 			}
 			size_t batch = 0;
-			if (i >= scalar_until && m_runtime.read_scalar_run && slot < m_program.srt_direct_reads.size() &&
-			    SrtReadCapture::CanBatchOrdinaryReads(m_runtime)) {
+			if (i >= scalar_until && m_runtime.read_scalar_run && slot < m_program.srt_direct_reads.size()) {
 				const auto& first = m_program.srt_direct_reads[slot];
-				if (first.run_length > 1 && size_t(first.user_pair) + 1 < m_runtime.user_data.size()) {
-					const auto pair = first.user_pair;
-					const uint64_t base = ((uint64_t(m_runtime.user_data[pair + 1]) << 32) |
-					                       m_runtime.user_data[pair]) & AddressMask;
+				uint64_t base = 0;
+				if (first.run_length > 1 && CurrentDirectBase(first, base)) {
 					uint64_t addr = 0;
 					if (base >= GUEST_MEMORY_MIN && AddSignedAddress(base & ~uint64_t{3}, first.relative, addr)) {
 						const auto limit = std::min<size_t>({first.run_length, count - i,
@@ -2286,10 +2314,13 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 								break;
 						}
 						std::array<uint32_t, 16> words;
-						if (batch >= 2 && m_runtime.read_scalar_run(m_runtime.userdata, addr, {words.data(), batch})) {
+						if (batch >= 2 && SrtReadCapture::CanBatchOrdinaryReads(m_runtime) &&
+						    m_runtime.read_scalar_run(m_runtime.userdata, addr, {words.data(), batch})) {
 							m_context.values.resize(m_program.evaluation_value_count);
-							NoteUserDataRead(pair);
-							NoteUserDataRead(pair + 1u);
+							if (first.user_pair != UINT32_MAX) {
+								NoteUserDataRead(first.user_pair);
+								NoteUserDataRead(first.user_pair + 1u);
+							}
 							const bool captured = SrtReadCapture::CapturesOrdinaryReads(m_runtime);
 							for (size_t j = 0; j < batch; ++j) {
 								const auto index = m_program.srt_direct_reads[slot + j].result_slot;
@@ -2298,7 +2329,7 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 								flat[m_program.srt_reads[slot + j].flat_offset] = words[j];
 							}
 							if (t_read_log) {
-								if (captured) {
+								if (captured || first.user_pair == UINT32_MAX) {
 									// Captured refresh used one DWORD per callback before
 									// batching. Keep its log and admission budget unchanged.
 									for (size_t j = 0; j < batch; ++j) {
