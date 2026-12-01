@@ -762,37 +762,116 @@ uint8_t ArithmeticArity(ValueOpcode opcode) {
 
 } // namespace
 
-void CompileSrtArithmeticProgram(ResourcePlan& program) {
+namespace {
+
+void CompileSrtProgram(ResourcePlan& program, bool scalar) {
 	using Arithmetic = SrtArithmeticProgram;
+	using Kind = Arithmetic::Node::Kind;
 	program.srt_arithmetic = {};
 	if (program.evaluation_value_count > Arithmetic::MaxSlots ||
 	    program.value_storage.size() > Arithmetic::MaxSlots) return;
-	size_t count = 0;
-	for (const auto& inst: program.value_storage)
-		if (ArithmeticArity(inst.GetOpcode()) == inst.NumArgs() && inst.NumArgs() != 0) ++count;
-	if (count < 2 || count > Arithmetic::MaxNodes) return;
 	Arithmetic compiled;
-	compiled.nodes.reserve(count);
 	std::vector<uint16_t> indices(program.evaluation_value_count, Arithmetic::NoNode);
+	std::vector<uint8_t> direct_flat(scalar ? program.evaluation_value_count : 0);
+	if (scalar) for (const auto& direct: program.srt_direct_reads)
+		if (direct.inst && direct.result_slot < direct_flat.size()) direct_flat[direct.result_slot] = 1;
+	size_t potential = 0, operations = 0;
+	bool has_nested_read = false;
+	for (const auto& inst: program.value_storage) {
+		const auto op = inst.GetOpcode();
+		if (ArithmeticArity(op) != 0 && ArithmeticArity(op) == inst.NumArgs()) {
+			++operations; ++potential;
+		} else if (scalar && (op == ValueOpcode::CompositeExtractU64 || op == ValueOpcode::CompositeExtractU32x2)) {
+			++operations; ++potential;
+		} else if (scalar && (op == ValueOpcode::GetUserData || op == ValueOpcode::GetShaderBase)) {
+			++potential;
+		} else if (scalar && op == ValueOpcode::LoadAddressU32 &&
+		           inst.EvaluationIndex(program.evaluation_value_count) < direct_flat.size() &&
+		           !direct_flat[inst.EvaluationIndex(program.evaluation_value_count)] &&
+		           IsRawRead(program, inst) && inst.Flags<SrtReadFlags>().clean == 0u) {
+			++potential; has_nested_read = true;
+		}
+	}
+	if (!has_nested_read && operations < 2) return;
+	if (potential > Arithmetic::MaxNodes) {
+		// Extra scalar/UD nodes must never evict a pure program that 802 could
+		// retain. Reject only the extension, before any runtime reader is called.
+		if (scalar) CompileSrtProgram(program, false);
+		return;
+	}
+	compiled.nodes.reserve(potential);
 	std::unordered_map<const Inst*, uint32_t> owned;
 	owned.reserve(program.value_storage.size());
 	for (const auto& inst: program.value_storage) {
 		const auto slot = inst.EvaluationIndex(program.evaluation_value_count);
-		// Extraction seals every index before compiling; an unsealed caller gets
-		// the original evaluator instead of a partial program.
 		if (slot >= indices.size()) return;
 		owned.emplace(&inst, slot);
-		const auto arity = ArithmeticArity(inst.GetOpcode());
-		if (arity == 0 || arity != inst.NumArgs()) continue;
-		indices[slot] = static_cast<uint16_t>(compiled.nodes.size());
-		auto& node = compiled.nodes.emplace_back();
-		node.instruction = &inst;
-		node.memo = slot;
-		node.arity = arity;
 	}
-	for (auto& node: compiled.nodes) {
+	// Decode only structure. Address operands remain live and are evaluated in
+	// precisely the old reader order (low, high, offset). No memory probe or
+	// condition is evaluated here, and no guest value survives a refresh.
+	for (const auto& inst: program.value_storage) {
+		Arithmetic::Node node;
+		node.instruction = &inst;
+		node.memo = owned.at(&inst);
+		node.arity = ArithmeticArity(inst.GetOpcode());
+		std::array<Value, 4> args;
+		if (node.arity != 0 && node.arity == inst.NumArgs()) {
+			for (uint8_t i = 0; i < node.arity; ++i) args[i] = inst.Arg(i);
+			node.benefit = 1;
+		} else if (scalar && inst.GetOpcode() == ValueOpcode::GetUserData && inst.NumArgs() == 1 &&
+		           inst.Arg(0).GetType() == Type::ScalarReg) {
+			node.kind = Kind::UserData;
+			node.arity = 0;
+			node.operands[0].immediate = RegIndex(inst.Arg(0).ScalarRegister());
+		} else if (scalar && inst.GetOpcode() == ValueOpcode::GetShaderBase && inst.NumArgs() == 0) {
+			node.kind = Kind::ShaderBase;
+			node.arity = 0;
+		} else if (scalar && inst.GetOpcode() == ValueOpcode::LoadAddressU32 && inst.NumArgs() >= 2 &&
+		           IsRawRead(program, inst) && inst.Flags<SrtReadFlags>().clean == 0u) {
+			// RefreshFlatBuffer already decodes these roots directly (and may batch
+			// them). Retaining a second recipe for that path only adds cold work.
+			if (direct_flat[node.memo]) continue;
+			const auto* handle = inst.Arg(0).ResolveInstruction();
+			if (!handle || handle->GetOpcode() != ValueOpcode::GetAddressResource ||
+			    handle->NumArgs() != 2) continue;
+			node.kind = Kind::AddressRead;
+			node.arity = 3;
+			node.benefit = 2;
+			args = {handle->Arg(0), handle->Arg(1), inst.Arg(1), Value{}};
+			node.operands[3].immediate = static_cast<uint64_t>(
+			    static_cast<int64_t>(static_cast<int32_t>(
+			        program.memory_info[inst.Flags<SrtReadFlags>().index].offset)) & ~int64_t{3});
+		} else if (scalar && (inst.GetOpcode() == ValueOpcode::CompositeExtractU64 ||
+		            inst.GetOpcode() == ValueOpcode::CompositeExtractU32x2) && inst.NumArgs() == 2) {
+			const auto component = inst.Arg(1).Resolve();
+			if (!component.IsImmediate() || component.GetType() != Type::U32 || component.U32() >= 2) continue;
+			node.benefit = 1;
+			node.operands[2].immediate = component.U32();
+			if (inst.GetOpcode() == ValueOpcode::CompositeExtractU64) {
+				node.kind = Kind::PackedExtract;
+				node.arity = 1;
+				args[0] = inst.Arg(0);
+			} else {
+				const auto* source = inst.Arg(0).ResolveInstruction();
+				if (!source || source->NumArgs() != 2) continue;
+				if (source->GetOpcode() == ValueOpcode::CompositeConstructU32x2) {
+					node.kind = Kind::Alias;
+					node.arity = 1;
+					args[0] = source->Arg(component.U32());
+				} else if (source->GetOpcode() == ValueOpcode::IAddCarry32) {
+					node.kind = Kind::CarryExtract;
+					node.arity = 2;
+					args[0] = source->Arg(0);
+					args[1] = source->Arg(1);
+				} else continue;
+			}
+		} else continue;
+		// Decode each operand while its structural recipe is still on the stack;
+		// keep no temporary graph or second vector of Value objects.
+		bool valid = true;
 		for (uint8_t i = 0; i < node.arity; ++i) {
-			const auto value = node.instruction->Arg(i).Resolve();
+			const auto value = args[i].Resolve();
 			auto& operand = node.operands[i];
 			if (value.IsImmediate()) {
 				switch (value.GetType()) {
@@ -802,16 +881,26 @@ void CompileSrtArithmeticProgram(ResourcePlan& program) {
 					case Type::U32: operand.immediate = value.U32(); break;
 					case Type::U64: operand.immediate = value.U64(); break;
 					case Type::F32: operand.immediate = std::bit_cast<uint32_t>(value.F32Value()); break;
-					default: node.arity = 0; break;
+					default: valid = false; break;
 				}
 			} else {
-				const auto* inst = value.TryInstruction();
-				const auto found = owned.find(inst);
-				if (found == owned.end()) { node.arity = 0; break; }
-				operand.instruction = inst;
-				operand.node = indices[found->second] != Arithmetic::NoNode
-				    ? indices[found->second] : Arithmetic::Boundary;
+				const auto* input = value.TryInstruction();
+				if (input == nullptr || !owned.contains(input)) { valid = false; break; }
+				operand.instruction = input;
+				operand.node = Arithmetic::Boundary;
 			}
+		}
+		if (!valid) continue;
+		if (compiled.nodes.size() >= Arithmetic::MaxNodes) return;
+		indices[node.memo] = static_cast<uint16_t>(compiled.nodes.size());
+		compiled.nodes.push_back(node);
+	}
+	for (auto& node: compiled.nodes) {
+		for (uint8_t i = 0; i < node.arity; ++i) {
+			auto& operand = node.operands[i];
+			if (operand.node != Arithmetic::Boundary) continue;
+			const auto index = indices[owned.at(operand.instruction)];
+			if (index != Arithmetic::NoNode) operand.node = index;
 		}
 	}
 	std::vector<uint8_t> states(compiled.nodes.size());
@@ -820,12 +909,13 @@ void CompileSrtArithmeticProgram(ResourcePlan& program) {
 		if (states[index] == 1) return Arithmetic::MaxDepth + 1;
 		if (states[index] == 2) return node.depth;
 		states[index] = 1;
-		uint8_t result = node.arity != 0 ? 1 : 0;
-		for (uint8_t i = 0; i < node.arity; ++i) {
+		uint8_t result = node.kind != Kind::Invalid ? 1 : 0;
+		if (result != 0) for (uint8_t i = 0; i < node.arity; ++i) {
 			const auto child = node.operands[i].node;
 			if (child >= compiled.nodes.size()) continue;
 			const auto child_depth = self(self, child);
 			result = std::max<uint8_t>(result, std::min<unsigned>(Arithmetic::MaxDepth + 1, child_depth + 1));
+			node.benefit = std::min<unsigned>(2, node.benefit + compiled.nodes[child].benefit);
 		}
 		states[index] = 2;
 		return node.depth = result;
@@ -841,12 +931,18 @@ void CompileSrtArithmeticProgram(ResourcePlan& program) {
 				if (child.depth == 0 || child.depth > Arithmetic::MaxDepth) operand.node = Arithmetic::Boundary;
 			}
 		}
-		if (node.depth >= 2 && node.depth <= Arithmetic::MaxDepth) {
+		if (node.benefit >= 2 && node.depth != 0 && node.depth <= Arithmetic::MaxDepth) {
 			compiled.roots[node.memo] = i;
 			any = true;
 		}
 	}
 	if (any) program.srt_arithmetic = std::move(compiled);
+}
+
+} // namespace
+
+void CompileSrtArithmeticProgram(ResourcePlan& program) {
+	CompileSrtProgram(program, true);
 }
 
 void CompileSrtWalker(ResourcePlan& program) {
@@ -1043,7 +1139,7 @@ SrtWalker::SrtWalker(const ResourcePlan& program, const SrtRuntime& runtime,
 
 // The renderer installs read_clean_memory for the exact coherent DS path in
 // control mode on the GPU thread. It scopes this optimization; it does not make
-// the other readers pure. Every reader remains an original-evaluator boundary.
+// any reader pure. Compiled scalar addresses call the original reader in order.
 SrtWalker::SrtWalker(const ResourcePlan& program, ResourcePlan::Scratch& scratch, const SrtRuntime& runtime,
                      SrtWalker* clean_evaluator)
     : m_program(program), m_scratch(scratch), m_runtime(runtime), m_clean_evaluator(clean_evaluator),
@@ -1812,11 +1908,44 @@ bool SrtWalker::EvaluateArithmetic(uint16_t root, uint64_t& result) {
 		const auto& node = *frame.node;
 		if (frame.next == node.arity) {
 			uint64_t value = 0;
-			if (!EvaluateInstWithOperands(*node.instruction, value,
-			        [&](size_t index, uint64_t& out) {
-				        out = frame.operands[index];
-				        return true;
-			        })) return fail();
+			using Kind = Arithmetic::Node::Kind;
+			switch (node.kind) {
+				case Kind::Arithmetic:
+					if (!EvaluateInstWithOperands(*node.instruction, value,
+					        [&](size_t index, uint64_t& out) {
+						        out = frame.operands[index];
+						        return true;
+					        })) return fail();
+					break;
+				case Kind::UserData: {
+					const auto reg = node.operands[0].immediate;
+					if (reg < m_program.user_data_base || reg - m_program.user_data_base >= m_runtime.user_data.size())
+						return fail();
+					value = m_runtime.user_data[reg - m_program.user_data_base];
+					NoteUserDataRead(reg - m_program.user_data_base);
+					break;
+				}
+				case Kind::ShaderBase: value = m_runtime.shader_base; break;
+				case Kind::AddressRead: {
+					const uint64_t base = ((frame.operands[1] << 32u) |
+					                      static_cast<uint32_t>(frame.operands[0])) & AddressMask;
+					const auto relative = std::bit_cast<int64_t>(node.operands[3].immediate) +
+					    static_cast<int64_t>(static_cast<uint32_t>(frame.operands[2]) & ~3u);
+					uint64_t address = 0;
+					if (!AddSignedAddress(base & ~uint64_t{3}, relative, address) ||
+					    !ReadRawAddress(base, address, false, value)) return fail();
+					break;
+				}
+				case Kind::PackedExtract:
+					value = static_cast<uint32_t>(frame.operands[0] >> (node.operands[2].immediate * 32u));
+					break;
+				case Kind::CarryExtract:
+					value = static_cast<uint32_t>((uint64_t(static_cast<uint32_t>(frame.operands[0])) +
+					    static_cast<uint32_t>(frame.operands[1])) >> (node.operands[2].immediate * 32u));
+					break;
+				case Kind::Alias: value = frame.operands[0]; break;
+				default: return fail();
+			}
 			// EvaluateWide owns the root's visiting/completion transition.
 			if (depth == 1) { result = value; return true; }
 			auto& memo = m_context.values[node.memo];
@@ -1849,7 +1978,7 @@ bool SrtWalker::EvaluateArithmetic(uint16_t root, uint64_t& result) {
 		    (memo.generation == (m_context.generation | 2u) && memo.value == m_context.unknown_epoch))
 			return fail();
 		memo.generation = m_context.generation | 1u;
-		// Compilation proved this entire pure region fits MaxDepth before any
+		// Compilation proved this entire compiled region fits MaxDepth before any
 		// callback can run. Unsupported/deeper children are ordinary boundaries.
 		frames[depth].node = &child;
 		frames[depth].next = 0;

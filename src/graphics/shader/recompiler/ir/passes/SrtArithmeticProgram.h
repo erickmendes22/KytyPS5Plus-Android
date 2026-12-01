@@ -30,14 +30,20 @@ struct SrtArithmeticProgram {
 		uint16_t node = Immediate;
 	};
 	struct Node {
+		enum class Kind : uint8_t { Arithmetic, UserData, ShaderBase, AddressRead,
+		                            PackedExtract, CarryExtract, Alias, Invalid };
 		const Inst* instruction = nullptr;
 		std::array<Operand, 4> operands {};
 		uint32_t memo = 0;
 		uint8_t arity = 0;
 		uint8_t depth = 0;
+		Kind kind = Kind::Arithmetic;
+		uint8_t benefit = 0;
 	};
-	// Only roots with at least two pure operations are installed here. Shared
-	// children remain separate nodes and retain their normal memo semantics.
+	// Reads keep the original coherent callback and memo. Only their immutable
+	// address decoding is compiled. Conditional/EXEC/Phi nodes remain ordinary
+	// evaluator boundaries, so no speculative reader can run ahead of its guard.
+	// Only roots eliminating at least two decoding steps are installed here.
 	std::vector<uint16_t> roots;
 	std::vector<Node> nodes;
 

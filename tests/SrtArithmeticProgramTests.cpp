@@ -58,17 +58,21 @@ struct Event {
 struct Reader {
 	std::array<uint32_t, 4> user {0x100000u, 0, 3, 1};
 	std::vector<Event> events;
-	uint32_t calls = 0, fail_at = 0;
-	bool mutate = false, log = true;
+	uint32_t calls = 0, fail_at = 0, mapped_calls = 0, unmapped_every = 0;
+	bool mutate = false, log = true, zero_words = false;
+	uint64_t change_address = UINT64_MAX;
+	uint32_t change_delta = 0;
 	static thread_local Reader* current;
 	template<uint8_t Kind>
 	static bool Read(void* data, uint64_t address, std::span<uint32_t> words) {
 		auto& reader = *static_cast<Reader*>(data);
 		const bool ok = ++reader.calls != reader.fail_at;
 		if (ok) {
-			for (uint32_t i = 0; i < words.size(); ++i)
-				words[i] = 0x200000u + static_cast<uint32_t>((address + 4u * i) & 0xfffu) +
+			for (uint32_t i = 0; i < words.size(); ++i) {
+				words[i] = reader.zero_words ? 0u : 0x200000u + static_cast<uint32_t>((address + 4u * i) & 0xfffu) +
 				           (reader.mutate ? reader.calls * 4u : 0u);
+				if (address + 4u * i == reader.change_address) words[i] += reader.change_delta;
+			}
 		}
 		if (reader.log) reader.events.push_back({address, static_cast<uint32_t>(words.size_bytes()), Kind,
 		    ok, ok ? std::vector<uint32_t>(words.begin(), words.end()) : std::vector<uint32_t>{}});
@@ -76,8 +80,10 @@ struct Reader {
 		return ok;
 	}
 	static bool Mapped(uint64_t address, uint64_t bytes) {
-		if (current->log) current->events.push_back({address, static_cast<uint32_t>(bytes), 0, true, {}});
-		return true;
+		++current->mapped_calls;
+		const bool ok = current->unmapped_every == 0 || current->mapped_calls % current->unmapped_every != 0;
+		if (current->log) current->events.push_back({address, static_cast<uint32_t>(bytes), 0, ok, {}});
+		return ok;
 	}
 	SrtRuntime Runtime(bool clean = true) {
 		current = this;
@@ -360,6 +366,132 @@ void TestArithmeticAndLimits() {
 		(void)oversized.User(0);
 	oversized.Seal();
 	Check(oversized.plan.srt_arithmetic.nodes.empty(), "slot budget did not preserve fallback");
+	// New UD/read recipes cannot consume the budget of a valid 802 arithmetic
+	// program. Only the extension is rejected when these nodes exceed MaxNodes.
+	Fixture crowded;
+	auto root = crowded.User(2);
+	for (uint32_t i = 0; i < 32; ++i) root = crowded.Add(root, Value(i));
+	for (uint32_t i = 0; i < 1000; ++i) (void)crowded.User(0);
+	crowded.results = {root};
+	crowded.Seal();
+	Check(crowded.plan.srt_arithmetic.nodes.size() == 32 &&
+	          crowded.plan.srt_arithmetic.Root(root.Instruction()->EvaluationIndex(
+	              crowded.plan.evaluation_value_count)) != SrtArithmeticProgram::NoNode,
+	      "scalar extension evicted an existing pure program at its node budget");
+	Reader crowded_reader;
+	const auto crowded_result = EvaluateSequence(crowded, crowded_reader, true, false);
+	Check(crowded_result.values == std::vector<std::pair<bool, uint32_t>>{{true, 499u}},
+	      "pure budget fallback changed an arithmetic value");
+}
+
+// Loads, address arithmetic and descriptor assembly are exercised together.
+// Every draw changes current inputs; nothing in the test reuses stale bytes.
+Fixture ScalarFixture(bool compiled, uint32_t leaves, uint32_t levels, bool select, bool clean) {
+	Fixture f;
+	const auto user = f.User(0);
+	const auto dynamic = f.Emit(ValueOpcode::ShiftLeftLogical32,
+	    {f.Emit(ValueOpcode::BitwiseAnd32, {f.User(2), Value(31u)}), Value(2u)});
+	const auto carry = f.Emit(ValueOpcode::IAddCarry32, {user, dynamic});
+	const auto low = f.Emit(ValueOpcode::CompositeExtractU32x2, {carry, Value(0u)});
+	const auto high = f.Emit(ValueOpcode::CompositeExtractU32x2, {carry, Value(1u)});
+	const auto packed = f.Emit(ValueOpcode::CompositeConstructU64, {low, high});
+	const auto base = f.Emit(ValueOpcode::CompositeExtractU64, {packed, Value(0u)});
+	const auto shared = f.Read(base);
+	for (uint32_t i = 0; i < leaves; ++i) {
+		auto value = shared;
+		for (uint32_t j = 0; j < levels; ++j) {
+			auto offset = f.Add(dynamic, Value(i * 64u + j * 4u));
+			if (select && j == 0) offset = f.Emit(ValueOpcode::SelectU32,
+			    {f.User(3), offset, f.Add(offset, Value(8u))});
+			value = f.Read(f.Add(value, offset), clean && ((i + j) % 3u == 0));
+		}
+		f.plan.srt_reads.push_back({value, i});
+		if (i % 16u == 0) {
+			DescriptorSource source;
+			source.dwords = {f.Emit(ValueOpcode::BitwiseAnd32, {value, Value(0xfffffffcu)}),
+			                 Value(0u), Value(64u), Value(0u)};
+			source.dword_count = 4;
+			const auto source_index = static_cast<uint32_t>(f.plan.descriptor_sources.size());
+			f.plan.descriptor_sources.push_back(source);
+			f.plan.info.buffers.push_back({.source = source_index});
+		}
+	}
+	f.plan.requires_specialization_memory = clean || select;
+	f.plan.capture_specialization_reads = clean;
+	f.Seal(compiled);
+	return f;
+}
+
+void TestScalarRecipes() {
+	uint64_t calls = 0, comparisons = 0;
+	for (const bool select: {false, true}) for (const bool clean: {false, true})
+		for (const uint32_t leaves: {1u, 8u, 32u}) {
+			auto original = ScalarFixture(false, leaves, 3, select, clean);
+			auto compiled = ScalarFixture(true, leaves, 3, select, clean);
+			for (uint32_t draw = 0; draw < 40; ++draw) {
+				Reader a, b;
+				a.user[0] = b.user[0] = 0x100000u + draw * 4096u;
+				a.user[2] = b.user[2] = draw;
+				a.user[3] = b.user[3] = draw & 1u;
+				a.mutate = b.mutate = true;
+				a.fail_at = b.fail_at = draw % 5 == 1 ? 1u : draw % 5 == 2 ? leaves * 3u : 0u;
+				a.unmapped_every = b.unmapped_every = draw % 5 == 3 ? 3u : 0u;
+				a.zero_words = b.zero_words = draw % 5 == 4;
+				ResourceSnapshot sa, sb;
+				ResourceSpecialization va, vb;
+				const bool oka = MaterializeResources(original.plan, a.Runtime(), sa, va);
+				const bool okb = MaterializeResources(compiled.plan, b.Runtime(), sb, vb);
+				Check(oka == okb && SameSnapshot(sa, sb) && va == vb && a.events == b.events &&
+				          a.calls == b.calls && a.user == b.user && a.mapped_calls == b.mapped_calls,
+				      "scalar recipe changed whole materialization, current bytes, failure or callback order");
+				calls += b.calls;
+				++comparisons;
+			}
+		}
+	std::printf("Scalar recipes: comparisons=%llu callbacks=%llu (cold/warm, branches, strict, late failure, valid zero, unmapped)\n",
+	    static_cast<unsigned long long>(comparisons), static_cast<unsigned long long>(calls));
+}
+
+void TestScalarPhiAndMissing() {
+	const auto make = [](bool compiled, bool cycle) {
+		Fixture f;
+		const auto left = f.Read(f.Add(f.User(0), Value(16u)));
+		const auto right = f.Read(f.Add(f.User(0), Value(32u)));
+		const auto phi = f.Emit(ValueOpcode::Phi);
+		phi.Instruction()->SetFlags(Type::U32);
+		phi.Instruction()->AddPhiOperand(nullptr, left);
+		phi.Instruction()->AddPhiOperand(nullptr, cycle ? f.Add(phi, Value(1u)) : right);
+		f.plan.control_phi_predecessors[phi.Instruction()] = {1, 2};
+		const auto final = f.Read(f.Add(phi, f.Add(f.User(2), Value(4u))));
+		f.plan.srt_reads = {{final, 0}};
+		f.plan.control_flow.resize(4);
+		f.plan.control_flow[0] = {.condition = f.User(3), .successors = {1, 2}};
+		f.plan.control_flow[1].successors = {3};
+		f.plan.control_flow[2].successors = {3};
+		f.plan.control_flow[3].srt_reads = {0};
+		f.results = {final};
+		f.Seal(compiled);
+		return f;
+	};
+	for (const bool cycle: {false, true}) for (const uint32_t branch: {0u, 1u})
+		for (const uint32_t count: {0u, 1u, 3u, 4u}) {
+			auto original = make(false, cycle), compiled = make(true, cycle);
+			Reader a, b;
+			a.user[3] = b.user[3] = branch;
+			a.mutate = b.mutate = true;
+			auto ra = a.Runtime(), rb = b.Runtime();
+			ra.user_data = ra.user_data.first(count);
+			rb.user_data = rb.user_data.first(count);
+			ResourceSnapshot sa, sb;
+			ResourceSpecialization va, vb;
+			Reader::current = &a;
+			const bool oka = MaterializeResources(original.plan, ra, sa, va);
+			Reader::current = &b;
+			const bool okb = MaterializeResources(compiled.plan, rb, sb, vb);
+			Check(oka == okb && SameSnapshot(sa, sb) && va == vb && a.events == b.events &&
+			          a.calls == b.calls && a.user == b.user,
+			      "Phi reachability, cycles or missing userdata changed");
+		}
 }
 
 void Benchmark() {
@@ -421,8 +553,11 @@ int main(int argc, char** argv) {
 	TestControlAndActiveMask();
 	TestReentryBudget();
 	TestArithmeticAndLimits();
+	TestScalarRecipes();
+	TestScalarPhiAndMissing();
 	std::puts("SrtArithmeticProgramTests: all cases passed");
 	if (argc > 1 && std::string_view(argv[1]) == "--benchmark") Benchmark();
+	return 0;
 }
 
 // The same focused typed-IR linkage as ResourceMaterializationTests, without
