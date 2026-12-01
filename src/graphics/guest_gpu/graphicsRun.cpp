@@ -792,9 +792,9 @@ static void PollSrtMemo() {
 	if (ds_perf) Log::WriteToConsoleAndLog(std::string(line) + "\n");
 	else Common::PerfStats::EmitLine(line);
 	if (ds_perf) {
-		std::snprintf(line, sizeof(line), "[DS_MEMO_ADMISSION] skips=%llu cooldown_skips=%llu cooldown_hits=%llu",
+		std::snprintf(line, sizeof(line), "[DS_MEMO_ADMISSION] skips=%llu cooldown_skips=%llu cooldown_hits=%llu retained=%llu",
 		    static_cast<unsigned long long>(stats.admission_skips), static_cast<unsigned long long>(stats.cooldown_skips),
-		    static_cast<unsigned long long>(stats.cooldown_hits));
+		    static_cast<unsigned long long>(stats.cooldown_hits), static_cast<unsigned long long>(stats.retained));
 		Log::WriteToConsoleAndLog(std::string(line) + "\n");
 	}
 	if (stats.rebase_fail != 0) {

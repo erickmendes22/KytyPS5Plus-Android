@@ -1441,11 +1441,13 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 	};
 
 	bool capture_indirect_reads = false;
+	plan.resource_uses_dispatch_counts = false;
 	plan.descriptor_sources.reserve(program.descriptor_sources.size());
 	for (const auto& source: program.descriptor_sources) {
 		auto& target          = plan.descriptor_sources.emplace_back();
 		target.dword_count    = source.dword_count;
 		target.indirect_descriptor = source.indirect_descriptor;
+		plan.resource_uses_dispatch_counts |= source.UsesDispatchCount();
 		if (target.indirect_descriptor.has_value()) {
 			plan.requires_specialization_memory = true;
 			capture_indirect_reads = true;
@@ -1709,12 +1711,11 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 	     runtime.read_specialization_memory == nullptr)) {
 		return false;
 	}
-	const auto uses_workgroup_count = [](const DescriptorSource& source) {
-		return source.indirect_descriptor && source.indirect_descriptor->workgroup_axis != UINT32_MAX;
-	};
+	const bool read_dispatch_counts = runtime.indirect_args_address != 0u &&
+	    program.resource_uses_dispatch_counts;
 	const bool capture_reads = program.capture_specialization_reads || !program.source_reads.empty() ||
-	    (runtime.indirect_args_address != 0u &&
-	     std::ranges::any_of(program.descriptor_sources, uses_workgroup_count));
+	    (read_dispatch_counts && std::ranges::any_of(program.descriptor_sources,
+	                                               &DescriptorSource::UsesDispatchCount));
 	auto& reads = snapshot.specialization_reads;
 	reads = program.source_reads;
 	SrtReadCapture capture {runtime, reads};
@@ -1729,10 +1730,10 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 	}
 	const auto active = std::span<const uint8_t>(scratch.active_sources);
 	std::array<uint32_t, 3> workgroup_counts {};
-	if (runtime.indirect_args_address != 0u) {
+	if (read_dispatch_counts) {
 		for (uint32_t source = 0; source < program.descriptor_sources.size(); ++source) {
 			if ((!active.empty() && !active[source]) ||
-			    !uses_workgroup_count(program.descriptor_sources[source])) continue;
+			    !program.descriptor_sources[source].UsesDispatchCount()) continue;
 			const ScopedSpecializationSite site("dispatch-args");
 			if ((runtime.indirect_args_address & 3u) != 0u ||
 			    !ReadTable(runtime.indirect_args_address, sizeof(workgroup_counts), 0u,

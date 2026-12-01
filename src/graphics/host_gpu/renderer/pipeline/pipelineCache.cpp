@@ -515,10 +515,20 @@ struct PipelineCache::ProgramCache {
 		Permutation* FindPermutation(const ShaderRecompiler::IR::SrtRuntime& runtime,
 		                             uint32_t push_data_cursor) {
 			if constexpr (HasCalls) {
+				memo.InvalidateOutput();
 				EXIT_IF(!ShaderRecompiler::IR::MaterializeResources(
 				    resource_plan, runtime, resources, specialization));
 			} else {
-				EXIT_IF(!memo.Materialize(resource_plan, runtime, resources, specialization));
+				using Output = ShaderRecompiler::IR::ResourceMemo::Output;
+				static const bool retain_output = [] {
+					const char* value = std::getenv("KYTY_DS_SRT_RETAIN_OUTPUT");
+					return value == nullptr || std::strcmp(value, "0") != 0;
+				}();
+				// This one shader's reconciliation mutates the current flattened SRT.
+				const bool retain = retain_output && runtime.read_clean_memory != nullptr &&
+				    resource_plan.shader_hash != DemonsMaterialScalarPolicy::Shader;
+				EXIT_IF(!memo.Materialize(resource_plan, runtime, resources, specialization,
+				                          retain ? Output::Retain : Output::Copy));
 			}
 			return MatchPermutation<HasCalls>(push_data_cursor);
 		}
@@ -1343,6 +1353,7 @@ struct PipelineCache::ProgramCache {
 		if (outcome != WalkFan::Outcome::Accepted) {
 			return false;
 		}
+		entry.memo.InvalidateOutput();
 		std::swap(entry.resources, job.resources);
 		std::swap(entry.specialization, job.specialization);
 		if (WalkFan::Shadow()) {

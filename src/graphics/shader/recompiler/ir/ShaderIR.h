@@ -805,6 +805,10 @@ struct DescriptorSource {
 	uint32_t                     dword_count = 0;
 	std::optional<IndirectDescriptor> indirect_descriptor;
 
+	[[nodiscard]] bool UsesDispatchCount() const {
+		return indirect_descriptor && indirect_descriptor->workgroup_axis != UINT32_MAX;
+	}
+
 	bool operator==(const DescriptorSource& other) const = default;
 };
 
@@ -907,6 +911,8 @@ struct ResourcePlan {
 	// Only extracted plans can narrow the exact key. Retained GetUserData
 	// instructions include both sides of branches and descriptor address inputs.
 	uint64_t                      resource_user_data_mask = UINT64_MAX;
+	// Hand-built plans keep dispatch inputs unless extraction proves they are unused.
+	bool                          resource_uses_dispatch_counts = true;
 	std::list<Inst>                     value_storage;
 	std::vector<MemoryInfo>             memory_info;
 	std::vector<DescriptorSource>       descriptor_sources;

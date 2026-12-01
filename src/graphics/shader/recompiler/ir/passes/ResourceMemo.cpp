@@ -26,6 +26,7 @@ std::atomic<uint64_t> g_rebased {0};     // hits whose value sources changed (ba
 std::atomic<uint64_t> g_rebase_fail {0}; // hits that could not be rebased: walked
 std::atomic<bool>     g_rebase {true};
 std::atomic<uint64_t> g_admission_skips{0}, g_cooldown_skips{0}, g_cooldown_hits{0};
+std::atomic<uint64_t> g_retained{0};
 
 // KYTY_SRT_MEMO_TRACE: per differing key word (user data 0..63, 64 = shader base, 65 = dispatch
 // inputs, 66 = user-data size) how many misses differed there from the closest entry.
@@ -164,7 +165,8 @@ ResourceMemo::Stats ResourceMemo::TakeStats() {
 	        .rebase_fail = g_rebase_fail.exchange(0, std::memory_order_relaxed),
 	        .admission_skips = g_admission_skips.exchange(0, std::memory_order_relaxed),
 	        .cooldown_skips = g_cooldown_skips.exchange(0, std::memory_order_relaxed),
-	        .cooldown_hits = g_cooldown_hits.exchange(0, std::memory_order_relaxed)};
+	        .cooldown_hits = g_cooldown_hits.exchange(0, std::memory_order_relaxed),
+	        .retained = g_retained.exchange(0, std::memory_order_relaxed)};
 }
 
 std::string ResourceMemo::TakeMissReport() {
@@ -327,7 +329,9 @@ void ResourceMemo::Forget(uint32_t index) {
 }
 
 bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runtime,
-                               ResourceSnapshot& snapshot, ResourceSpecialization& specialization) {
+                               ResourceSnapshot& snapshot, ResourceSpecialization& specialization,
+                               Output output) {
+	const auto last_output = std::exchange(m_retained_slot, NoSlot);
 	// Linked call sources read their code through source_reads, outside the log.
 	// F needs the actual address-to-value read log for this draw; rebasing a
 	// previous snapshot would preserve values but make its addresses stale.
@@ -337,6 +341,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	}
 	// Rebase on/off changes the key layout: start over when it flips.
 	const bool exact = runtime.read_clean_memory != nullptr;
+	const bool retain = exact && output == Output::Retain;
 	const bool rebase = !exact && g_rebase.load(std::memory_order_relaxed);
 	if (!m_classified || rebase != m_rebase || exact != m_exact) {
 		m_classes    = rebase ? ClassifyUserData(plan) : UserDataClasses {};
@@ -383,14 +388,23 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		if (used != present) user_data_mask = used;
 	}
 	const ExactMemoKey exact_key {runtime.user_data, runtime.shader_base,
-	                             runtime.indirect_args_address, runtime.workgroup_counts, user_data_mask};
-	if (exact) m_hash = exact_key.Hash();
-	else BuildKey(runtime);
+	                             plan.resource_uses_dispatch_counts ? runtime.indirect_args_address : 0u,
+	                             plan.resource_uses_dispatch_counts ? runtime.workgroup_counts : std::span<const uint32_t>{},
+	                             user_data_mask};
 	uint32_t slot = NoSlot;
-	if (const auto found = m_index.find(m_hash); found != m_index.end() &&
-	    (exact ? exact_key.Matches(m_entries[found->second].key)
-	           : m_entries[found->second].key == m_key)) {
-		slot = found->second;
+	const bool matches_retained_key = retain && last_output < m_entries.size() &&
+	                                  exact_key.Matches(m_entries[last_output].key);
+	if (matches_retained_key) {
+		slot = last_output;
+		m_hash = m_entries[slot].hash;
+	} else {
+		if (exact) m_hash = exact_key.Hash();
+		else BuildKey(runtime);
+		if (const auto found = m_index.find(m_hash); found != m_index.end() &&
+		    (exact ? exact_key.Matches(m_entries[found->second].key)
+		           : m_entries[found->second].key == m_key)) {
+			slot = found->second;
+		}
 	}
 	if (slot != NoSlot) {
 		auto& entry = m_entries[slot];
@@ -407,13 +421,17 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		if (memory_free || SrtReadLogMatches(entry.log, runtime, &entry.clean_replay,
 		                                    exact_key.IsProjected() ? &refused : nullptr)) {
 			entry.clean_refusals = 0;
-			snapshot       = entry.snapshot;
-			specialization = entry.specialization;
+			if (!matches_retained_key) {
+				snapshot       = entry.snapshot;
+				specialization = entry.specialization;
+			}
 			// The snapshot carries all user data, including words the walk did not read.
 			if (!exact || exact_key.IsProjected())
 				snapshot.user_data.assign(runtime.user_data.begin(), runtime.user_data.end());
 			const auto rebased = exact ? RebaseResult::Same : Rebase(plan, runtime, entry, snapshot);
 			if (rebased != RebaseResult::Failed) {
+				if (retain) m_retained_slot = slot;
+				if (matches_retained_key) Bump(g_retained);
 				entry.referenced = true;
 				Bump(g_hits);
 				if (exact) {
@@ -511,6 +529,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	entry.specialization = specialization;
 	entry.referenced     = false;
 	entry.clean_refusals = 0;
+	if (retain) m_retained_slot = slot;
 	if (!m_classes.Empty()) {
 		// The raw values of the value sources this walk produced, to rebase from on a hit.
 		entry.value_active.assign(plan.active_sources().begin(), plan.active_sources().end());

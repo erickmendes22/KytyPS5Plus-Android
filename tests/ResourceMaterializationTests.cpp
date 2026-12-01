@@ -366,7 +366,7 @@ void TestExactMemoAdmissionAndCooldown() {
   ResourceMemo::SetEnabled(false);
 }
 
-void TestExactMemoProjectsResourceUserData() {
+void TestExactMemoProjectsResourceUserData(bool retain) {
   using namespace Libs::Graphics::ShaderRecompiler::IR;
 
   uint32_t tables[2]{0x11111111u, 0x22222222u};
@@ -405,13 +405,14 @@ void TestExactMemoProjectsResourceUserData() {
       },
       .project_exact_user_data = true};
   ResourceMemo memo;
+  const auto output = retain ? ResourceMemo::Output::Retain : ResourceMemo::Output::Copy;
   ResourceSnapshot snapshot;
   ResourceSpecialization spec;
   ResourceMemo::SetEnabled(true);
   (void)ResourceMemo::TakeStats();
   const auto check = [&](uint32_t expected, bool walks) {
     const auto ordinary = state.ordinary;
-    Check(memo.Materialize(plan, runtime, snapshot, spec), "projected exact memo failed");
+    Check(memo.Materialize(plan, runtime, snapshot, spec, output), "projected exact memo failed");
     Check(state.ordinary == ordinary + static_cast<uint32_t>(walks),
           "projected exact memo performed the wrong walk");
     Check(snapshot.flattened_srt == std::vector<uint32_t>{expected}, "projected exact memo used stale bytes");
@@ -445,6 +446,20 @@ void TestExactMemoProjectsResourceUserData() {
   const auto stats = ResourceMemo::TakeStats();
   Check(stats.hits == 4 && stats.stale == 4 && stats.misses == 2 && stats.uncached == 1,
         "projected key confused used and unused SGPR changes");
+  Check(stats.retained == (retain ? 2u : 0u), "reused outputs after a different materialization");
+
+  memo.InvalidateOutput();
+  snapshot.flattened_srt[0] = 0xDEADBEEFu;
+  check(0, false);
+  Check(ResourceMemo::TakeStats().retained == 0, "reused a replaced output");
+
+  ResourceMemo::SetEnabled(false);
+  tables[0] = 0x33333333u;
+  check(tables[0], true);
+  ResourceMemo::SetEnabled(true);
+  tables[0] = 0;
+  check(0, false);
+  Check(ResourceMemo::TakeStats().retained == 0, "uncached materialization did not invalidate retention");
 
   const auto register_plan = UserDataBufferPlan();
   ResourceMemo register_memo;
@@ -454,7 +469,7 @@ void TestExactMemoProjectsResourceUserData() {
     user[3] = i;
     ResourceSnapshot direct;
     ResourceSpecialization direct_spec;
-    Check(register_memo.Materialize(register_plan, runtime, snapshot, spec) &&
+    Check(register_memo.Materialize(register_plan, runtime, snapshot, spec, output) &&
               MaterializeResources(register_plan, runtime, direct, direct_spec) &&
               snapshot.buffers == direct.buffers && snapshot.user_data == direct.user_data && spec == direct_spec,
           "register-only memo did not reproduce the current draw");
@@ -464,6 +479,92 @@ void TestExactMemoProjectsResourceUserData() {
   const auto register_stats = ResourceMemo::TakeStats();
   Check(register_stats.misses == 1 && register_stats.hits == 23,
         "register-only memo missed when only an unused SGPR changed");
+  Check(register_stats.retained == (retain ? 23u : 0u), "memory-free outputs were not retained");
+  ResourceMemo::SetEnabled(false);
+}
+
+void TestExactMemoDispatchDependencies() {
+  using namespace Libs::Graphics::ShaderRecompiler::IR;
+  Program program;
+  program.stage = Libs::Graphics::ShaderType::Compute;
+  program.srt_plan_complete = true;
+  program.resource_tracking_complete = true;
+  AddValueBlock(program);
+  const auto independent = ExtractResourcePlan(program);
+
+  const auto reader = +[](void*, uint64_t address, std::span<uint32_t> words) {
+    std::memcpy(words.data(), reinterpret_cast<const void*>(address), words.size_bytes());
+    return true;
+  };
+  std::array<uint32_t, 3> group1{1, 1, 1}, group2{2, 1, 1};
+  SrtRuntime runtime{.read_specialization_memory = reader,
+                     .mapped = +[](uint64_t, uint64_t) { return true; },
+                     .read_clean_memory = reader};
+  ResourceSnapshot snapshot;
+  ResourceSpecialization specialization;
+  ResourceMemo memo;
+  const auto keep = ResourceMemo::Output::Retain;
+  ResourceMemo::SetEnabled(true);
+  (void)ResourceMemo::TakeStats();
+  Check(!independent.resource_uses_dispatch_counts, "constant plan must omit dispatch inputs");
+  runtime.workgroup_counts = group1;
+  Check(memo.Materialize(independent, runtime, snapshot, specialization, keep), "first dispatch failed");
+  runtime.workgroup_counts = group2;
+  Check(memo.Materialize(independent, runtime, snapshot, specialization, keep), "sized dispatch failed");
+  runtime.indirect_args_address = reinterpret_cast<uint64_t>(group1.data());
+  Check(memo.Materialize(independent, runtime, snapshot, specialization, keep), "indirect dispatch failed");
+  auto counts = ResourceMemo::TakeStats();
+  Check(counts.misses == 1 && counts.retained == 2 && snapshot.specialization_reads.empty(),
+        "dispatch inputs unused by the plan changed its key or triggered a read");
+
+  alignas(32) std::array<uint32_t, 16> images{};
+  for (uint32_t i = 0; i < 2; ++i) {
+    images[i * 8] = 0x1000u + i * 0x100u;
+    images[i * 8 + 1] = static_cast<uint32_t>(Libs::Graphics::Prospero::BufferFormat::k32Float) << 20u;
+    images[i * 8 + 3] = Libs::Graphics::DstSel(4, 5, 6, 7) |
+        (static_cast<uint32_t>(Libs::Graphics::Prospero::ImageType::kColor2D) << 28u);
+  }
+  const auto pointer = reinterpret_cast<uint64_t>(images.data());
+  program.descriptor_sources.push_back({.dwords = {Value(static_cast<uint32_t>(pointer)),
+      Value(static_cast<uint32_t>(pointer >> 32u))}, .dword_count = 2});
+  DescriptorSource root;
+  root.dword_count = 8;
+  root.dwords.fill(Value(0u));
+  auto& table = root.indirect_descriptor.emplace();
+  table.workgroup_axis = 0u;
+  table.table_stride = 32u;
+  program.descriptor_sources.push_back(root);
+  program.info.images.push_back({.source = 1u, .resource_class = ImageResourceClass::Sampled,
+      .numeric_class = Libs::Graphics::Prospero::TextureNumericClass::Float,
+      .dimension = Libs::Graphics::ShaderRecompiler::Decoder::ImageDimension::Dim2D});
+  const auto dependent = ExtractResourcePlan(program);
+  Check(dependent.resource_uses_dispatch_counts, "descriptor plan lost dispatch input dependency");
+  ResourceMemo counted_memo;
+  const auto compare = [&](size_t image_count) {
+    ResourceSnapshot expected;
+    ResourceSpecialization expected_specialization;
+    Check(MaterializeResources(dependent, runtime, expected, expected_specialization) &&
+          counted_memo.Materialize(dependent, runtime, snapshot, specialization, keep) &&
+          snapshot.images.size() == image_count && snapshot.images == expected.images &&
+          snapshot.flattened_srt == expected.flattened_srt && specialization == expected_specialization &&
+          snapshot.specialization_reads == expected.specialization_reads,
+          "workgroup-dependent descriptors diverged from the uncached walk");
+  };
+  runtime.indirect_args_address = 0;
+  runtime.workgroup_counts = group1;
+  compare(1);
+  runtime.workgroup_counts = group2;
+  compare(2);
+  runtime.workgroup_counts = {};
+  runtime.indirect_args_address = reinterpret_cast<uint64_t>(group1.data());
+  compare(1);
+  runtime.indirect_args_address = reinterpret_cast<uint64_t>(group2.data());
+  compare(2);
+  group2[1] = 0;
+  compare(1);
+  counts = ResourceMemo::TakeStats();
+  Check(counts.misses == 4 && counts.stale == 1 && counts.retained == 0,
+        "changes to used dispatch inputs did not rebuild the descriptors");
   ResourceMemo::SetEnabled(false);
 }
 
@@ -2441,7 +2542,9 @@ int main() {
   TestResourceMemoKeysOnReadUserData();
   TestResourceMemoRebasesValueWords();
   TestExactMemoAdmissionAndCooldown();
-  TestExactMemoProjectsResourceUserData();
+  TestExactMemoProjectsResourceUserData(false);
+  TestExactMemoProjectsResourceUserData(true);
+  TestExactMemoDispatchDependencies();
   TestExactMemoCapturesKeyBeforeReaders();
   TestAddressUserDataIsNotAValueWord();
   TestCoherentScalarRuns();

@@ -33,11 +33,15 @@ public:
 		uint64_t rebased  = 0; // hits whose base addresses were patched (ResourceMemoRebase.h)
 		uint64_t rebase_fail = 0; // hits that could not be rebased: walked
 		uint64_t admission_skips = 0, cooldown_skips = 0, cooldown_hits = 0;
+		uint64_t retained = 0; // exact hits that reused the already installed outputs
 	};
 
-	// Same contract as MaterializeResources.
+	enum class Output { Copy, Retain };
+	// Retain is for a caller that keeps the same outputs and never edits them
+	// between calls. InvalidateOutput() before replacing or editing either output.
 	bool Materialize(const ResourcePlan& plan, const SrtRuntime& runtime, ResourceSnapshot& snapshot,
-	                 ResourceSpecialization& specialization);
+	                 ResourceSpecialization& specialization, Output output = Output::Copy);
+	void InvalidateOutput() { m_retained_slot = NoSlot; }
 
 	[[nodiscard]] size_t Size() const { return m_entries.size(); }
 
@@ -89,6 +93,7 @@ private:
 	// Key hash -> slot. A hash collision between two live keys keeps only the newer one.
 	std::unordered_map<uint64_t, uint32_t> m_index;
 	uint32_t               m_hand  = 0;
+	uint32_t               m_retained_slot = NoSlot;
 	std::vector<uint32_t>  m_key;
 	uint64_t               m_hash  = 0;
 	SrtReadLog             m_log;
