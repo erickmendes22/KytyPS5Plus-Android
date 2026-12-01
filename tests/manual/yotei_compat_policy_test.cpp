@@ -1,6 +1,6 @@
 #include "graphics/shader/recompiler/backend/spirv/sampleOffsetPolicy.h"
 #include "graphics/shader/recompiler/backend/spirv/indirectFormatTable.h"
-#include "graphics/shader/recompiler/backend/spirv/indirectLoadPolicy.h"
+#include "graphics/shader/recompiler/backend/spirv/indirectFormattedPolicy.h"
 #include "graphics/host_gpu/renderer/pipeline/bindlessFeedbackPolicy.h"
 #include "graphics/host_gpu/renderer/gpuHangCapturePolicy.h"
 #include "graphics/shader/recompiler/ir/BindlessRecordLayout.h"
@@ -184,30 +184,53 @@ static void CheckHangCapture() {
     static_assert(P::HasBreadcrumb(0,1024));
     static_assert(P::HasBreadcrumb(1023,1024));
 }
-static void CheckIndirectLoadCompaction() {
-    namespace P=ShaderRecompiler::Spirv::IndirectLoadPolicy;
-    static_assert(!P::Compact(true,true,288u*4u+72u*3u));
-    static_assert(P::Compact(true,true,360u*4u+144u*3u));
-    static_assert(!P::Compact(false,true,2000));
-    static_assert(!P::Compact(true,false,2000));
-    static_assert(P::Eligible(32,3,false) && P::Eligible(32,4,false));
-    static_assert(!P::Eligible(32,4,true) && !P::Eligible(16,4,false));
-    static_assert(!P::Eligible(32,2,false) && !P::Eligible(32,1,false));
-    // Compare the old constant-per-component offset/address expression
-    // against the dynamic induction variable at page and uint32 boundaries.
-    for(uint64_t base: {0ull,0xffbull,0xffcull,0xfffull,0x1000ull,
-                       0x7ffffffffcull,0xfffffffffffffffcuLL}) {
-        for(uint32_t offset: {0u,1u,4u,0xfffffff8u,0xfffffffcu,0xffffffffu}) {
-            for(uint32_t component=0;component<4;++component) {
-                assert(P::Address(base,component)==((base&~uint64_t{3})+uint64_t(component)*4u));
-                assert(P::Offset(offset,component)==uint32_t(offset+4u*component));
-                assert(P::Displacement(component)==(component<<2));
+static void CheckExtendedIndirectFormattedGeometry() {
+    namespace T=ShaderRecompiler::Spirv::IndirectFormatTable;
+    namespace F=ShaderRecompiler::Format;
+    namespace P=ShaderRecompiler::IndirectFormattedPolicy;
+    using Prospero::BufferFormat;
+    for(uint32_t bits:{16u,32u}) for(uint32_t channels=1;channels<=4;++channels)
+        for(uint32_t words=1;words<=4;++words)
+            assert(P::Shape(bits,channels,words)==(words==(bits==16u?(channels+1)/2:channels)));
+    assert(!P::Shape(8,1,1) && !P::Shape(16,5,3) && !P::Shape(32,0,0));
+    for(uint32_t swizzle=0;swizzle<4096;++swizzle)
+        for(uint32_t i=0;i<4;++i) assert(P::Selector(swizzle,i)==((swizzle>>(i*3))&7));
+    for(uint32_t fmt=1;fmt<T::FormatCount;++fmt) {
+        const auto info=F::GetFormatInfo(static_cast<BufferFormat>(fmt));
+        if(!info.byte_size) continue;
+        const auto layout=T::Table.layouts[T::Get(T::Table.layout_ids,fmt)];
+        const auto stride=(layout.geometry>>8)&7u;
+        for(uint32_t addr=0;addr<4;++addr) {
+            const auto low=addr&~(std::min(4u,info.byte_size)-1u);
+            std::array<uint32_t,4> actual{},expected{};
+            for(uint32_t i=0;i<info.component_count;++i) {
+                const auto field=T::Component(layout,i);
+                const auto position=P::BitPosition(low,stride,field.offset,i);
+                assert(field.bits==info.component_bits[i]);
+                assert(position==low*8u+(info.packed_bitfield?info.component_bit_offset[i]:
+                    F::GetFormatComponentByteOffset(info,i)*8u));
+                const auto word=position/32,shift=position%32;
+                assert(word<4 && shift+field.bits<=32u);
+                const auto mask=P::Mask(field.bits,shift);
+                assert((actual[word]&mask)==0);
+                actual[word]|=mask;
+                for(uint32_t j=0;j<field.bits;++j)
+                    expected[(position+j)/32]|=1u<<((position+j)%32);
+                assert(P::Merge(0xa5a5a5a5u,0x12345678u,mask)==
+                    ((0xa5a5a5a5u&~mask)|(0x12345678u&mask)));
             }
+            assert(actual==expected);
         }
     }
+    using namespace YoteiComputeCompilerPolicy;
+    constexpr auto binary="custom-fnv64:1d6856d878bbf55d:d9ce60";
+    static_assert(GameHubWitness(true,true,0x44050a31,0x06802063,binary,0xa893be6e5bb32506ull,true));
+    static_assert(!GameHubWitness(true,true,0x44050a31,0x06802063,binary,0x73b6a2fc1ccbbf27ull,true));
+    static_assert(!GameHubWitness(true,true,0x44050a31,0x06802063,"other",0xa893be6e5bb32506ull,true));
+    static_assert(!GameHubWitness(false,true,0x44050a31,0x06802063,binary,0xa893be6e5bb32506ull,true));
 }
 int main(){
-    CheckIndirectLoadCompaction();
+    CheckExtendedIndirectFormattedGeometry();
     CheckHangCapture();
     CheckBindlessOrderedRuns();
     CheckYoteiTextureDescriptor();

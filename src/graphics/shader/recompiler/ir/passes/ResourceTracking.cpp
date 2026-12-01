@@ -4128,18 +4128,31 @@ private:
 			} else if (!GetHandle(inst.Arg(0), ValueOpcode::GetBufferResource, 4, flags.pc,
 			               memory.resource * 4u, handle, source)) {
 
+                const char* title=std::getenv("KYTY_YOTEI_COMPAT");
+                const bool yotei=title && std::strcmp(title,"1")==0 &&
+                                 m_program.stage==ShaderType::Compute;
 				const char* bda_mode = std::getenv("KYTY_BDA_WRITES");
 				const bool indirect_write =
 				    memory.kind == ResourceKind::Buffer &&
 				    m_program.stage == ShaderType::Compute &&
-				    memory.SupportsIndirectRawWrite(op) &&
+				    (memory.SupportsIndirectRawWrite(op) ||
+                         (yotei && memory.SupportsIndirectFormattedWrite(op))) &&
 				    (bda_mode == nullptr || std::strcmp(bda_mode, "0") != 0);
 				if (!indirect_write &&
 				    (memory.kind != (op == ValueOpcode::ReadConstBuffer ? ResourceKind::ScalarBuffer
 				                                                           : ResourceKind::Buffer) ||
-				     !memory.SupportsIndirectBufferLoad(op))) {
-					Fail(flags.pc,
-					     "GPU-selected buffer descriptor requires a supported load, store or atomic");
+				     !(memory.SupportsIndirectBufferLoad(op) ||
+                           (yotei && memory.SupportsIndirectFormattedLoad(op))))) {
+                    const auto native=std::ranges::lower_bound(m_decoded.instructions,flags.pc,{},
+                                                              &Decoder::Instruction::pc);
+                    const auto instruction=native!=m_decoded.instructions.end() && native->pc==flags.pc
+                        ? Decoder::InstructionToString(*native) : std::string("unavailable");
+                    Fail(flags.pc,fmt::format(
+                        "GPU-selected buffer descriptor unsupported: native={} ir={} kind={} bits={} "
+                        "dwords={} components={} typed={} formatted={} coherent={} data_format={} number_format={}",
+                        instruction,static_cast<uint32_t>(op),static_cast<uint32_t>(memory.kind),
+                        memory.data_bits,memory.data_dwords,memory.component_count,memory.typed,
+                        memory.formatted,memory.coherent,memory.data_format,memory.number_format));
 				}
 				m_program.memory_info[flags.index].kind = ResourceKind::IndirectBuffer;
 				if (indirect_write) {

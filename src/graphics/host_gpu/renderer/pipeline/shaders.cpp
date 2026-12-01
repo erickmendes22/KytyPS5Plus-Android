@@ -1449,16 +1449,21 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
         const auto& properties=graphics.GetPhysicalDeviceProperties();
         const auto& binary=VulkanDriver::DriverCacheIdentity();
         const char* opt=std::getenv("KYTY_YOTEI_COMPUTE_SAFE");
-        if(YoteiComputeCompilerPolicy::Conservative(true,true,properties.deviceID,
-            properties.driverVersion,XXH3_64bits(binary.data(),binary.size()),
-            !opt || std::strcmp(opt,"0")!=0)) {
+        const bool enabled=!opt || std::strcmp(opt,"0")!=0;
+        const bool v39=YoteiComputeCompilerPolicy::Conservative(true,true,properties.deviceID,
+            properties.driverVersion,XXH3_64bits(binary.data(),binary.size()),enabled);
+        const bool witness=YoteiComputeCompilerPolicy::GameHubWitness(true,true,properties.deviceID,
+            properties.driverVersion,binary,guest_hash,enabled);
+        if(v39 || witness) {
             // Legal compatibility request; Mesa may still perform mandatory
             // lowering and use its internal cache. Preserve all guest work.
             info.flags|=vk::PipelineCreateFlagBits::eDisableOptimization;
             driver_cache=nullptr;
             static std::atomic_bool reported{false};
             if(!reported.exchange(true,std::memory_order_relaxed))
-                Log::WriteToConsoleAndLog("[YOTEI_COMPUTE_COMPAT] exact v39 driver: disable_optimization=1 application_cache=0\n");
+                Log::WriteToConsoleAndLog(witness?
+                    "[YOTEI_COMPUTE_COMPAT] exact a893be6e GameHub witness: disable_optimization=1 application_cache=0\n":
+                    "[YOTEI_COMPUTE_COMPAT] exact v39 driver: disable_optimization=1 application_cache=0\n");
         }
     }
 	const bool capture_stats = PipelineStats::Wants(graphics, std::span(&guest_hash, 1));

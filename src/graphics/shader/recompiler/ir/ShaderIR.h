@@ -1,6 +1,8 @@
 #ifndef EMULATOR_INCLUDE_EMULATOR_GRAPHICS_SHADER_RECOMPILER_SHADERIR_H_
 #define EMULATOR_INCLUDE_EMULATOR_GRAPHICS_SHADER_RECOMPILER_SHADERIR_H_
 
+#include "graphics/shader/recompiler/backend/spirv/indirectFormattedPolicy.h"
+
 #include "common/common.h"
 #include "common/hostArch.h"
 #include "common/stringUtils.h"
@@ -89,6 +91,26 @@ struct MemoryInfo {
 		       !typed && !formatted && data_bits == 32u;
 	}
 
+    [[nodiscard]] bool SupportsIndirectFormattedLoad(ValueOpcode opcode) const {
+        if(!formatted || !IndirectFormattedPolicy::Shape(data_bits,component_count,data_dwords)) return false;
+        switch(opcode) {
+            case ValueOpcode::LoadBufferU32: return data_dwords==1u;
+            case ValueOpcode::LoadBufferU32x2: return data_dwords==2u;
+            case ValueOpcode::LoadBufferU32x3: return data_dwords==3u;
+            case ValueOpcode::LoadBufferU32x4: return data_dwords==4u;
+            default:return false;
+        }
+    }
+    [[nodiscard]] bool SupportsIndirectFormattedWrite(ValueOpcode opcode) const {
+        if(!formatted || !IndirectFormattedPolicy::Shape(data_bits,component_count,data_dwords)) return false;
+        switch(opcode) {
+            case ValueOpcode::StoreBufferU32: return data_dwords==1u;
+            case ValueOpcode::StoreBufferU32x2: return data_dwords==2u;
+            case ValueOpcode::StoreBufferU32x3: return data_dwords==3u;
+            case ValueOpcode::StoreBufferU32x4: return data_dwords==4u;
+            default:return false;
+        }
+    }
 	[[nodiscard]] bool SupportsIndirectBufferLoad(ValueOpcode opcode) const {
 		if (typed) return false;
 		if (data_bits == 8u) return !formatted && opcode == ValueOpcode::LoadBufferU8;
