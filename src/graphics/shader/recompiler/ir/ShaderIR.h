@@ -918,6 +918,9 @@ struct ResourcePlan {
 		uint32_t user_pair = UINT32_MAX;
 		uint32_t result_slot = UINT32_MAX;
 		uint8_t run_length = 1;
+		// Pure proof/read can cover monotone scalar fields separated by small
+		// gaps. Values and page boundaries are still resolved at each draw.
+		uint16_t clean_run_length = 1;
 		uint32_t low_slot = UINT32_MAX, high_slot = UINT32_MAX;
 	};
 	// Indexed by SRT slot; populated only for exact scalar address reads.

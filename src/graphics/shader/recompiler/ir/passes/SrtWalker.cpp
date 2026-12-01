@@ -998,6 +998,22 @@ void CompileSrtWalker(ResourcePlan& program) {
 		    prev.relative + 4 == next.relative)
 			prev.run_length = std::min<unsigned>(16, 1u + next.run_length);
 	}
+	// Decode only structural adjacency. The pure reader must prove ownership
+	// of the complete interval at execution time, including every unused gap.
+	// Bound both scan work and read amplification; this is never a page cache.
+	for (size_t i = 0; i < program.srt_direct_reads.size(); ++i) {
+		auto& first = program.srt_direct_reads[i];
+		if (first.user_pair == UINT32_MAX) continue;
+		int64_t previous = first.relative;
+		const auto end = std::min(program.srt_direct_reads.size(), i + 128u);
+		for (size_t j = i + 1; j < end; ++j) {
+			const auto& next = program.srt_direct_reads[j];
+			if (next.user_pair != first.user_pair || next.relative < previous + 4 ||
+			    next.relative - previous > 64 || next.relative - first.relative > 4092) break;
+			++first.clean_run_length;
+			previous = next.relative;
+		}
+	}
 	if (!program.resource_tracking_complete || !program.srt_plan_complete ||
 	    program.capture_specialization_reads || !program.control_flow.empty() ||
 	    program.srt_reads.empty()) return;
@@ -2052,6 +2068,73 @@ bool SrtWalker::EvaluateDescriptor(uint32_t source, DescriptorValue& result) {
 	return true;
 }
 
+// Keep the large temporary interval outside the ordinary refresh stack frame.
+size_t SrtWalker::RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot,
+                                size_t count, size_t& attempted) {
+	const auto& first = m_program.srt_direct_reads[slot];
+	if (first.clean_run_length > first.run_length &&
+	    size_t(first.user_pair) + 1 < m_runtime.user_data.size()) {
+		const auto pair = first.user_pair;
+		const uint64_t base = ((uint64_t(m_runtime.user_data[pair + 1]) << 32) |
+		                       m_runtime.user_data[pair]) & AddressMask;
+		uint64_t address = 0;
+		if (base >= GUEST_MEMORY_MIN &&
+		    AddSignedAddress(base & ~uint64_t{3}, first.relative, address)) {
+			size_t batch = 0;
+			uint64_t bytes = 0;
+			const size_t limit = std::min<size_t>(first.clean_run_length, count);
+			for (; batch < limit; ++batch) {
+				const auto& read = m_program.srt_direct_reads[slot + batch];
+				const auto extent = uint64_t(read.relative - first.relative) + 4u;
+				const auto index = read.result_slot;
+				if (extent > 4096u - (address & 4095u) ||
+				    m_program.srt_reads[slot + batch].flat_offset >= flat.size() ||
+				    (index < m_context.values.size() &&
+				     (m_context.values[index].generation & ~uint64_t{3}) == m_context.generation)) break;
+				bytes = extent;
+			}
+			// A logged proof is not itself a guest access. Log the original
+			// fields below, preserving their order and excluding the gaps.
+			const auto mapped = m_runtime.mapped == LoggedMapped && t_read_source
+			    ? t_read_source->mapped : m_runtime.mapped;
+			std::array<uint32_t, 1024> words;
+			if (batch >= 2 && mapped && mapped(address, bytes) &&
+			    m_runtime.read_clean_run(m_runtime.userdata, address, {words.data(), bytes / 4u})) {
+				m_context.values.resize(m_program.evaluation_value_count);
+				NoteUserDataRead(pair);
+				NoteUserDataRead(pair + 1u);
+				for (size_t j = 0; j < batch; ++j) {
+					const auto& read = m_program.srt_direct_reads[slot + j];
+					const auto offset = uint64_t(read.relative - first.relative);
+					const uint32_t word = words[offset / 4u];
+					m_context.values[read.result_slot] = {word, m_context.generation};
+					flat[m_program.srt_reads[slot + j].flat_offset] = word;
+				}
+				if (t_read_log) {
+					// Preserve the old narrow reader's <=64-byte access
+					// groups. Splitting every contiguous field into its
+					// own entry would overflow the exact-log entry budget.
+					for (size_t j = 0; j < batch;) {
+						const auto relative = m_program.srt_direct_reads[slot + j].relative;
+						size_t n = 1;
+						while (n < 16 && j + n < batch &&
+						       m_program.srt_direct_reads[slot + j + n].relative == relative + int64_t(n * 4u)) ++n;
+						const auto offset = uint64_t(relative - first.relative);
+						LogAccess(SrtReadLog::Kind::Mapped, address + offset, nullptr, n * 4u, true);
+						LogAccess(SrtReadLog::Kind::Ordinary, address + offset, words.data() + offset / 4u, n * 4u, true);
+						j += n;
+					}
+				}
+				return batch;
+			}
+			// Do not retry the refused broad proof at every field. The
+			// original narrow runs and ordinary reads remain available.
+			attempted = batch;
+		}
+	}
+	return 0;
+}
+
 bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::SrtWalk);
 	if (!m_program.srt_plan_complete) return false;
@@ -2109,8 +2192,23 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 	// their original callbacks. A failed proof changes no memo or descriptor.
 	const auto refresh_sequence = [&](size_t count, auto slot_at) {
 		size_t scalar_until = 0;
+		size_t clean_until = 0;
 		for (size_t i = 0; i < count;) {
 			const uint32_t slot = slot_at(i);
+			if (i >= clean_until && m_runtime.read_clean_run && m_runtime.mapped &&
+			    slot < m_program.srt_direct_reads.size() &&
+			    (!t_read_log || m_runtime.read_memory == LoggedOrdinaryRead)) {
+				const auto& first = m_program.srt_direct_reads[slot];
+				if (first.clean_run_length > first.run_length) {
+					const auto bound = std::min<size_t>(first.clean_run_length, count - i);
+					size_t consecutive = 0;
+					while (consecutive < bound && slot_at(i + consecutive) == slot + consecutive) ++consecutive;
+					size_t attempted = 0;
+					const auto refreshed = RefreshCleanRun(flat, slot, consecutive, attempted);
+					clean_until = i + attempted;
+					if (refreshed != 0) { i += refreshed; continue; }
+				}
+			}
 			size_t batch = 0;
 			if (i >= scalar_until && m_runtime.read_scalar_run && slot < m_program.srt_direct_reads.size() &&
 			    (!t_read_log || m_runtime.read_memory == LoggedOrdinaryRead)) {

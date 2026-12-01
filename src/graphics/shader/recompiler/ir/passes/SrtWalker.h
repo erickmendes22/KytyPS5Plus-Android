@@ -246,6 +246,7 @@ private:
 	bool EvaluateWide(Value value, uint64_t& result,
 	                  const ResourcePlan::DirectAddressRead* direct = nullptr);
 	bool EvaluateDirectAddress(const ResourcePlan::DirectAddressRead& direct, uint64_t& result);
+	size_t RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot, size_t count, size_t& attempted);
 	bool ReadRawAddress(uint64_t base, uint64_t address, bool vector, uint64_t& result);
 	bool Arg(const Inst& inst, size_t index, uint64_t& result);
 	bool EvaluatePhi(const Inst& inst, uint64_t& result);
