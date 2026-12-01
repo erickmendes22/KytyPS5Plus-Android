@@ -8,6 +8,7 @@
 #include "graphics/guest_gpu/gpu_format.h"
 #include "graphics/shader/recompiler/BufferFormat.h"
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
+#include "graphics/shader/recompiler/ir/textureDescriptorPolicy.h"
 #include "graphics/shader/shaderBindings.h"
 
 #include <algorithm>
@@ -86,9 +87,7 @@ bool NullBufferDescriptor(Value value) {
 bool ValidImageDescriptor(const DescriptorValue& descriptor, bool r128 = false) {
 	const auto& words = descriptor.dwords;
 	// Reject texture descriptors with nonzero reserved bits.
-	if ((words[1] & 0x20000000u) != 0u || (words[2] & 0x70003000u) != 0u ||
-	    (!r128 && ((words[4] & 0xe000e000u) != 0u || (words[5] & 0xf9000000u) != 0u ||
-	               (words[6] & 0x00007b00u) != 0u))) {
+	if (!TextureDescriptorPolicy::ReservedBitsClear(words,r128)) {
 		return false;
 	}
 	const auto type   = static_cast<Prospero::ImageType>((descriptor.dwords[3] >> 28u) & 0xfu);

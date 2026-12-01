@@ -36,6 +36,7 @@
 #include "graphics/host_gpu/renderer/rtTrace.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/shader/recompiler/ir/BindlessBindings.h"
+#include "graphics/shader/recompiler/ir/textureDescriptorPolicy.h"
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMaterialization.h"
 #include "graphics/shader/shader.h"
@@ -758,8 +759,22 @@ static TextureDescEntry ComputeTextureDesc(const ShaderRecompiler::IR::ImageReso
 		desc.info.UpdateSize();
 	}
 	const auto alignment = desc.info.DataAlignment();
-	if (desc.info.data.size == 0 || alignment == 0 ||
-	    (address & (static_cast<uint64_t>(alignment) - 1u)) != 0) {
+    const bool invalid_alignment = alignment == 0 ||
+        (address & (static_cast<uint64_t>(alignment) - 1u)) != 0;
+    const bool base_relative = invalid_alignment && TextureDescriptorPolicy::Standard4ReadBase(
+        address, desc.info.data.size, alignment, YoteiTextureCompatibility(),
+        type == Prospero::ImageType::kColor2D && tile == Prospero::TileMode::kStandard4KB,
+        storage, meta_compress, samples);
+    if (base_relative) {
+        static std::atomic_uint32_t reports{0};
+        if (reports.fetch_add(1,std::memory_order_relaxed) < 64)
+            Log::WriteToConsoleAndLog(fmt::format(
+                "[YOTEI_STANDARD4_BASE] addr=0x{:x} bytes={} alignment={} format={} "
+                "extent={}x{} levels={} bindless={} r128={}\n",
+                address,desc.info.data.size,alignment,static_cast<uint32_t>(format),
+                width,height,levels,resource.bindless,resource.r128));
+    }
+	if (desc.info.data.size == 0 || (invalid_alignment && !base_relative)) {
 		// #745 reached this existing guard after the causal capture had closed.
 		// Preserve the failing operands; do not replace the descriptor or relax
 		// the layout contract to hide a separate, unclassified failure.
@@ -768,15 +783,14 @@ static TextureDescEntry ComputeTextureDesc(const ShaderRecompiler::IR::ImageReso
 		Log::WriteToConsoleAndLog(fmt::format(
 		    "[TEXTURE_LAYOUT_FAILURE] address=0x{:x} bytes={} alignment={} "
 		    "extent={}x{}x{} levels={} physical_levels={} layers={} "
-		    "format={} type={} tile={} samples={} storage={} "
+		    "format={} type={} tile={} samples={} storage={} bindless={} r128={} metadata={} "
 		    "descriptor={:08x}/{:08x}/{:08x}/{:08x}/{:08x}/{:08x}/{:08x}/{:08x}\n",
 		    address, desc.info.data.size, alignment, width, height, depth,
 		    levels, physical_levels, image_layers, static_cast<uint32_t>(format),
 		    static_cast<uint32_t>(type), static_cast<uint32_t>(tile), samples, storage,
-		    raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]));
+            resource.bindless, resource.r128, meta_compress, raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]));
 	}
-	EXIT_NOT_IMPLEMENTED(desc.info.data.size == 0 || alignment == 0 ||
-	                     (address & (static_cast<uint64_t>(alignment) - 1u)) != 0);
+	EXIT_NOT_IMPLEMENTED(desc.info.data.size == 0 || (invalid_alignment && !base_relative));
 	if (storage) {
 		ValidateStorageTexture(resource, descriptor, desc.info.data.size);
 	}
@@ -1026,6 +1040,33 @@ bool RenderExecutor::ResolveBindlessKey(BindlessTable::Heap& heap, uint32_t key)
 		const char* v=std::getenv("KYTY_YOTEI_COMPAT");
 		return v && v[0]=='1' && v[1]=='\0';
 	}();
+    // Bindless reads bypass ValidImageDescriptor in the ordinary SRT path.
+    // Apply the same encoded-bit checks before a material record can reach
+    // the layout allocator. R128 records have no applicable upper half.
+    if (yotei && !descriptor.IsNull()) {
+        const bool reserved = !TextureDescriptorPolicy::ReservedBitsClear(
+            std::span<const uint32_t,8>{descriptor.fields},heap.resource.r128);
+        const bool dcc = !heap.resource.r128 && descriptor.MetaCompress() &&
+            Prospero::BlockCompressedBytesPerBlock(descriptor.Format()) == 0;
+        const bool invalid_metadata = !TextureDescriptorPolicy::Standard4MetadataValid(
+            descriptor.TileMode() == Prospero::TileMode::kStandard4KB,dcc);
+        if (reserved || invalid_metadata) {
+            static std::atomic_uint32_t reports{0};
+            if (reports.fetch_add(1,std::memory_order_relaxed) < 64)
+                Log::WriteToConsoleAndLog(fmt::format(
+                    "[YOTEI_BINDLESS_INVALID_TSHARP] heap=0x{:x} key={} stride={} offset={} "
+                    "r128={} reserved={} invalid_metadata={} "
+                    "dwords={:08x}/{:08x}/{:08x}/{:08x}/{:08x}/{:08x}/{:08x}/{:08x}\n",
+                    heap.base,key,heap.record_layout.stride,heap.table_offset,
+                    heap.resource.r128,reserved,invalid_metadata,
+                    value.dwords[0],value.dwords[1],value.dwords[2],value.dwords[3],
+                    value.dwords[4],value.dwords[5],value.dwords[6],value.dwords[7]));
+            // Existing rejected-key behavior: null translation; a changed
+            // guest record is picked up by RevalidateBindlessKeys.
+            table.SetTranslation(heap,key,0u);
+            return false;
+        }
+    }
 	if (!BindlessCompatible(descriptor, heap.binding) ||
 	    (yotei && !BindlessTsharpShapeValid(descriptor,heap.resource.r128))) {
 		table.SetTranslation(heap, key, 0u);

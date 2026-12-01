@@ -2,6 +2,7 @@
 #include "graphics/shader/recompiler/backend/spirv/indirectFormatTable.h"
 #include "graphics/host_gpu/renderer/pipeline/bindlessFeedbackPolicy.h"
 #include "graphics/shader/recompiler/ir/BindlessRecordLayout.h"
+#include "graphics/shader/recompiler/ir/textureDescriptorPolicy.h"
 #include "graphics/shader/recompiler/frontend/decode/MemoryD16Policy.h"
 #include "graphics/host_gpu/renderer/pipeline/yoteiComputeCompilerPolicy.h"
 #include "graphics/host_gpu/renderer/image/textureMipViewPolicy.h"
@@ -118,7 +119,39 @@ static void CheckCompactIndirectFormats() {
         }
     }
 }
+static void CheckYoteiTextureDescriptor() {
+    using namespace TextureDescriptorPolicy;
+    constexpr std::array<uint32_t,8> witness{
+        0x4121a72bu,0x00700000u,0x80800080u,0x9050024cu,
+        0x3660b424u,0x3aff8040u,0x3aff8040u,0x44004000u};
+    static_assert(!ReservedBitsClear(witness,false));
+    static_assert(ReservedBitsClear(witness,true));
+    static_assert((witness[4]&0xe000e000u)==0x2000a000u);
+    static_assert((witness[5]&0xf9000000u)==0x38000000u);
+    static_assert((witness[6]&(1u<<21u))!=0u);
+    static_assert(!Standard4MetadataValid(true,true));
+    static_assert(Standard4MetadataValid(true,false));
+    static_assert(Standard4MetadataValid(false,true));
+    constexpr uint64_t address=uint64_t{witness[0]}<<8u;
+    static_assert(address==0x4121a72b00ull && address%4096u==0xb00u);
+    static_assert(Standard4ReadBase(address,905216,4096,true,true,false,false,1));
+    static_assert(!Standard4ReadBase(address,905216,4096,true,true,false,true,1));
+    static_assert(!Standard4ReadBase(address,905216,4096,true,true,true,false,1));
+    static_assert(!Standard4ReadBase(address,905216,4096,false,true,false,false,1));
+    static_assert(!Standard4ReadBase(address,905216,4096,true,false,false,false,1));
+    static_assert(!Standard4ReadBase(address+1,905216,4096,true,true,false,false,1));
+    static_assert(!Standard4ReadBase(address,0,4096,true,true,false,false,1));
+    static_assert(!Standard4ReadBase(address,905216,65536,true,true,false,false,1));
+    static_assert(!Standard4ReadBase(address,905216,4096,true,true,false,false,4));
+    static_assert(!Standard4ReadBase(UINT64_MAX-255u,4096,4096,true,true,false,false,1));
+    auto canonical=witness;
+    canonical[4]=0;canonical[5]=0x40;canonical[6]=0;canonical[7]=0;
+    assert(ReservedBitsClear(canonical,false));
+    for(uint32_t off=0;off<4096u;++off)
+        assert(Standard4ReadBase(0x4121a72000ull+off,905216,4096,true,true,false,false,1)==(off%256u==0u));
+}
 int main(){
+    CheckYoteiTextureDescriptor();
     CheckCompactIndirectFormats();
     CheckYoteiCompilerPolicy();
     CheckD16MemorySelectors();
