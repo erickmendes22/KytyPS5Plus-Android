@@ -4,7 +4,6 @@
 #include "graphics/shader/recompiler/ir/passes/ResourceMaterialization.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMemoRebase.h"
 #include "graphics/shader/recompiler/ir/passes/ExactMemoAdmission.h"
-#include "graphics/shader/recompiler/ir/passes/ExactMemoExtraBudget.h"
 
 #include <cstdint>
 #include <string>
@@ -24,11 +23,6 @@ namespace Libs::Graphics::ShaderRecompiler::IR {
 // walk (GPU-written bytes still read back first), it only skips the evaluation.
 class ResourceMemo {
 public:
-    ResourceMemo() = default;
-    ResourceMemo(const ResourceMemo&) = delete;
-    ResourceMemo& operator=(const ResourceMemo&) = delete;
-    ResourceMemo(ResourceMemo&&) = delete;
-    ResourceMemo& operator=(ResourceMemo&&) = delete;
 	struct Stats {
 		uint64_t hits     = 0; // reused after re-reading
 		uint64_t misses   = 0; // no entry for the key: walked
@@ -38,10 +32,6 @@ public:
 		uint64_t rebased  = 0; // hits whose base addresses were patched (ResourceMemoRebase.h)
 		uint64_t rebase_fail = 0; // hits that could not be rebased: walked
 		uint64_t admission_skips = 0, cooldown_skips = 0, cooldown_hits = 0;
-		uint64_t projected_hits = 0; // exact hits with at least one excluded input word
-		uint64_t projected_input_hits = 0; // excluded words already differed before validation
-		uint64_t exact_expansions = 0, exact_budget_refusals = 0;
-		uint64_t extra_slots = 0; // current global reservation, not a per-second count
 	};
 
 	// Same contract as MaterializeResources.
@@ -88,14 +78,8 @@ private:
 	// A free slot: a new one below the limit, else the clock's choice (unindexed first).
 	uint32_t Victim();
 	void     Forget(uint32_t index);
-    void ResetEntriesAndExpansion();
-    static size_t EntryStorageBytes(const std::vector<uint32_t>& key, const SrtReadLog& log,
-                                   const ResourceSnapshot& snapshot,
-                                   const ResourceSpecialization& specialization);
 
 	// Union of the user-data words the walks of this source read; keys hold these words only.
-    // Declared before storage so destruction frees it before releasing quota.
-    ExactMemoExtraBudget m_exact_budget;
 	std::vector<uint64_t>  m_user_data_words;
 	std::vector<Entry>     m_entries;
 	// Key hash -> slot. A hash collision between two live keys keeps only the newer one.
@@ -108,13 +92,7 @@ private:
 	bool                   m_classified = false;
 	bool                   m_rebase     = false;
 	bool                   m_exact      = false;
-	bool                   m_defer_gpu_srt_reads = false;
-	uint64_t              m_exact_user_data_mask = UINT64_MAX;
-	const ResourcePlan*   m_exact_plan = nullptr;
 	uint32_t m_exact_attempts = 0, m_exact_hits = 0, m_exact_cooldown = 0;
-    size_t m_exact_capacity = 8;
-    uint32_t m_exact_reuse = 0;
-    bool m_exact_growth_blocked = false;
 	ExactMemoAdmission m_exact_admission;
 	std::vector<DescriptorValue> m_current;
 	// KYTY_SRT_MEMO_TRACE only: read-content hash -> result hash, and result hashes seen.

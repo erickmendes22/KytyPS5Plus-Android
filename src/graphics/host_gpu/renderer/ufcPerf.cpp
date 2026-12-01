@@ -110,8 +110,7 @@ static void ReportDsCosts(int64_t now) {
     for (size_t i = 0; i < StageCount; ++i)
         stages += fmt::format(" {}={:.3f}", names[i], stage_totals[i].exchange(0) * 1e-6);
     constexpr std::array fast_names{"srt_generic_calls", "srt_program_calls",
-        "image_page_hits", "image_range_hits", "image_searches", "srt_gpu_candidates",
-        "srt_gpu_leaves", "srt_cpu_fallback_reads", "srt_clean_runs", "srt_resident_probes"};
+        "image_page_hits", "image_range_hits", "image_searches"};
     static_assert(fast_names.size() == static_cast<size_t>(FastPath::Count));
     std::string fast_paths;
     for (size_t i = 0; i < fast_names.size(); ++i)

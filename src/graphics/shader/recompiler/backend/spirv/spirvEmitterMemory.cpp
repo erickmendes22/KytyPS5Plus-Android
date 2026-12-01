@@ -1886,48 +1886,11 @@ uint32_t EmitReadConst(ValueEmitContext& ctx, const IR::Inst& inst) {
 	if (state.flattened_srt_variable == 0) {
 		ctx.Fail(inst, "requires the flattened SRT descriptor");
 	}
-	const auto load_flat = [&](uint32_t index) {
-		const auto pointer = state.builder.AllocateId();
-		state.builder.AddFunction(spv::OpAccessChain, TypeStorageBufferElementPointer(state), pointer,
-		                          state.flattened_srt_variable, ConstantU32(state, 0), index);
-		return EmitNative<spv::OpLoad, IR::Type::U32>(state, pointer);
-	};
-	const auto fallback = load_flat(ctx.Arg(inst, 1));
-	const auto slot = inst.Arg(1).Resolve();
-	if (!slot.IsImmediate() || slot.GetType() != IR::Type::U32) return fallback;
-	const auto& words = state.program.info.srt_gpu_words;
-	const auto word = std::ranges::lower_bound(words, slot.U32(), {}, &IR::SrtGpuWord::slot);
-	if (word == words.end() || word->slot != slot.U32()) return fallback;
-	if (!state.program.info.uses_dma || state.bda_pointer_function == 0 ||
-	    word->address_hi >= state.program.info.flattened_srt_words) {
-		ctx.Fail(inst, "invalid resident SRT word layout");
-	}
-	const auto low = Unary(state, spv::OpUConvert, TypeU64(state),
-	                       load_flat(ConstantU32(state, word->address_lo)));
-	const auto high = Unary(state, spv::OpUConvert, TypeU64(state),
-	                        load_flat(ConstantU32(state, word->address_hi)));
-	const auto guest = Binary(state, spv::OpBitwiseOr, TypeU64(state), low,
-	    Binary(state, spv::OpShiftLeftLogical, TypeU64(state), high, ConstantU32(state, 32)));
-	const auto delegated = Binary(state, spv::OpINotEqual, TypeBool(state), guest,
-	                               ConstantU64(state, 0));
-	// A zero auxiliary address is the ordinary coherent CPU value. A delegated
-	// word resolves its current backing through the already-bound BDA page table;
-	// no device pointer is stored in the materialization memo or the flat buffer.
-	return EmitValueOrDefaultIfCondition(state, delegated, TypeU32(state), fallback, [&]() {
-		const auto bda = GetBdaPointer(state, guest);
-		const auto present = Binary(state, spv::OpINotEqual, TypeBool(state), bda,
-		                             ConstantU64(state, 0));
-		// Scalar missing pages are zero, including shaders that also walk BVHs.
-		return EmitValueOrZeroIfCondition(state, present, [&]() {
-			const auto pointer = state.builder.AllocateId();
-			state.builder.AddFunction(spv::OpConvertUToPtr, TypePhysicalU32Pointer(state),
-			                          pointer, bda);
-			const auto value = state.builder.AllocateId();
-			state.builder.AddFunction(spv::OpLoad, TypeU32(state), value, pointer,
-			                          spv::MemoryAccessAlignedMask, uint32_t {sizeof(uint32_t)});
-			return value;
-		});
-	});
+	const auto pointer = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpAccessChain, TypeStorageBufferElementPointer(state), pointer,
+	                          state.flattened_srt_variable, ConstantU32(state, 0),
+	                          ctx.Arg(inst, 1));
+	return EmitNative<spv::OpLoad, IR::Type::U32>(state, pointer);
 }
 
 namespace {

@@ -4,6 +4,17 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Recuperação — retorno ao contrato executável da #802
+
+O lote #804 deixa de ser a configuração ativa. Esta revisão restaura os
+mesmos arquivos de produção e testes da #802, incluindo a materialização
+serial e o cache exato anteriores. As três frentes do lote são retiradas
+juntas; não se atribui a regressão global a um componente sem prova local.
+
+O contrato desta entrega é conferir a identidade de código/bibliotecas da
+referência e a integridade do APK de atualização. Os certificados visuais
+históricos conservam seu alcance. Nenhum novo ramo visual eliminado.
+
 ## Build #804 — contratos de cache e folhas escalares
 
 Núcleo `99ef3cb`, APK #804 assinado e auditado. O reparo de fixture e CI

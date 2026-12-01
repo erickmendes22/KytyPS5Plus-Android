@@ -47,9 +47,6 @@ struct ResourceSnapshot {
 	std::vector<BindlessHeapUse> bindless_heaps;
 	std::vector<DescriptorValue> samplers;
 	std::vector<uint32_t>        flattened_srt;
-	// Guest-address SRT payloads requiring this draw's resident/fallback proof.
-	// False preserves the ordinary flat upload without per-leaf binding state.
-	bool                        has_deferred_srt = false;
 	std::vector<uint32_t>        user_data;
 	std::vector<std::pair<uint64_t, uint64_t>> specialization_reads;
 	// F capture: values returned by the SRT walk, at their original addresses.

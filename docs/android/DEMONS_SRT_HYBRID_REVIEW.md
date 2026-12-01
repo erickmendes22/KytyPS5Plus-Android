@@ -2,6 +2,20 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Estado atual: lote retirado da produção
+
+As mudanças de produção e os testes específicos desta experiência foram
+revertidos em conjunto. A implementação ativa volta ao estado da #802
+(`8862100`), com identidade dos arquivos e inputs nativos verificada. O código
+experimental e seus testes continuam preservados no histórico em `99ef3cb`
+e no reparo de fixture `fdc0924`.
+
+As medições abaixo descrevem os cenários host exercitados naquele lote.
+Elas não constituem aceitação de desempenho no aparelho e não justificam
+reativar isoladamente uma das três mudanças. A recuperação conserva a
+coerência e a preparação serial da referência e não acrescenta outro
+experimento de desempenho.
+
 Este lote combina operações seriais que conservam a descoberta dos recursos,
 a especialização e as leituras coerentes necessárias. Os testes descritos aqui
 exercitam código de produção em fixtures host. Seus tempos não são medidas de

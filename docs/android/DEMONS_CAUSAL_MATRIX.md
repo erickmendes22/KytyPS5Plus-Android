@@ -4,6 +4,23 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Recuperação — identidade de produção da #802
+
+Esta revisão restaura integralmente `src`, `android`, `CMakeLists.txt` e
+`tests` ao estado de `8862100` (continuidade documental em `7de897d`).
+Projeção da chave, capacidade adaptativa e folhas SRT GPU do lote #804 são
+retiradas em conjunto. A preparação serial, coerência e política exata da
+#802 voltam a ser a configuração ativa.
+
+O contrato de recuperação é identidade dos arquivos e dos 877 inputs
+nativos, não a atribuição de um custo individual a cada mudança retirada.
+A seleção de testes volta à #802; permanece apenas o gate de CI que permite
+validações futuras sem outro APK. O mecanismo original de cache nativo não
+foi alterado e só pode reutilizar bibliotecas se chave e hashes coincidirem.
+
+Compilação, assinatura e comportamento no aparelho têm verificações próprias.
+Nenhum novo ramo visual eliminado. A análise do lote #804 abaixo é histórica.
+
 ## Build #804 — identidade exata e leituras híbridas
 
 Revisões individuais publicadas sem build: `f403e19` (projeção de

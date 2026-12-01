@@ -1476,7 +1476,7 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 	}
 	plan.srt_reads.reserve(program.srt_reads.size());
 	for (const auto& read: program.srt_reads) {
-		plan.srt_reads.push_back({Clone(read.value), read.flat_offset, read.gpu_address_offset});
+		plan.srt_reads.push_back({Clone(read.value), read.flat_offset});
 	}
 	// Retain integer control expressions with opaque varying leaves. Their identities
 	// matter when an EXEC factor also guards a selected value; never clone float work.
@@ -1656,7 +1656,6 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
                           const SrtRuntime& incoming_runtime, ResourceSnapshot& snapshot,
                           ResourceSpecialization& specialization) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Materialize);
-	snapshot.has_deferred_srt = false;
 	const bool diagnostic = DemonsCausalMatrix::Mode()==DemonsCausalMatrix::Trace;
 	SrtReadLog diagnostic_log;
 	std::optional<ScopedSrtReadLog> diagnostic_scope;
@@ -1712,8 +1711,7 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 	SrtWalker walker(program, scratch, observed,
 	                 capture_reads || program.requires_specialization_memory ? &clean : nullptr);
 	const ScopedSpecializationSite site("materialize");
-	bool has_deferred_srt = false;
-	if (!walker.RefreshFlatBuffer(snapshot.flattened_srt, &has_deferred_srt)) {
+	if (!walker.RefreshFlatBuffer(snapshot.flattened_srt)) {
 		return SpecializationFail(fmt::format("SRT refresh complete={} reads={} user_data={}",
 		    program.srt_plan_complete, program.srt_reads.size(), runtime.user_data.size()));
 	}
@@ -1941,9 +1939,7 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 		}
 	}
 	snapshot.user_data.assign(runtime.user_data.begin(), runtime.user_data.end());
-	const bool complete = BuildResourceSpecialization(program, snapshot, specialization);
-	snapshot.has_deferred_srt = complete && has_deferred_srt;
-	return complete;
+	return BuildResourceSpecialization(program, snapshot, specialization);
 }
 
 void ApplyResourceSpecialization(Program& program, const ResourceSpecialization& specialization) {

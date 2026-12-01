@@ -45,16 +45,14 @@ inline thread_local bool sampling_stages = false;
 // Counts from the same sampled packets as DS_COST, not lifetime totals or
 // per-plan timings. TLS increments avoid an atomic or timer on each lookup.
 enum class FastPath : uint8_t {
-    SrtGeneric, SrtProgram, ImageEmptyPage, ImageEmptyRange, ImageSearch,
-    SrtGpuCandidates, SrtGpuLeaves, SrtCpuFallback, SrtCleanRuns, SrtResidentProbes, Count
+    SrtGeneric, SrtProgram, ImageEmptyPage, ImageEmptyRange, ImageSearch, Count
 };
 inline thread_local std::array<uint64_t, static_cast<size_t>(FastPath::Count)> sampled_fast_paths {};
-inline void NoteFastPath(FastPath path, uint64_t count = 1) {
+inline void NoteFastPath(FastPath path) {
 #if defined(__ANDROID__)
-    if (sampling_stages) sampled_fast_paths[static_cast<size_t>(path)] += count;
+    if (sampling_stages) ++sampled_fast_paths[static_cast<size_t>(path)];
 #else
     (void)path;
-    (void)count;
 #endif
 }
 Stage SwitchStage(Stage next);

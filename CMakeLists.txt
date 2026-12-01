@@ -672,24 +672,6 @@ add_executable(resource_materialization_tests EXCLUDE_FROM_ALL
 target_link_libraries(resource_materialization_tests fmt::fmt xbyak::xbyak)
 target_include_directories(resource_materialization_tests PRIVATE ${inc_headers})
 
-function(add_srt_runtime_test target source)
-	add_executable(${target} EXCLUDE_FROM_ALL
-		"${KYTY_TESTS_DIR}/${source}"
-		"${KYTY_SOURCE_DIR}/graphics/guest_gpu/gpu_format.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/host_gpu/hostMemory.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/passes/ResourceMaterialization.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/passes/ResourceMemo.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/passes/ResourceMemoRebase.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/passes/SrtWalker.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/passes/SrtGpuWords.cpp"
-	)
-	target_link_libraries(${target} fmt::fmt xbyak::xbyak)
-	target_include_directories(${target} PRIVATE ${inc_headers})
-endfunction()
-add_srt_runtime_test(resource_memo_projection_tests ResourceMemoProjectionTests.cpp)
-add_srt_runtime_test(resource_memo_capacity_tests ResourceMemoCapacityTests.cpp)
-add_srt_runtime_test(srt_gpu_word_tests SrtGpuWordTests.cpp)
-
 add_executable(srt_arithmetic_program_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/SrtArithmeticProgramTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/guest_gpu/gpu_format.cpp"
@@ -929,9 +911,6 @@ if(BUILD_TESTING)
 	add_test(NAME guest_abi COMMAND $<TARGET_FILE:guest_abi_tests>)
 	add_test(NAME shader_vertex_metadata COMMAND $<TARGET_FILE:shader_vertex_metadata_tests>)
 	add_test(NAME resource_materialization COMMAND $<TARGET_FILE:resource_materialization_tests>)
-	add_test(NAME resource_memo_projection COMMAND $<TARGET_FILE:resource_memo_projection_tests>)
-	add_test(NAME resource_memo_capacity COMMAND $<TARGET_FILE:resource_memo_capacity_tests>)
-	add_test(NAME srt_gpu_word COMMAND $<TARGET_FILE:srt_gpu_word_tests>)
 	add_test(NAME srt_arithmetic_program COMMAND $<TARGET_FILE:srt_arithmetic_program_tests>)
 	add_test(NAME demons_souls_idle_arm64 COMMAND $<TARGET_FILE:demons_souls_idle_arm64_tests>)
 	add_test(NAME resource_tracking COMMAND $<TARGET_FILE:resource_tracking_tests>)
@@ -1027,9 +1006,6 @@ if(BUILD_TESTING)
 		guest_abi_tests
 		shader_vertex_metadata_tests
 		resource_materialization_tests
-		resource_memo_projection_tests
-		resource_memo_capacity_tests
-		srt_gpu_word_tests
 		srt_arithmetic_program_tests
 		resource_tracking_tests
 		event_queue_lifetime_tests

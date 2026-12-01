@@ -20,7 +20,6 @@
 #include "graphics/shader/recompiler/ir/passes/ManualInterpolation.h"
 #include "graphics/shader/recompiler/ir/passes/ShaderInfoCollection.h"
 #include "graphics/shader/recompiler/ir/passes/SsaRewrite.h"
-#include "graphics/shader/recompiler/ir/passes/SrtGpuWords.h"
 
 #include <algorithm>
 #include <array>
@@ -946,10 +945,6 @@ TranslateResult TranslateProgram(const Decoder::Program& decoded, const CompileO
 	pass_begin = std::chrono::steady_clock::now();
 	IR::TrackResources(ir, decoded, native_cfg, options.input_info);
 	pass_done("TrackResources");
-	// A linked/callable source may add retained CPU roots later. Keep those
-	// programs on the existing scalar path until their joint graph is proven.
-	IR::PlanSrtGpuWords(ir, options.gpu_srt_reads && !decoded.has_swap_pc &&
-	                           options.back_code.empty());
 	ir.uniform_buffer_limit = options.device_features.uniform_constant_buffer_bytes;
 	ir.storage_buffer_chunk_bytes = options.device_features.storage_buffer_chunk_bytes;
 	TranslateResult result;

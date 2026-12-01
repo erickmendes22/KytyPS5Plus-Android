@@ -692,17 +692,6 @@ struct Bindings {
 	bool operator==(const Bindings& other) const = default;
 };
 
-// Original scalar value plus an optional guest address in two auxiliary words.
-// The renderer writes zero to the auxiliary pair for a CPU fallback. Device
-// addresses never become part of a resource snapshot or memo entry.
-struct SrtGpuWord {
-	uint32_t slot = 0;
-	uint32_t address_lo = 0;
-	uint32_t address_hi = 0;
-
-	bool operator==(const SrtGpuWord& other) const = default;
-};
-
 struct ShaderInfo {
 	static constexpr uint32_t MaxBufferRoots  = 64;
 	static constexpr uint32_t MaxImages       = 64;
@@ -715,9 +704,6 @@ struct ShaderInfo {
 	std::vector<StageInput>          inputs;
 	std::vector<StageOutput>         outputs;
 	std::vector<uint32_t>            user_data_registers;
-	std::vector<SrtGpuWord>          srt_gpu_words;
-	// Zero preserves the original SRT layout. Otherwise includes auxiliary pairs.
-	uint32_t                        flattened_srt_words = 0;
 	std::array<uint8_t, 32>          vertex_fetch_components {};
 	int32_t                          vertex_offset_sgpr = -1;
 	int32_t                          instance_offset_sgpr = -1;
@@ -825,8 +811,6 @@ struct DescriptorSource {
 struct SrtRead {
 	Value    value;
 	uint32_t flat_offset = 0;
-	// O(1) access while refreshing a flat slot; UINT32_MAX keeps the CPU reader.
-	uint32_t gpu_address_offset = UINT32_MAX;
 
 	bool operator==(const SrtRead& other) const = default;
 };

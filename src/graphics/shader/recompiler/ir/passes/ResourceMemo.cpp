@@ -1,6 +1,5 @@
 #include "graphics/shader/recompiler/ir/passes/ResourceMemo.h"
 #include "graphics/shader/recompiler/ir/passes/ExactMemoKey.h"
-#include "graphics/shader/recompiler/ir/passes/ExactMemoDependencies.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMemoRebase.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
 
@@ -10,7 +9,6 @@
 #include <atomic>
 #include <bit>
 #include <cstdlib>
-#include <type_traits>
 
 namespace Libs::Graphics::ShaderRecompiler::IR {
 
@@ -28,8 +26,6 @@ std::atomic<uint64_t> g_rebased {0};     // hits whose value sources changed (ba
 std::atomic<uint64_t> g_rebase_fail {0}; // hits that could not be rebased: walked
 std::atomic<bool>     g_rebase {true};
 std::atomic<uint64_t> g_admission_skips{0}, g_cooldown_skips{0}, g_cooldown_hits{0};
-std::atomic<uint64_t> g_projected_hits{0}, g_projected_input_hits{0};
-std::atomic<uint64_t> g_exact_expansions{0}, g_exact_budget_refusals{0};
 
 // KYTY_SRT_MEMO_TRACE: per differing key word (user data 0..63, 64 = shader base, 65 = dispatch
 // inputs, 66 = user-data size) how many misses differed there from the closest entry.
@@ -168,12 +164,7 @@ ResourceMemo::Stats ResourceMemo::TakeStats() {
 	        .rebase_fail = g_rebase_fail.exchange(0, std::memory_order_relaxed),
 	        .admission_skips = g_admission_skips.exchange(0, std::memory_order_relaxed),
 	        .cooldown_skips = g_cooldown_skips.exchange(0, std::memory_order_relaxed),
-	        .cooldown_hits = g_cooldown_hits.exchange(0, std::memory_order_relaxed),
-	        .projected_hits = g_projected_hits.exchange(0, std::memory_order_relaxed),
-	        .projected_input_hits = g_projected_input_hits.exchange(0, std::memory_order_relaxed),
-	        .exact_expansions = g_exact_expansions.exchange(0, std::memory_order_relaxed),
-	        .exact_budget_refusals = g_exact_budget_refusals.exchange(0, std::memory_order_relaxed),
-	        .extra_slots = ExactMemoExtraBudget::UsedSlots()};
+	        .cooldown_hits = g_cooldown_hits.exchange(0, std::memory_order_relaxed)};
 }
 
 std::string ResourceMemo::TakeMissReport() {
@@ -305,7 +296,7 @@ uint32_t ResourceMemo::Victim() {
 		for (uint32_t i = 0; i < m_entries.size(); ++i)
 			if (m_entries[i].key.empty()) return i;
 	}
-	if (m_entries.size() < (m_exact ? std::min<size_t>(m_exact_capacity, MaxEntries()) : MaxEntries())) {
+	if (m_entries.size() < (m_exact ? std::min<size_t>(8, MaxEntries()) : MaxEntries())) {
 		m_entries.emplace_back();
 		return static_cast<uint32_t>(m_entries.size() - 1u);
 	}
@@ -319,7 +310,6 @@ uint32_t ResourceMemo::Victim() {
 			entry.referenced = false;
 			continue;
 		}
-		if (m_exact) m_exact_admission.RememberEvicted(entry.hash);
 		Forget(index);
 		return index;
 	}
@@ -334,41 +324,6 @@ void ResourceMemo::Forget(uint32_t index) {
 	entry.referenced = false;
 }
 
-
-void ResourceMemo::ResetEntriesAndExpansion() {
-    if (m_exact_budget.Slots() != 0) {
-        // Free the added storage before returning its global quota.
-        std::vector<Entry>{}.swap(m_entries);
-        decltype(m_index){}.swap(m_index);
-        m_exact_budget.Reset();
-    } else {
-        m_entries.clear();
-        m_index.clear();
-    }
-    m_hand = 0;
-    m_exact_capacity = 8;
-    m_exact_reuse = 0;
-    m_exact_admission.Reset();
-}
-
-size_t ResourceMemo::EntryStorageBytes(const std::vector<uint32_t>& key,
-                                      const SrtReadLog& log,
-                                      const ResourceSnapshot& snapshot,
-                                      const ResourceSpecialization& specialization) {
-    size_t bytes = sizeof(Entry);
-    const auto add = [&](const auto& values) {
-        bytes += values.capacity() * sizeof(typename std::decay_t<decltype(values)>::value_type);
-    };
-    add(key); add(log.entries); add(log.values); add(log.user_data_words);
-    add(snapshot.buffers); add(snapshot.images); add(snapshot.samplers);
-    add(snapshot.bindless_heaps); add(snapshot.flattened_srt); add(snapshot.user_data);
-    add(snapshot.specialization_reads); add(snapshot.diagnostic_scalar_reads);
-    for (const auto& read : snapshot.diagnostic_scalar_reads) add(read.words);
-    add(specialization.buffers); add(specialization.images); add(specialization.samplers);
-    // Exact mode has no value-source rebase allocations.
-    return bytes;
-}
-
 bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runtime,
                                ResourceSnapshot& snapshot, ResourceSpecialization& specialization) {
 	// Linked call sources read their code through source_reads, outside the log.
@@ -378,34 +333,30 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		Bump(g_uncached);
 		return MaterializeResources(plan, runtime, snapshot, specialization);
 	}
-	// Key policy or plan identity changes: discard entries before selecting a
-	// new dependency mask. Extracted plans are immutable for this memo's lifetime.
+	// Rebase on/off changes the key layout: start over when it flips.
 	const bool exact = runtime.read_clean_memory != nullptr;
 	const bool rebase = !exact && g_rebase.load(std::memory_order_relaxed);
-	if (!m_classified || rebase != m_rebase || exact != m_exact ||
-	    runtime.defer_gpu_srt_reads != m_defer_gpu_srt_reads ||
-	    (exact && m_exact_plan != &plan)) {
+	if (!m_classified || rebase != m_rebase || exact != m_exact) {
 		m_classes    = rebase ? ClassifyUserData(plan) : UserDataClasses {};
 		m_classified = true;
 		m_rebase     = rebase;
 		m_exact      = exact;
-		m_defer_gpu_srt_reads = runtime.defer_gpu_srt_reads;
-		m_exact_plan = &plan;
-		m_exact_user_data_mask = exact ? ExactMemoDependencyMask(plan) : UINT64_MAX;
 		m_exact_attempts = m_exact_hits = m_exact_cooldown = 0;
-		m_exact_growth_blocked = false;
-		ResetEntriesAndExpansion();
+		m_exact_admission.Reset();
+		m_entries.clear();
+		m_index.clear();
+		m_hand = 0;
 	}
-	// Start with eight entries; only repeated evicted hashes can justify growth.
+	// Recover the serial 789 path: full user-data key and bounded eight slots.
 	// During backoff retain any useful entries; don't log or insert new misses.
 	bool collect = true;
-	bool eviction_reuse = false;
 	if (exact) {
 		if (m_exact_attempts == 64) {
 			if (m_exact_hits < 16) {
 				m_exact_cooldown = 128;
 				if (m_exact_hits == 0) {
-					ResetEntriesAndExpansion();
+					m_entries.clear(); m_index.clear(); m_hand = 0;
+					m_exact_admission.Reset();
 				}
 			}
 			m_exact_attempts = m_exact_hits = 0;
@@ -423,8 +374,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		}
 	}
 	const ExactMemoKey exact_key {runtime.user_data, runtime.shader_base,
-	                              runtime.indirect_args_address, runtime.workgroup_counts,
-	                              m_exact_user_data_mask};
+	                              runtime.indirect_args_address, runtime.workgroup_counts};
 	if (exact) m_hash = exact_key.Hash();
 	else BuildKey(runtime);
 	uint32_t slot = NoSlot;
@@ -435,23 +385,15 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	}
 	if (slot != NoSlot) {
 		auto& entry = m_entries[slot];
-		const bool projected = exact && exact_key.Projected();
-		const bool projected_input = projected && exact_key.ExcludedDiffer(entry.key);
-		if (SrtReadLogMatches(entry.log, runtime) &&
-		    (!projected || entry.snapshot.user_data.size() == runtime.user_data.size())) {
+		if (SrtReadLogMatches(entry.log, runtime)) {
 			snapshot       = entry.snapshot;
 			specialization = entry.specialization;
 			// The snapshot carries all user data, including words the walk did not read.
 			if (!exact) snapshot.user_data.assign(runtime.user_data.begin(), runtime.user_data.end());
-			else if (projected) exact_key.RefreshExcluded(snapshot.user_data);
 			const auto rebased = exact ? RebaseResult::Same : Rebase(plan, runtime, entry, snapshot);
 			if (rebased != RebaseResult::Failed) {
 				entry.referenced = true;
 				Bump(g_hits);
-				if (projected) {
-					Bump(g_projected_hits);
-					if (projected_input) Bump(g_projected_input_hits);
-				}
 				if (exact) {
 					if (collect) ++m_exact_hits;
 					else Bump(g_cooldown_hits);
@@ -469,8 +411,8 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 			Bump(g_uncached);
 			return MaterializeResources(plan, runtime, snapshot, specialization);
 		}
-		if (exact && m_index.size() >= std::min<size_t>(m_exact_capacity, MaxEntries()) &&
-		    !m_exact_admission.Observe(m_hash, &eviction_reuse)) {
+		if (exact && m_index.size() >= std::min<size_t>(8, MaxEntries()) &&
+		    !m_exact_admission.Observe(m_hash)) {
 			Bump(g_admission_skips);
 			Bump(g_uncached);
 			return MaterializeResources(plan, runtime, snapshot, specialization);
@@ -489,7 +431,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	// matching but stale entry its stored key is already that exact snapshot;
 	// do not rebuild it from inputs a validation/materialization callback may
 	// have changed. Hits and rejected misses never need a temporary key copy.
-	bool keep_exact_key = exact && slot != NoSlot;
+	const bool keep_exact_key = exact && slot != NoSlot;
 	if (exact && !keep_exact_key) exact_key.Assign(m_key);
 	bool ok = false;
 	{
@@ -519,40 +461,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		slot   = NoSlot;
 		BuildKey(runtime);
 	}
-
-    // Expansion is useful only after an actually evicted hash returns. A
-    // burst of consecutive draws for a new key does not count as demand.
-    if (exact && !m_exact_growth_blocked &&
-        (m_exact_budget.Slots() != 0 || (eviction_reuse && m_exact_reuse >= 3))) {
-        if (EntryStorageBytes(m_key, m_log, snapshot, specialization) >
-            ExactMemoExtraBudget::MaxEntryStorageBytes) {
-            m_exact_growth_blocked = true;
-            if (m_exact_budget.Slots() != 0) {
-                // Preserve the pre-reader key of a stale entry before reset.
-                if (keep_exact_key) {
-                    m_key = m_entries[slot].key;
-                    keep_exact_key = false;
-                }
-                ResetEntriesAndExpansion();
-                slot = NoSlot;
-            }
-        }
-    }
 	if (slot == NoSlot) {
-        if (eviction_reuse && !m_exact_growth_blocked && m_exact_reuse < 4) ++m_exact_reuse;
-        if (exact && !m_exact_growth_blocked && m_exact_reuse >= 4 &&
-            m_exact_capacity < 32 && m_exact_capacity < MaxEntries()) {
-            const size_t capacity = std::min<size_t>(m_exact_capacity * 2,
-                                                    std::min<size_t>(32, MaxEntries()));
-            if (m_exact_budget.TryGrow(capacity - 8)) {
-                m_exact_capacity = capacity;
-                m_exact_attempts = m_exact_hits = 0;
-                Bump(g_exact_expansions);
-            } else {
-                Bump(g_exact_budget_refusals);
-            }
-            m_exact_reuse = 0;
-        }
 		slot = Victim();
 		// A different key with the same hash loses its index entry (it can no longer be found).
 		if (const auto found = m_index.find(m_hash); found != m_index.end()) Forget(found->second);
@@ -572,14 +481,6 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 			Forget(slot);
 		}
 	}
-    if (exact && m_exact_budget.Slots() != 0 && slot >= 8 &&
-        EntryStorageBytes(entry.key, entry.log, entry.snapshot, entry.specialization) >
-            ExactMemoExtraBudget::MaxEntryStorageBytes) {
-        // Assignment may retain several older vector capacities. Reject the
-        // oversized retained result without changing the completed output.
-        m_exact_growth_blocked = true;
-        ResetEntriesAndExpansion();
-    }
 	return true;
 }
 

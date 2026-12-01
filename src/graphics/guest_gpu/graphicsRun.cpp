@@ -796,13 +796,6 @@ static void PollSrtMemo() {
 		    static_cast<unsigned long long>(stats.admission_skips), static_cast<unsigned long long>(stats.cooldown_skips),
 		    static_cast<unsigned long long>(stats.cooldown_hits));
 		Log::WriteToConsoleAndLog(std::string(line) + "\n");
-		std::snprintf(line, sizeof(line), "[DS_MEMO_PROJECTION] projected_hits=%llu input_changed_hits=%llu expansions=%llu budget_refusals=%llu extra_slots=%llu",
-		    static_cast<unsigned long long>(stats.projected_hits),
-		    static_cast<unsigned long long>(stats.projected_input_hits),
-		    static_cast<unsigned long long>(stats.exact_expansions),
-		    static_cast<unsigned long long>(stats.exact_budget_refusals),
-		    static_cast<unsigned long long>(stats.extra_slots));
-		Log::WriteToConsoleAndLog(std::string(line) + "\n");
 	}
 	if (stats.rebase_fail != 0) {
 		const auto why = ShaderRecompiler::IR::TakeRebaseFailures();
