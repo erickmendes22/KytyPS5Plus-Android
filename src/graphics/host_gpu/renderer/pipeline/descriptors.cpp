@@ -32,6 +32,7 @@
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/renderer/ufcPerf.h"
+#include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/host_gpu/renderer/rtTrace.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/shader/recompiler/ir/BindlessBindings.h"
@@ -1730,6 +1731,18 @@ void RenderExecutor::PrepareBindingWrites(CommandBuffer&                     buf
 				    source.address, source.size, prepared->write_preparation_tick);
 			}
 			prepared->write_preparation_tick = tick;
+		}
+	}
+	if(DemonsSrtHot::Enabled()){
+		const auto tick=m_context.GetCommandScheduler().CurrentTick();
+		for(const auto* prepared:prepared_bindings){
+			if(!prepared||!prepared->runtime||!*prepared->runtime)continue;
+			const auto& program=*prepared->runtime->program;
+			for(const auto& resource:program.info.buffers){
+				if(!resource.written||resource.descriptor_index>=prepared->buffer_sources.size())continue;
+				const auto& source=prepared->buffer_sources[resource.descriptor_index];
+				if(source.address&&source.size)DemonsSrtHot::Claim(program.shader_hash,source.address,source.size,tick);
+			}
 		}
 	}
 	// Transitions below may end the open render pass; they always target the primary buffer.

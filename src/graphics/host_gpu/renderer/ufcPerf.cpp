@@ -1,4 +1,5 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
+#include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "common/logging/log.h"
 #include "common/perfWaits.h"
 
@@ -266,6 +267,11 @@ void NoteSrtSlowRead(uint32_t opcode, uint64_t address, uint64_t bytes, uint64_t
     if (elapsed_ns < 1'000'000 || !ProfileSrtDownload(opcode)) return;
     const auto shader = Common::PerfStats::CurrentTraceShader();
     const auto site = CurrentSrtWaitSite();
+    if(auto* r=DemonsSrtHot::Observe(shader,address,bytes)){
+        Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_SRT_WRITER] reader={:016x} address=0x{:x} exact_tick={} candidate={:016x} candidate_tick={} begin=0x{:x} size={} ambiguous={}\n",
+            shader,address,exact_writer,r->writer,r->tick,r->begin,r->size,r->ambiguous));
+    }
     const std::scoped_lock lock(g_srt_slow_mutex);
     SrtSlowRead* free = nullptr;
     for (auto& record: g_srt_slow_reads) {

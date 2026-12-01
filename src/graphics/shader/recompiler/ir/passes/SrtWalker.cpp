@@ -1,6 +1,8 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
 #include "graphics/shader/recompiler/ir/passes/srtInvariantGuards.h"
+#include "graphics/shader/recompiler/ir/passes/srtEffectProof.h"
+#include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/shader/recompiler/ir/passes/SrtCleanReplay.h"
 
 #include "common/abi.h"
@@ -2500,6 +2502,23 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 		auto& path = *m_scratch.serial_path;
 		if (m_runtime.elide_invariant_guards && !path.invariant_guards_compiled) {
 			path.invariant_guards = CompileInvariantSrtGuards(m_program.control_flow);
+			// Do not discard captured reads used to bound sentinel write ranges.
+			if (m_program.shader_hash == DemonsSrtHot::Consumers[0] &&
+			    std::ranges::none_of(m_program.info.buffers, [&](const auto& b) {
+			        if (!b.written) return false;
+			        if (b.source >= m_program.descriptor_sources.size()) return true;
+			        const auto& s = m_program.descriptor_sources[b.source];
+			        const auto count = s.dwords[2].Resolve();
+			        return s.indirect_descriptor || s.dword_count != 4 ||
+			               !count.IsImmediate() || count.GetType()!=Type::U32 || count.U32()==UINT32_MAX;
+			    })) {
+				const auto proved = ProveEquivalentSrtGuards(m_program.control_flow,
+				    m_program.descriptor_sources.size(), m_program.srt_reads.size());
+				if (!proved.empty()) {
+					if(path.invariant_guards.empty()) path.invariant_guards=proved;
+					else for(size_t i=0;i<proved.size();++i) path.invariant_guards[i] |= proved[i];
+				}
+			}
 			path.invariant_guards_compiled = true;
 		}
 		const bool hit = path.Update(m_program.control_flow, [&](uint32_t index) {

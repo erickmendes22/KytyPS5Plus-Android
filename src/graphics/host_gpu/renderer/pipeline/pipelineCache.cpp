@@ -1,4 +1,5 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
+#include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
 #include "graphics/host_gpu/renderer/pipeline/demonsMaterialScalarPolicy.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
@@ -496,7 +497,26 @@ struct PipelineCache::ProgramCache {
 	struct SourceEntry {
 		SourceEntry(ShaderRecompiler::IR::ResourcePlan plan,
 		            std::unique_ptr<ShaderRecompiler::ShaderSource> call_source)
-		    : call_source(std::move(call_source)), resource_plan(std::move(plan)) {}
+		    : call_source(std::move(call_source)), resource_plan(std::move(plan)) {
+			if(DemonsSrtHot::Enabled()&&DemonsSrtHot::Consumer(resource_plan.shader_hash)){
+				static thread_local std::array<uint64_t,16> dumped{};
+				if(std::ranges::find(dumped,resource_plan.shader_hash)==dumped.end())
+				if(auto it=std::ranges::find(dumped,uint64_t{0});it!=dumped.end()){
+					*it=resource_plan.shader_hash;
+					Log::WriteToConsoleAndLog(fmt::format("[DS_SRT_PLAN] shader={:016x} blocks={} phi={} sources={} slots={} contiguous_native={}\n",
+					    resource_plan.shader_hash,resource_plan.control_flow.size(),resource_plan.control_phi_predecessors.size(),
+					    resource_plan.descriptor_sources.size(),resource_plan.srt_reads.size(),resource_plan.srt_native_snapshot));
+					for(size_t i=0;i<resource_plan.control_flow.size()&&i<256;++i){
+						const auto& b=resource_plan.control_flow[i];std::string edges,sources,slots;
+						for(auto x:b.successors)if(edges.size()<512)edges+=fmt::format("{},",x);
+						for(auto x:b.sources)if(sources.size()<512)sources+=fmt::format("{},",x);
+						for(auto x:b.srt_reads)if(slots.size()<512)slots+=fmt::format("{},",x);
+						Log::WriteToConsoleAndLog(fmt::format("[DS_SRT_BLOCK] shader={:016x} block={} conditional={} next={} sources={} slots={}\n",
+						    resource_plan.shader_hash,i,!b.condition.IsEmpty(),edges,sources,slots));
+					}
+				}
+			}
+		}
 
 		std::span<const uint32_t> FunctionCode() const {
 			return call_source
@@ -989,6 +1009,24 @@ struct PipelineCache::ProgramCache {
 		// its actual guest source before the cache-hit return, including all
 		// graphics hashes in F instead of the old sample-only allowlist.
 		const auto [label, stage_name] = StageLabels(stage);
+		if(DemonsSrtHot::Enabled()&&DemonsSrtHot::WantCode(params.hash)){
+			static thread_local std::array<uint64_t,16> dumped{};
+			if(std::ranges::find(dumped,params.hash)==dumped.end())
+			if(auto it=std::ranges::find(dumped,uint64_t{0});it!=dumped.end()){
+				*it=params.hash;
+				const auto raw=std::as_bytes(std::span{params.code});
+				Log::WriteToConsoleAndLog(fmt::format("[DS_SRT_GUEST] shader={:016x} stage={} bytes={} captured={}\n",
+				    params.hash,stage_name,raw.size(),raw.size()<=65536));
+				if(raw.size()<=65536)for(size_t start=0;start<raw.size();start+=256){
+					std::string hex;hex.reserve(512);
+					constexpr char digits[]="0123456789abcdef";
+					for(auto b:raw.subspan(start,std::min<size_t>(256,raw.size()-start))){
+						const auto v=std::to_integer<unsigned>(b);hex+=digits[v>>4];hex+=digits[v&15];
+					}
+					Log::WriteToConsoleAndLog(fmt::format("[DS_SRT_CODE] shader={:016x} offset={} hex={}\n",params.hash,start,hex));
+				}
+			}
+		}
 		if (ShaderDump::DsLightingCapture() &&
 		    (ShaderDump::DsDecisionCapture() || DemonsDominantGeometry::Watched(params.hash))) {
 			ShaderDump::RecordDsProbeGuestCode(params.hash, params.code, stage_name);
