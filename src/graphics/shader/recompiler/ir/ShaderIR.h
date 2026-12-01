@@ -935,6 +935,8 @@ struct ResourcePlan {
 	// Indexed by SRT slot; populated only for exact scalar address reads.
 	std::vector<DirectAddressRead>       srt_direct_reads;
 	bool                                srt_has_nested_address = false;
+	// A contiguous flat table whose values have no host materialization consumers.
+	bool                                srt_native_snapshot = false;
 	SrtArithmeticProgram               srt_arithmetic;
 	std::vector<uint8_t>                sources_outside_blocks;
 	std::unordered_map<const Inst*, std::vector<uint32_t>> control_phi_predecessors;

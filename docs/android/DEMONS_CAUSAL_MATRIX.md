@@ -4,6 +4,17 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Dependência CPU da SRT gráfica
+
+| Operação | Referência independente | Evidência |
+|---|---|---|
+| Escritor no lote aberto → SRT consumida no draw | Publicar a página e ler os DWORDs do backing | O snapshot GPU registrou os mesmos bytes, inclusive zero válido, antes de uma sobrescrita posterior no mesmo tick. O caminho elegível eliminou o submit síncrono local. |
+| Materialização → bindings | Materializador original e descritor `FlattenedSrt` | O plano admite a cópia para valores exclusivos do shader. Os controles de dependência de descritor e intervalo descontínuo conservaram a leitura CPU. |
+
+O contrato foi exercitado no host, inclusive com cópias Vulkan, e a captura
+agregada de gameplay não determina quantos draws o satisfazem. O teste
+no aparelho não faz parte do critério de compilação e entrega.
+
 ## Build #807 — contratos locais em integração
 
 Contrato ativo: a mesma materialização serial deve conservar snapshot,

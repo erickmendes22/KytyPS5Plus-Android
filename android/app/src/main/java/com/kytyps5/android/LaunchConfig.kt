@@ -98,6 +98,7 @@ object LaunchArgs {
         titleId: String? = null,
         shadowScale: ShadowScale = ShadowScale.NATIVE,
         inlineWaitSubmit: Boolean = true,
+        nativeSrtSnapshot: Boolean = true,
     ): Array<String> =
         arrayOf(
             FLAG_GAME, gamePath,
@@ -248,6 +249,7 @@ object LaunchArgs {
                     // Exact SRT replay: verify current CPU bytes and native ownership; no rebase.
                     "--env", "KYTY_SRT_MEMO=1",
                     "--env", "KYTY_DS_SRT_EXACT=1",
+                    "--env", "KYTY_DS_NATIVE_SRT_SNAPSHOT=" + if (nativeSrtSnapshot) "1" else "0",
                     // DS regression #790: strictly serial materialization; no stage speculation.
                     "--env", "KYTY_DS_PIPE_STATE=1",
                     "--env", "KYTY_GPU_FAN=0",

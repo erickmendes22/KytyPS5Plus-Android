@@ -34,6 +34,7 @@
 #include "graphics/shader/halfRateTiles.h"
 #include "graphics/shader/loopGuard.h"
 #include "graphics/shader/meshBoundsCheck.h"
+#include "graphics/shader/recompiler/ir/ResourceSnapshot.h"
 #include "kernel/addressFold.h"
 #include "graphics/host_gpu/renderer/pipeline/walkFan.h"
 #include "kernel/memory.h"
@@ -1068,6 +1069,52 @@ bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* 
 	UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCompletedRead);
 	UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCompletedBytes, size);
 	return true;
+}
+
+std::shared_ptr<const NativeSrtSnapshot> BufferCache::CaptureNativeShaderTable(uint64_t vaddr,
+                                                                             uint64_t size) {
+	uint64_t address = 0;
+	if (!m_targeted_readback || !ShaderWriteRetickEnabled() || !GuestGpu::IsGpuThread() ||
+	    GpuPipeline::Enabled() || GpuPipeline::BackIfCreated() != nullptr || !m_scheduler.Active() ||
+	    m_scheduler.Current().IsInvalid() || size == 0 || size > 64 || ((vaddr | size) & 3u) != 0 ||
+	    !Kernel::AddressFold::FoldSpan(vaddr, size, &address) || !GuestRange{address, size}.Valid() ||
+	    m_scheduler.HasOutstandingPriorityOperations() ||
+	    !m_memory_tracker.IsRegionGpuModified(address, size)) return {};
+	const auto* id = m_page_table.Find(address >> PageTable::kPageBits);
+	if (!id || !*id || IsBufferInvalid(*id)) return {};
+	auto& source = m_slot_buffers[*id];
+	// Match the bytes the serial reader would get from BufferCache. Ambiguous
+	// image owners, partial ownership and an earlier writer keep the old path.
+	if (!source.IsInBounds(address, size) || !m_gpu_modified_ranges.Contains(address, size) ||
+	    WriterTick(address, address + size) != m_scheduler.CurrentTick() ||
+	    m_texture_cache.HasCachedImageOverlap(address, size)) return {};
+
+	// The draw can submit another command buffer before binding. Keep the slot
+	// pinned by the snapshot and by completion callbacks for the copy and uses.
+	constexpr size_t SlotCount = 8192;
+	const auto stride = Common::AlignUp(uint64_t{64}, m_graphics.StorageMinAlignment());
+	if (!m_native_srt_buffer) {
+		m_native_srt_buffer = std::make_shared<Buffer>(m_graphics, m_scheduler, MemoryUsage::DeviceLocal,
+		    0, vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
+		    SlotCount * stride);
+		m_native_srt_slots.resize(SlotCount);
+	}
+	for (size_t probe = 0; probe < 8; ++probe) {
+		const auto index = m_next_native_srt_slot++ % SlotCount;
+		auto& slot = m_native_srt_slots[index];
+		if (!slot.expired()) continue;
+		auto snapshot = std::make_shared<NativeSrtSnapshot>(
+		    NativeSrtSnapshot{m_native_srt_buffer, index * stride, size});
+		slot = snapshot;
+		snapshot->buffer->CopyFrom(m_scheduler.Current(), source, source.Offset(address), snapshot->offset, size,
+		    vk::AccessFlagBits::eMemoryWrite | vk::AccessFlagBits::eHostWrite,
+		    vk::AccessFlagBits::eMemoryRead, vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite,
+		    vk::AccessFlagBits::eShaderRead);
+		m_scheduler.DeferOperation([snapshot] {});
+		UfcPerf::NoteFastPath(UfcPerf::FastPath::NativeSrtSnapshot);
+		return snapshot;
+	}
+	return {};
 }
 
 void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {

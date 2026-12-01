@@ -291,6 +291,17 @@ class LaunchArgsTest {
     }
 
     @Test
+    fun nativeSrtSnapshotIsScopedToDemonsSoulsAndCanBeDisabled() {
+        val on = LaunchArgs.forGame("/games/demons", Resolution.HD_720, titleId = "PPSA01341")
+        assertEquals(1, on.count { it == "KYTY_DS_NATIVE_SRT_SNAPSHOT=1" })
+        val off = LaunchArgs.forGame("/games/demons", Resolution.HD_720, titleId = "ppsa01341",
+            nativeSrtSnapshot = false)
+        assertEquals(1, off.count { it == "KYTY_DS_NATIVE_SRT_SNAPSHOT=0" })
+        val other = LaunchArgs.forGame("/games/other", Resolution.HD_720, titleId = "PPSA21564")
+        assertEquals(false, other.any { it.startsWith("KYTY_DS_NATIVE_SRT_SNAPSHOT=") })
+    }
+
+    @Test
     fun demonsSoulsKeepsActualGuestColorTargetsAndShaderWriteGuards() {
         for (title in listOf("PPSA01341", "ppsa01341")) {
             val args = LaunchArgs.forGame("/games/demons", Resolution.HD_720, titleId = title)

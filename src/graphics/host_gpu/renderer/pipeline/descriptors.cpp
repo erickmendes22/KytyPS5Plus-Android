@@ -1371,7 +1371,11 @@ void RenderExecutor::RebindBuffers(PreparedBindings& prepared) {
 		pack_memory_offset(index, buffer_offset);
 	}
 	if (layout.descriptor_counts[static_cast<size_t>(BindingKind::FlattenedSrt)] != 0) {
-        if (prepared.bindless_patches.empty()) {
+        if (snapshot.native_srt) {
+            EXIT_IF(!prepared.bindless_patches.empty());
+            const auto& copy = *snapshot.native_srt;
+            prepared.flattened_srt = vk::DescriptorBufferInfo{copy.buffer->Handle(), copy.offset, copy.bytes};
+        } else if (prepared.bindless_patches.empty()) {
             prepared.flattened_srt = NativeUpload(m_context, snapshot.flattened_srt);
         } else {
             m_bindless_srt.assign(snapshot.flattened_srt.begin(), snapshot.flattened_srt.end());
@@ -1687,6 +1691,7 @@ void RenderExecutor::PrepareBindingWrites(CommandBuffer&                     buf
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Descriptors);
 	KYTY_PROFILER_FUNCTION();
 	const UfcPerf::Scoped descriptor_prep(UfcPerf::Site::DescriptorPrepare);
+	m_pending_native_srt.clear();
 	static const bool trace_probe_rays = [] {
 		const auto* flag = std::getenv("KYTY_DS_FRAME_TRACE");
 		return flag && std::strcmp(flag, "1") == 0;
@@ -2064,6 +2069,9 @@ void RenderExecutor::PrepareBindingWrites(CommandBuffer&                     buf
 					case BindingKind::Gds: {
 						const vk::DescriptorBufferInfo* view = &descriptors.gds;
 						if (kind == BindingKind::FlattenedSrt) {
+							if (prepared->runtime->resources->native_srt) {
+								m_pending_native_srt.push_back(prepared->runtime->resources->native_srt);
+							}
 							view = &descriptors.flattened_srt;
 						} else if (kind == BindingKind::ShaderData) {
 							view = &descriptors.shader_data_buffer;
@@ -2153,6 +2161,10 @@ void RenderExecutor::RecordBindings(vk::CommandBuffer              target,
                                     vk::PipelineBindPoint          pipeline_bind_point,
                                     const PipelineCache::Pipeline& pipeline) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Descriptors);
+	for (auto& copy: m_pending_native_srt) {
+		m_context.GetCommandScheduler().DeferOperation([pin = std::move(copy)] {});
+	}
+	m_pending_native_srt.clear();
 	if (m_pending_push) {
 		target.pushConstants(pipeline.pipeline_layout, m_pending_push_stages, 0,
 		                     sizeof(m_pending_push_data), m_pending_push_data.dwords.data());

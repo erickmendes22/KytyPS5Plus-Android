@@ -93,7 +93,7 @@ enum class FastPath : uint8_t {
     SrtMissWideAttempts, SrtMissWideReads, SrtMissWideWords, SrtMissWideFields,
     SrtCompletedTry, SrtCompletedWriter, SrtCompletedPageWait,
     SrtCompletedRead, SrtCompletedBytes, SrtCapturedFields, SrtNestedFields, SrtExactWriterWait,
-    UniqueImageOwner, MemoCompletedRead, Count
+    UniqueImageOwner, MemoCompletedRead, NativeSrtSnapshot, Count
 };
 inline thread_local std::array<uint64_t, static_cast<size_t>(FastPath::Count)> sampled_fast_paths {};
 inline void NoteFastPath(FastPath path, uint64_t count = 1) {

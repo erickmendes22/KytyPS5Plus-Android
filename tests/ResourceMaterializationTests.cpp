@@ -483,6 +483,91 @@ void TestExactMemoProjectsResourceUserData(bool retain) {
   ResourceMemo::SetEnabled(false);
 }
 
+void TestNativeSrtSnapshot() {
+  using namespace Libs::Graphics;
+  using namespace Libs::Graphics::ShaderRecompiler::IR;
+  constexpr uint64_t base = 0x210340000ull;
+  auto program = SrtProgram(base);
+  program.stage = ShaderType::Vertex;
+  program.descriptor_sources.clear();
+  auto& block = *program.blocks[0];
+  auto& first = *program.srt_reads.front().value.Instruction();
+  auto& handle = *first.Arg(0).Instruction();
+  for (uint32_t index = 0; index < 2; ++index) {
+    handle.SetArg(index, Value(&block.AppendNewInst(ValueOpcode::GetUserData,
+        {Value(ScalarReg(index))})));
+  }
+  auto& second = block.AppendNewInst(ValueOpcode::LoadAddressU32,
+      {Value(&handle), Value(4u), Value(0u), Value(true)});
+  second.SetFlags(MemoryFlags{.index = 0});
+  program.srt_reads.push_back({Value(&second), 1});
+  const auto eligible = ExtractResourcePlan(program);
+  Check(eligible.srt_native_snapshot, "shader-only direct table refused");
+
+  program.descriptor_sources.push_back({.dwords = {Value(&first)}, .dword_count = 1});
+  const auto host_descriptor = ExtractResourcePlan(program);
+  Check(!host_descriptor.srt_native_snapshot, "host descriptor root omitted");
+  program.descriptor_sources.clear();
+  second.SetArg(1, Value(8u));
+  Check(!ExtractResourcePlan(program).srt_native_snapshot, "gapped table treated as contiguous");
+  second.SetArg(1, Value(4u));
+  program.stage = ShaderType::Compute;
+  Check(!ExtractResourcePlan(program).srt_native_snapshot, "compute host metadata consumers bypassed");
+
+  struct State {
+    uint32_t cpu_reads = 0;
+    uint32_t captures = 0;
+    bool ready = true;
+    std::array<uint32_t, 2> words{0, 0x87654321u};
+    std::array<uint32_t, 2> gpu_snapshot{};
+  } state;
+  static State* current;
+  current = &state;
+  std::array<uint32_t,2> user{static_cast<uint32_t>(base), static_cast<uint32_t>(base >> 32)};
+  SrtRuntime runtime {
+      .user_data = user,
+      .read_memory = +[](void* data, uint64_t addr, std::span<uint32_t> words) {
+        auto& s = *static_cast<State*>(data);
+        ++s.cpu_reads;
+        Check(addr >= base && addr - base + words.size_bytes() <= sizeof(s.words), "wrong host address");
+        std::memcpy(words.data(), reinterpret_cast<const uint8_t*>(s.words.data()) + addr - base,
+                    words.size_bytes());
+        return true;
+      },
+      .userdata = &state,
+      .mapped = +[](uint64_t addr, uint64_t bytes) { return addr >= base && addr + bytes <= base + 8; },
+      .capture_native_srt = +[](uint64_t addr, uint64_t bytes) -> std::shared_ptr<const NativeSrtSnapshot> {
+        ++current->captures;
+        Check(addr == base && bytes == 8, "wrong GPU capture range");
+        if (!current->ready) return {};
+        current->gpu_snapshot = current->words;
+        return std::make_shared<NativeSrtSnapshot>(NativeSrtSnapshot{.bytes = bytes});
+      }};
+  ResourceSnapshot original, native;
+  ResourceSpecialization original_spec, native_spec;
+  auto baseline = runtime;
+  baseline.capture_native_srt = nullptr;
+  Check(MaterializeResources(eligible, baseline, original, original_spec), "host reference failed");
+  Check(state.cpu_reads == 2 && original.flattened_srt == std::vector<uint32_t>{0, 0x87654321u},
+        "baseline did not read the two words");
+
+  ResourceMemo::SetEnabled(true);
+  ResourceMemo memo;
+  for (unsigned draw = 0; draw < 2; ++draw) {
+    Check(memo.Materialize(eligible, runtime, native, native_spec) && native.native_srt &&
+          native.flattened_srt.empty() && native_spec == original_spec && native.user_data == original.user_data &&
+          std::ranges::equal(state.gpu_snapshot, original.flattened_srt), "GPU snapshot differs from host values");
+  }
+  Check(state.captures == 2 && state.cpu_reads == 2 && memo.Size() == 0,
+        "native snapshot was reread or reused across draws");
+  state.ready = false;
+  state.words[1] = 17;
+  Check(memo.Materialize(eligible, runtime, native, native_spec) && !native.native_srt &&
+        native.flattened_srt == std::vector<uint32_t>{0,17} && state.cpu_reads == 4,
+        "refused snapshot did not restore the original read");
+  ResourceMemo::SetEnabled(false);
+}
+
 void TestMemoReplaysCompletedOrdinaryWrites() {
   using namespace Libs::Graphics::ShaderRecompiler::IR;
   constexpr uint64_t address = 0x30000u;
@@ -2612,6 +2697,7 @@ int main() {
   TestExactMemoAdmissionAndCooldown();
   TestExactMemoProjectsResourceUserData(false);
   TestExactMemoProjectsResourceUserData(true);
+  TestNativeSrtSnapshot();
   TestMemoReplaysCompletedOrdinaryWrites();
   TestExactMemoDispatchDependencies();
   TestExactMemoCapturesKeyBeforeReaders();

@@ -1636,6 +1636,25 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 			for (const auto source: block.sources) plan.sources_outside_blocks.at(source) = 0u;
 	}
 	CompileSrtWalker(plan);
+	// Keep host descriptor and control consumers on the scalar path. A
+	// direct dword root has no SSA user, so check those roots explicitly too.
+	if ((plan.stage == ShaderType::Vertex || plan.stage == ShaderType::Pixel) &&
+	    !plan.bindless_images && !plan.capture_specialization_reads && plan.control_flow.empty() &&
+	    plan.uniform_fill.fill.kind == UniformFillKind::None && !plan.srt_reads.empty() &&
+	    plan.srt_direct_reads.size() == plan.srt_reads.size()) {
+		const auto& first = plan.srt_direct_reads.front();
+		plan.srt_native_snapshot = first.inst && first.user_pair != UINT32_MAX &&
+		    first.run_length == plan.srt_reads.size();
+		for (size_t slot = 0; plan.srt_native_snapshot && slot < plan.srt_reads.size(); ++slot) {
+			const auto* inst = plan.srt_direct_reads[slot].inst;
+			plan.srt_native_snapshot = inst && !inst->HasUses() && plan.srt_reads[slot].flat_offset == slot &&
+			    std::ranges::none_of(plan.descriptor_sources, [&](const DescriptorSource& source) {
+				    return std::ranges::any_of(source.dwords, [&](Value word) {
+					    return word.Resolve().TryInstruction() == inst;
+				    });
+			    });
+		}
+	}
 	// Every memo slot now, so walks only read the indices (they may run concurrently).
 	plan.resource_user_data_mask = 0;
 	for (const auto& inst: plan.value_storage) {
@@ -1724,7 +1743,11 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 	SrtWalker walker(program, scratch, observed,
 	                 capture_reads || program.requires_specialization_memory ? &clean : nullptr);
 	const ScopedSpecializationSite site("materialize");
-	if (!walker.RefreshFlatBuffer(snapshot.flattened_srt)) {
+	snapshot.native_srt = diagnostic ? nullptr : walker.CaptureNativeSrt();
+	if (snapshot.native_srt) {
+		snapshot.flattened_srt.clear();
+		scratch.active_sources.clear();
+	} else if (!walker.RefreshFlatBuffer(snapshot.flattened_srt)) {
 		return SpecializationFail(fmt::format("SRT refresh complete={} reads={} user_data={}",
 		    program.srt_plan_complete, program.srt_reads.size(), runtime.user_data.size()));
 	}

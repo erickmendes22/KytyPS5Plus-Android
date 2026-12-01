@@ -172,7 +172,7 @@ static void ReportDsCosts(int64_t now) {
         "srt_miss_wide_attempts", "srt_miss_wide_reads", "srt_miss_wide_copy_words", "srt_miss_wide_fields",
         "srt_completed_try", "srt_completed_writer", "srt_completed_page_wait",
         "srt_completed_reads", "srt_completed_bytes", "srt_captured_fields", "srt_nested_fields",
-        "srt_exact_writer_wait", "unique_image_owner", "memo_completed_reads"};
+        "srt_exact_writer_wait", "unique_image_owner", "memo_completed_reads", "native_srt_snapshots"};
     static_assert(fast_names.size() == static_cast<size_t>(FastPath::Count));
     std::string fast_paths;
     for (size_t i = 0; i < fast_names.size(); ++i)

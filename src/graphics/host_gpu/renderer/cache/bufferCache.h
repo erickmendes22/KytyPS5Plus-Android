@@ -31,6 +31,7 @@
 namespace Libs::Graphics {
 
 struct GraphicContext;
+struct NativeSrtSnapshot;
 class CommandScheduler;
 class TextureCache;
 
@@ -81,6 +82,8 @@ public:
 	// submitted writer wait when the rest of the page needs a newer tick.
 	[[nodiscard]] bool TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* data, uint64_t size,
 	                                                          bool allow_wait = true);
+	[[nodiscard]] std::shared_ptr<const NativeSrtSnapshot> CaptureNativeShaderTable(uint64_t vaddr,
+	                                                                              uint64_t size);
 	// KYTY_GUEST_READ_WAIT (live knob guest_rb; default on for Android, =0 opts out): a guest
 	// thread's read fault waits for the GPU writer of the page itself, so the GPU thread only
 	// copies the bytes (see ReadMemory).
@@ -352,6 +355,9 @@ private:
 	StreamBuffer                                      m_device_buffer;
 	std::unique_ptr<MeshEmulationRing>                m_mesh_emulation_ring;
 	std::unique_ptr<MeshEmulationRing>                m_indirect_draw_ring;
+	std::shared_ptr<Buffer>                            m_native_srt_buffer;
+	std::vector<std::weak_ptr<const NativeSrtSnapshot>> m_native_srt_slots;
+	size_t                                             m_next_native_srt_slot = 0;
 	TextureCache&                                     m_texture_cache;
 	uint64_t                                          m_total_used_memory  = 0;
 	uint64_t m_trigger_gc_memory  = 1ull * 1024 * 1024 * 1024;

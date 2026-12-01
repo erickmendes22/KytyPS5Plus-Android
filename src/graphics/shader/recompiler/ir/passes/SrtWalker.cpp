@@ -2288,6 +2288,19 @@ size_t SrtWalker::RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot,
 	return 0;
 }
 
+std::shared_ptr<const NativeSrtSnapshot> SrtWalker::CaptureNativeSrt() const {
+	if (!m_program.srt_native_snapshot || m_runtime.capture_native_srt == nullptr) return {};
+	const auto& first = m_program.srt_direct_reads.front();
+	uint64_t base = 0, address = 0;
+	if (!CurrentDirectBase(first, base) || base < GUEST_MEMORY_MIN ||
+	    !AddSignedAddress(base & ~uint64_t {3}, first.relative, address)) return {};
+	const auto bytes = m_program.srt_reads.size() * sizeof(uint32_t);
+	if (bytes - 1 > AddressMask - address || !m_runtime.mapped || !m_runtime.mapped(address, bytes)) return {};
+	auto native = m_runtime.capture_native_srt(address, bytes);
+	if (native && t_read_log != nullptr) t_read_log->complete = false;
+	return native;
+}
+
 bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::SrtWalk);
 	if (!m_program.srt_plan_complete) return false;

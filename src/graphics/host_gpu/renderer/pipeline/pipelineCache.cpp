@@ -1027,6 +1027,14 @@ struct PipelineCache::ProgramCache {
 			// ShaderParams owns the copied SGPRs for this call.
 			runtime.project_exact_user_data = project_user_data;
 			runtime.read_clean_memory = ReadShaderCleanReplay;
+			static const bool gpu_srt_snapshot = [] {
+				const char* value = std::getenv("KYTY_DS_NATIVE_SRT_SNAPSHOT");
+				return value && value[0] == '1' && value[1] == '\0';
+			}();
+			if (gpu_srt_snapshot && params.hash != DemonsMaterialScalarPolicy::Shader &&
+			    !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled()) {
+				runtime.capture_native_srt = Libs::LibKernel::Memory::CaptureNativeShaderTable;
+			}
 			static const bool completed_memo = [] {
 				const char* value = std::getenv("KYTY_DS_SRT_MEMO_COMPLETED");
 				return value && value[0] == '1' && value[1] == '\0';

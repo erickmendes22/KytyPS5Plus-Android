@@ -1351,6 +1351,13 @@ bool TryReadCompletedShaderResourceBacking(uint64_t vaddr, void* data, uint64_t 
 	return renderer.GetBufferCache().TryReadShaderBytesBeforePagePublication(folded, data, size, false);
 }
 
+std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderTable(uint64_t vaddr, uint64_t size) {
+	uint64_t address = 0;
+	if (g_gpu_resources == nullptr || !Kernel::AddressFold::FoldSpan(vaddr, size, &address) ||
+	    !IsGpuAddressRange(address, size)) return {};
+	return GetGpuResources().GetBufferCache().CaptureNativeShaderTable(address, size);
+}
+
 bool TryReadCleanBufferBacking(uint64_t vaddr, void* data, uint64_t size) {
 	vaddr = Kernel::AddressFold::Fold(vaddr);
 	if (g_gpu_resources != nullptr && IsGpuAddressRange(vaddr, size)) {

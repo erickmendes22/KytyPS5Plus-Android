@@ -3,8 +3,18 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <utility>
 #include <vector>
+
+namespace Libs::Graphics {
+class Buffer;
+struct NativeSrtSnapshot {
+	std::shared_ptr<Buffer> buffer;
+	uint64_t offset = 0;
+	uint64_t bytes = 0;
+};
+}
 
 namespace Libs::Graphics::ShaderRecompiler::IR {
 
@@ -47,6 +57,7 @@ struct ResourceSnapshot {
 	std::vector<BindlessHeapUse> bindless_heaps;
 	std::vector<DescriptorValue> samplers;
 	std::vector<uint32_t>        flattened_srt;
+	std::shared_ptr<const NativeSrtSnapshot> native_srt;
 	std::vector<uint32_t>        user_data;
 	std::vector<std::pair<uint64_t, uint64_t>> specialization_reads;
 	// F capture: values returned by the SRT walk, at their original addresses.

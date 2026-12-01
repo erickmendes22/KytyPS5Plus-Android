@@ -73,6 +73,7 @@ struct SrtRuntime {
 	// Pure, non-waiting replay of already-completed GPU buffer bytes. Only
 	// ordinary scalar log entries may use this callback.
 	SrtMemoryReader read_completed_ordinary = nullptr;
+	std::shared_ptr<const NativeSrtSnapshot> (*capture_native_srt)(uint64_t, uint64_t) = nullptr;
 };
 
 // Every input one resource materialization took from outside its plan, in order: guest memory
@@ -254,6 +255,7 @@ public:
 	bool EvaluateDescriptor(uint32_t source, DescriptorValue& result);
 	// Refreshes reachable scalar reads and active descriptor sources in one walk.
 	bool RefreshFlatBuffer(std::vector<uint32_t>& flat);
+	[[nodiscard]] std::shared_ptr<const NativeSrtSnapshot> CaptureNativeSrt() const;
 	[[nodiscard]] ResourcePlan::Scratch& WalkScratch() const { return m_scratch; }
 
 private:

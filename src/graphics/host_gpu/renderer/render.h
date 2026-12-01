@@ -441,6 +441,7 @@ private:
 	ShaderRecompiler::IR::PushData        m_pending_push_data {};
 	vk::ShaderStageFlags                  m_pending_push_stages {};
 	bool                                  m_pending_push = false;
+	std::vector<std::shared_ptr<const NativeSrtSnapshot>> m_pending_native_srt;
 	// --render-scale: the attachments acquired for the current draw are at the scaled size
 	// (AcquireRenderTargets); pixel shaders then unscale gl_FragCoord. Reset with the bindings.
 	bool                                  m_pass_scaled = false;

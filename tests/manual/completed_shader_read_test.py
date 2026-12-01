@@ -18,9 +18,9 @@ coverage, timing or FPS. Source hashes and results are written to manifest.json.
 Preserving dirty ranges may increase ResourceMemo misses until ordinary page
 publication. The test does not measure this tradeoff or relax clean/strict reads.
 
-Five mutations must fail: accepting an incomplete writer, ignoring pending
+Six mutations must fail: accepting an incomplete writer, ignoring pending
 publication, discarding unpublished dirty bytes, copying before the closed
-writer wait, and ignoring the other writers in a noncoherent atom.
+writer wait, ignoring another writer in a noncoherent atom, and ignoring a competing image owner.
 """
 
 import argparse
@@ -93,7 +93,11 @@ def run(args, output):
             "Common::PerfStats::ReadbackMode\nBufferCache::ReadBackInPlace",
             "\nbool BufferCache::ShaderWriteRetickEnabled"),
         "TryReadShaderBytesBeforePagePublication": (
-            "bool BufferCache::TryReadShaderBytesBeforePagePublication", "\nvoid BufferCache::ReadMemory"),
+            "bool BufferCache::TryReadShaderBytesBeforePagePublication",
+            "\nstd::shared_ptr<const NativeSrtSnapshot> BufferCache::CaptureNativeShaderTable"),
+        "CaptureNativeShaderTable": (
+            "std::shared_ptr<const NativeSrtSnapshot> BufferCache::CaptureNativeShaderTable",
+            "\nvoid BufferCache::ReadMemory"),
     }
     parts = {name: extract(source, *boundary) for name, boundary in boundaries.items()}
     download = extract(source, "bool BufferCache::DownloadBufferMemory",
@@ -141,6 +145,8 @@ def run(args, output):
             extracted, "const auto wait_tick = buffer.IsCoherent() ? writer :\n"
                        "\t    WriterTick(buffer.CpuAddress() + invalidate_begin, buffer.CpuAddress() + invalidate_end);",
             "const auto wait_tick = writer;"),
+        "ignore_native_image_owner": replace_once(
+            extracted, "m_texture_cache.HasCachedImageOverlap(address, size)) return {};", "false) return {};"),
     }
     results = {}
     controls = 0
@@ -153,11 +159,13 @@ def run(args, output):
         if compiled.returncode:
             raise RuntimeError(f"Compile failed: {output / (name + '-compile.log')}")
         if name == "production":
-            argv_cases = [[], ["--disabled"], ["--other-title"], ["--submitted-writer"], ["--noncoherent"]]
+            argv_cases = [[], ["--disabled"], ["--other-title"], ["--submitted-writer"], ["--noncoherent"], ["--native-srt"]]
         elif name == "skip_exact_wait":
             argv_cases = [["--submitted-writer"]]
         elif name == "ignore_atom_writers":
             argv_cases = [["--noncoherent"]]
+        elif name == "ignore_native_image_owner":
+            argv_cases = [["--native-srt"]]
         else:
             argv_cases = [[]]
         rows = []
@@ -181,8 +189,8 @@ def run(args, output):
         print(name + ": " + ("PASS" if name == "production" else "rejected as required"), flush=True)
     # Leave the exact production body available when an output directory is kept.
     (output / "production-extract.inc").write_text(extracted, encoding="utf-8")
-    if controls != 57:
-        raise RuntimeError(f"Expected 57 production controls, observed {controls}")
+    if controls != 63:
+        raise RuntimeError(f"Expected 63 production controls, observed {controls}")
     sources = [cpp, memory, memory_header, pipeline, fixture, Path(__file__).resolve(), *units, repo / "src/graphics/host_gpu/memoryTracker.h",
                repo / "src/graphics/host_gpu/pageManager.h", repo / "src/graphics/host_gpu/regionManager.h",
                repo / "src/graphics/host_gpu/rangeSet.h", repo / "src/kernel/addressFold.h",

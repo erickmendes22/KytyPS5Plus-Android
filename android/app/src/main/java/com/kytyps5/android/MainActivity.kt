@@ -692,6 +692,8 @@ class MainActivity : Activity() {
             shadowScale = options.shadowScale,
             inlineWaitSubmit = options.env.find { it.key == "KYTY_DS_INLINE_WAIT_SUBMIT" }
                 ?.let { it.value == "1" } ?: true,
+            nativeSrtSnapshot = options.env.find { it.key == "KYTY_DS_NATIVE_SRT_SNAPSHOT" }
+                ?.let { it.value == "1" } ?: true,
         )
         if (game.titleId.equals("PPSA01341", ignoreCase = true)) {
             // Normal gameplay no longer inherits the old heavy capture setting.

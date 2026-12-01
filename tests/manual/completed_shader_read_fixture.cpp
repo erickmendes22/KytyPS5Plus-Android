@@ -57,12 +57,17 @@ void Count(Counter,uint64_t=1){}
 namespace GuestGpu {bool on_gpu=true;bool IsGpuThread(){return on_gpu;}}
 namespace GpuPipeline {bool enabled=false,created=false;bool Enabled(){return enabled;}void* BackIfCreated(){return created?&created:nullptr;}}
 namespace UfcPerf {
-enum class FastPath { SrtCompletedTry,SrtCompletedWriter,SrtCompletedPageWait,SrtCompletedRead,SrtCompletedBytes,SrtExactWriterWait,Count };
+enum class FastPath { SrtCompletedTry,SrtCompletedWriter,SrtCompletedPageWait,SrtCompletedRead,SrtCompletedBytes,SrtExactWriterWait,NativeSrtSnapshot,Count };
 std::array<uint64_t,static_cast<size_t>(FastPath::Count)> counts{};
 void NoteFastPath(FastPath path,uint64_t n=1){counts[static_cast<size_t>(path)]+=n;}
 }
 namespace WalkFan {void NoteBackingWrite(uint64_t,uint64_t){}}
-namespace vk {struct BufferCopy {uint64_t srcOffset,dstOffset,size;};}
+namespace vk {
+struct BufferCopy {uint64_t srcOffset,dstOffset,size;};
+enum BufferUsageFlagBits {eStorageBuffer=1,eTransferDst=2};
+enum AccessFlagBits {eMemoryWrite=1,eHostWrite=2,eMemoryRead=4,eShaderRead=8};
+}
+enum class MemoryUsage {DeviceLocal};
 struct Harness;
 static Harness* active=nullptr;
 struct Master {
@@ -75,7 +80,15 @@ struct Scheduler {
  uint64_t current=42;
  std::vector<uint64_t> waits,priority;
  std::vector<std::pair<uint64_t,std::function<void()>>> gpu,publications;
+ std::vector<std::pair<uint64_t,std::function<void()>>> retirements;
+ struct Command {
+  Scheduler& scheduler;
+  bool IsInvalid()const{return false;}
+ } command{*this};
  bool outstanding=false;
+ bool Active()const{return true;}
+ Command& Current(){return command;}
+ void DeferOperation(std::function<void()> f){retirements.emplace_back(current,std::move(f));}
  bool HasOutstandingPriorityOperations()const{return outstanding;}
  Master& GetMasterSemaphore(){return master;}
  uint64_t CurrentTick()const{return current;}
@@ -84,6 +97,7 @@ struct Scheduler {
   for(auto& [t,f]:gpu)if(t<=tick&&f){f();f=nullptr;}
   master.known=std::max(master.known,tick);
   if(tick==current)++current;
+  std::erase_if(retirements,[tick](const auto& entry){return entry.first<=tick;});
  }
  void WaitPriorityOperations(uint64_t tick){
   priority.push_back(tick);
@@ -92,7 +106,9 @@ struct Scheduler {
 };
 struct Buffer {
  static constexpr uint64_t Base=0x200010000ull;
- std::array<uint8_t,4096> native{};
+ std::vector<uint8_t> native = std::vector<uint8_t>(4096);
+ Buffer()=default;
+ Buffer(auto&, Scheduler&, MemoryUsage, uint64_t, unsigned, uint64_t bytes):native(bytes){}
  bool coherent=true,host_visible=true;
  bool is_deleted=false;
  std::vector<std::pair<uint64_t,uint64_t>> invalidations;
@@ -103,7 +119,15 @@ struct Buffer {
  bool IsInBounds(uint64_t address,uint64_t size)const{return address>=Base&&size<=Size()&&address-Base<=Size()-size;}
  std::span<const uint8_t> ReadbackView(){return host_visible?std::span<const uint8_t>{native}:std::span<const uint8_t>{};}
  void InvalidateReadback(uint64_t off,uint64_t size){invalidations.emplace_back(off,size);}
+ void CopyFrom(Scheduler::Command& command,const Buffer& source,uint64_t src,uint64_t dst,uint64_t size,
+               unsigned,unsigned,unsigned,unsigned){
+  auto& scheduler=command.scheduler;
+  scheduler.gpu.emplace_back(scheduler.current,[this,&source,src,dst,size]{
+   std::memcpy(native.data()+dst,source.native.data()+src,size);
+  });
+ }
 };
+struct NativeSrtSnapshot {std::shared_ptr<Buffer> buffer;uint64_t offset,bytes;};
 struct Harness {
  PageManager pages;
  MemoryTracker m_memory_tracker{pages};
@@ -114,10 +138,18 @@ struct Harness {
  std::vector<std::pair<uint64_t,uint64_t>> m_pending_writes;
  Scheduler m_scheduler;
  struct Graphics {
+  uint64_t StorageMinAlignment()const{return 256;}
   struct Properties {
    struct Limits { uint64_t nonCoherentAtomSize = 64; } limits;
   } physical_device_properties;
  } m_graphics;
+ struct TextureCache {
+  bool overlap=false;
+  bool HasCachedImageOverlap(uint64_t,uint64_t)const{return overlap;}
+ } m_texture_cache;
+ std::shared_ptr<Buffer> m_native_srt_buffer;
+ std::vector<std::weak_ptr<const NativeSrtSnapshot>> m_native_srt_slots;
+ size_t m_next_native_srt_slot=0;
  Buffer buffer;
  bool m_targeted_readback=true,retick=true;
  using PageTable=Libs::Graphics::MultiLevelPageTable<uint32_t,14,Common::AddressLayout::kTrackerAddressBits,20>;
@@ -142,6 +174,7 @@ struct Harness {
  Common::PerfStats::ReadbackMode ReadBackInPlace(Buffer&,const std::vector<std::pair<uint64_t,uint64_t>>&,uint64_t);
  std::vector<vk::BufferCopy> CollectPage(uint64_t,uint64_t);
  bool TryReadShaderBytesBeforePagePublication(uint64_t,void*,uint64_t,bool=true);
+ std::shared_ptr<const NativeSrtSnapshot> CaptureNativeShaderTable(uint64_t,uint64_t);
  void Write(uint64_t offset,uint32_t value,uint64_t tick){
   const auto addr=Buffer::Base+offset;
   m_gpu_modified_ranges.Add(addr,4);
@@ -282,12 +315,52 @@ void NoncoherentCases() {
  }
 }
 
+void NativeSrtCases() {
+ Harness legacy,candidate;
+ constexpr uint32_t first=0,second=0xa123456bu;
+ for (auto* h:{&legacy,&candidate}) {
+  h->Write(64,first,42);
+  h->Write(68,second,42);
+ }
+ legacy.OldRead(64,8);
+ const auto dirty=candidate.Dirty();
+ auto captured=candidate.CaptureNativeShaderTable(Buffer::Base+64,8);
+ Check(captured && candidate.m_scheduler.waits.empty() && candidate.m_scheduler.current==42,
+       "native snapshot submitted or waited on the writer");
+ Check(candidate.Dirty()==dirty && candidate.publications.empty(),"snapshot published or cleared guest ownership");
+ candidate.Write(68,0xdeadbeefu,42); // Same tick, later in queue order.
+ candidate.m_scheduler.Wait(42);
+ const auto words=captured->buffer->native.data()+captured->offset;
+ Check(std::memcmp(words,legacy.backing.data()+64,8)==0,"native snapshot saw a later guest overwrite");
+ candidate.Write(64,1,43);
+ candidate.m_next_native_srt_slot=0;
+ const auto another=candidate.CaptureNativeShaderTable(Buffer::Base+64,8);
+ Check(another && another->offset!=captured->offset,"live snapshot overwritten on pool wrap");
+ std::puts("{\"case\":\"native_snapshot_same_tick_zero_wait\",\"status\":\"pass\"}");
+
+ for (int mode=0;mode<5;++mode) {
+  Harness h;
+  h.Write(64,first,mode==0?41:42);
+  if (mode!=1) h.Write(68,second,mode==0?41:42);
+  if (mode==2) h.m_texture_cache.overlap=true;
+  if (mode==3) h.m_scheduler.outstanding=true;
+  if (mode==4) h.buffer.is_deleted=true;
+  Check(!h.CaptureNativeShaderTable(Buffer::Base+64,8) && !h.m_native_srt_buffer &&
+        h.m_scheduler.waits.empty(),"unsafe GPU snapshot admitted");
+  std::printf("{\"case\":\"native_snapshot_refused_%d\",\"status\":\"pass\"}\n",mode);
+ }
+}
+
 int main(int argc,char** argv){
  try{
   setenv("KYTY_DS_BVH_SRT_COHERENCE","1",1);
   unsetenv("KYTY_DS_SRT_COMPLETED_READ");
   unsetenv("KYTY_DS_SRT_WAIT_EXACT_WRITER");
   unsetenv("KYTY_DS_SRT_NONCOHERENT_READ");
+  if(argc>1&&std::string_view(argv[1])=="--native-srt"){
+   NativeSrtCases();
+   return 0;
+  }
   if(argc>1&&std::string_view(argv[1])=="--noncoherent"){
    setenv("KYTY_DS_SRT_NONCOHERENT_READ","1",1);
    setenv("KYTY_DS_SRT_WAIT_EXACT_WRITER","1",1);
@@ -418,7 +491,7 @@ int main(int argc,char** argv){
    std::puts("{\"case\":\"pending_neighbor_retained\",\"status\":\"pass\"}");
   }
   {
-   Harness h;Setup(h);h.buffer.native.fill(0);
+   Harness h;Setup(h);std::ranges::fill(h.buffer.native,0);
    // JoinOverlap records a copy into a replacement native buffer and marks
    // the whole old buffer pending, even though its old writer had completed.
    h.m_pending_writes.emplace_back(Buffer::Base,Buffer::Base+4096);

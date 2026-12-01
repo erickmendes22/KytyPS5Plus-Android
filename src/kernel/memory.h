@@ -6,8 +6,11 @@
 #include "common/virtualMemory.h"
 #include "kernel/addressLayout.h"
 
+#include <memory>
+
 namespace Libs::Graphics {
 class RenderContext;
+struct NativeSrtSnapshot;
 enum class PageFaultAccess;
 } // namespace Libs::Graphics
 
@@ -134,6 +137,7 @@ bool                   TryReadCleanBufferBacking(uint64_t vaddr, void* data, uin
 bool                   TryReadCleanShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size);
 // Exact validation of ordinary scalar reads. No waits, writes or publication.
 bool                   TryReadCompletedShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size);
+std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderTable(uint64_t vaddr, uint64_t size);
 // Exact memo validation only: one mapped 4 KiB page, including unobserved gaps.
 // Refuses dirty buffers, cached images and pending backing publications before
 // copying; never publishes resources, waits, or changes ownership.
