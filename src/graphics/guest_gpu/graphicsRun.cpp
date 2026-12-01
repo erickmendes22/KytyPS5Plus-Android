@@ -1150,7 +1150,12 @@ void CommandProcessor::ProcessPm4(Pm4Execution& execution) {
 		// (Pipelined: the record thread does both after each job.)
 		if (!m_pipe_on) {
 			buffer_cache.StampPendingWrites();
-			if (idle_submit && GetScheduler().Active() &&
+			if (buffer_cache.ShouldLeadReadbackSubmit()) {
+				// Submit early at the existing safe boundary, without waiting.
+				// All mandatory consumer waits and barriers remain unchanged.
+				UfcPerf::NoteReadbackLeadSubmit();
+				BufferFlush();
+			} else if (idle_submit && GetScheduler().Active() &&
 			    GetScheduler().GpuStarved(kIdleSubmitMinWork)) {
 				Common::PerfStats::Count(Common::PerfStats::Counter::IdleSubmits);
 			UfcPerf::NoteIdleSubmit();

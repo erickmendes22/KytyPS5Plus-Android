@@ -59,10 +59,24 @@ private:
     int previous;
 };
 
+enum class DownloadOrigin : uint8_t { Other, SrtScalar, SrtPublish, Count };
+inline thread_local DownloadOrigin download_origin = DownloadOrigin::Other;
+class ScopedDownloadOrigin {
+public:
+    explicit ScopedDownloadOrigin(DownloadOrigin origin) : previous(download_origin) { download_origin = origin; }
+    ~ScopedDownloadOrigin() { download_origin = previous; }
+    ScopedDownloadOrigin(const ScopedDownloadOrigin&) = delete;
+private:
+    DownloadOrigin previous;
+};
+
 struct WaitSnapshot {
     std::array<WaitFamilySnapshot, static_cast<size_t>(WaitFamily::Count)> families {};
     // Subset of the timeline Download cause, collected only in attribution mode.
     std::array<WaitValue, 259> downloads_by_opcode {};
+    std::array<WaitValue, static_cast<size_t>(DownloadOrigin::Count)> indirect_download_origins {};
+    WaitValue indirect_download_current_submit {};
+    uint64_t readback_lead_submits = 0;
 };
 [[nodiscard]] WaitCause AttributeWait(Common::PerfStats::Wait caller,
                                      WaitCause fallback = WaitCause::Other);
@@ -76,6 +90,7 @@ void NoteFan(bool enabled);
 void NotePipeline(bool enabled);
 void NotePendingDeferred();
 void NoteIdleSubmit();
+void NoteReadbackLeadSubmit();
 void NoteWaitSubmit(bool inline_submit);
 void NoteTrackerWait();
 // Per-thread CPU time (Android), separate from elapsed Process() time.

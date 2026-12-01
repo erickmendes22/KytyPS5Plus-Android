@@ -188,6 +188,34 @@ void DownloadOpcodes() {
           line.find("download_op_16=43/1") != std::string::npos &&
           line.find("download_op_00=11/1") != std::string::npos, "download sources not exported");
     Empty(TakeWaitAttribution());
+    Common::PerfStats::SetPm4Opcode(0x16);
+    {
+        ScopedDownloadOrigin outer(DownloadOrigin::SrtPublish);
+        Add(Site::TimelineWait, 100, {WaitCause::Download, true});
+        {
+            ScopedDownloadOrigin inner(DownloadOrigin::SrtScalar);
+            Add(Site::TimelineWait, 40, {WaitCause::Download});
+        }
+        Add(Site::TimelineWait, 20, {WaitCause::Download});
+        Add(Site::Finish, 9, {WaitCause::Indirect});
+    }
+    Add(Site::TimelineWait, 3, {WaitCause::Download});
+    NoteReadbackLeadSubmit();
+    const auto split = TakeWaitAttribution();
+    Equal(split.downloads_by_opcode[0x16], 4, 163, "op16 total lost");
+    Equal(split.indirect_download_origins[static_cast<size_t>(DownloadOrigin::SrtPublish)], 2, 120, "strict origin wrong");
+    Equal(split.indirect_download_origins[static_cast<size_t>(DownloadOrigin::SrtScalar)], 1, 40, "scalar origin wrong");
+    Equal(split.indirect_download_origins[static_cast<size_t>(DownloadOrigin::Other)], 1, 3, "nested origin not restored");
+    Equal(split.indirect_download_current_submit, 1, 100, "op16 current submit subset wrong");
+    Check(split.readback_lead_submits == 1, "early submit count wrong");
+    const auto report = FormatWaitAttribution(split, 1);
+    Check(report.find("op16_srt_publish=120/2") != std::string::npos &&
+          report.find("op16_current_submit=100/1") != std::string::npos,
+          "op16 origin export missing");
+    Common::PerfStats::SetPm4Opcode(0);
+    const auto reset = TakeWaitAttribution();
+    for (const auto& origin: reset.indirect_download_origins) Equal(origin, 0, 0, "op16 origin did not reset");
+    Check(reset.readback_lead_submits == 0, "early submits did not reset");
 }
 }
 

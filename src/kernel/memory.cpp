@@ -1235,6 +1235,9 @@ bool TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,
 		auto& buffers = renderer.GetBufferCache();
 		const auto dirty_generation = buffers.GpuDirtyGeneration();
 		if (buffers.HasGpuDirtyBytes(vaddr, size)) {
+			const Graphics::UfcPerf::ScopedDownloadOrigin origin(
+			    read_mode == ShaderResourceRead::OrdinaryScalar ?
+			        Graphics::UfcPerf::DownloadOrigin::SrtScalar : Graphics::UfcPerf::DownloadOrigin::SrtPublish);
 			// Branch and specialization readers retain their usual page publication.
 			if (read_mode == ShaderResourceRead::OrdinaryScalar &&
 			    buffers.TryReadShaderBytesBeforePagePublication(vaddr, data, size)) return true;
@@ -1285,6 +1288,9 @@ bool TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,
 		}
 		return false;
 	}
+	const Graphics::UfcPerf::ScopedDownloadOrigin origin(
+	    read_mode == ShaderResourceRead::OrdinaryScalar ?
+	        Graphics::UfcPerf::DownloadOrigin::SrtScalar : Graphics::UfcPerf::DownloadOrigin::SrtPublish);
 	const bool read = TryReadBufferBacking(vaddr, data, size);
 	if (image_publication_attempted) {
 		static std::atomic_uint32_t results {0};

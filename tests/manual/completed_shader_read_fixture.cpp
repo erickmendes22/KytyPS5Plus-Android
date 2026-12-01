@@ -360,9 +360,14 @@ int main(int argc,char** argv){
    Harness h; Setup(h); h.m_scheduler.Wait(42);
    const auto dirty=h.Dirty(); const auto backing=h.backing; uint32_t got=0;
    Check(!h.TryReadShaderBytesBeforePagePublication(Buffer::Base+64,&got,4,false),"clean validator bypassed publication");
-   Check(h.ExactCompleted(64,4,&got) && got==0x12345678,"scalar ownership or bytes differ");
-   Check(h.Dirty()==dirty && h.backing==backing,"scalar read published guest backing");
-   h.OldRead(64,4); Check(h.Back(64)==got,"later page publication differs");
+   Check(!h.ExactCompleted(64,4,&got),"completed page must use normal publication even with scalar option");
+   Check(h.Dirty()==dirty && h.backing==backing,"refused scalar read changed backing or ownership");
+   h.OldRead(64,4); Check(h.Back(64)==0x12345678 && h.Dirty().empty(),"completed page was not published");
+   Harness pending; Setup(pending,0x12345678,41);
+   Check(pending.ExactCompleted(64,4,&got) && got==0x12345678,
+         "scalar option lost its earlier submitted-writer fast path");
+   Check(pending.m_scheduler.waits==std::vector<uint64_t>{41},"scalar waited for the later page writer");
+   pending.OldRead(64,4); Check(pending.Back(64)==got,"later publication differs");
    std::puts("{\"case\":\"scalar_consumer\",\"status\":\"pass\"}");return 0;
   }
   unsetenv("KYTY_DS_SRT_COMPLETED_READ");

@@ -16,6 +16,7 @@
 #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
 #include "graphics/host_gpu/renderer/pipeline/walkReader.h"
 #include "graphics/host_gpu/renderer/demonsIndirectWitnessPolicy.h"
+#include "graphics/host_gpu/renderer/demonsReadbackLead.h"
 
 #include <atomic>
 #include <map>
@@ -213,6 +214,10 @@ public:
 	// the open command buffer's tick. The command processor calls this between PM4 packets.
 	[[nodiscard]] static bool ShaderWriteRetickEnabled();
 	void RetagShaderWrite(uint64_t vaddr, uint64_t size, uint64_t preparation_tick);
+	// At completed serial packet boundaries, after stamping all writes.
+	[[nodiscard]] bool ShouldLeadReadbackSubmit() {
+		return m_readback_lead_enabled && m_readback_lead.HasPending() && ConsumeReadbackLead();
+	}
 	void StampPendingWrites() {
 		if (!m_pending_writes.empty()) {
 			StampPendingWritesSlow();
@@ -268,6 +273,8 @@ private:
 	// tick of the command buffer that recorded it. Ticks the GPU has completed may be pruned, so
 	// "no entry" means "complete".
 	void MarkWritten(uint64_t vaddr, uint64_t size);
+	void NoteReadbackLeadWrite(uint64_t vaddr, uint64_t size);
+	bool ConsumeReadbackLead();
 	void StampPendingWritesSlow();
 	void SetWriteTick(uint64_t begin, uint64_t end, uint64_t tick);
 	// Newest tick that wrote any byte of [begin, end): 0 when complete or unknown-but-complete,
@@ -379,6 +386,8 @@ private:
 	std::array<ProbeRayWrite,2816> m_geometry_input_writes {};
 	std::vector<std::pair<uint64_t, uint64_t>> m_pending_writes;
 	uint32_t                                   m_readback_reader = 0;
+	bool m_readback_lead_enabled = false;
+	DemonsReadbackLead m_readback_lead;
 };
 
 } // namespace Libs::Graphics

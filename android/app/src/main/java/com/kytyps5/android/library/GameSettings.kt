@@ -45,6 +45,7 @@ data class GameSettings(
     val demonsSoulsMatrix: Int = 0, // A/B1/B2/C1/C2/D1/D2/E/F
     val demonsSoulsDepthEqualRelax: Int = 0, // 0=guest, 1=LE (optional), 2=GE (optional), 3=guest
     val demonsSouls720p: Boolean = false,
+    val readbackLead: Boolean = true,
     val demonsSoulsLitePostFx: Boolean = false,
     val demonsSoulsLiteLighting: Boolean = false,
     val demonsSoulsLiteGeometry: Boolean = false,
@@ -69,6 +70,7 @@ data class GameSettings(
         .put("scalarReadback", scalarReadback)
         .put("demonsSouls1080p", demonsSouls1080p)
         .put("demonsSouls720p", demonsSouls720p)
+        .put("readbackLead", readbackLead)
         .put("demonsSoulsLitePostFx", demonsSoulsLitePostFx)
         .put("demonsSoulsLiteLighting", demonsSoulsLiteLighting)
         .put("demonsSoulsLiteGeometry", demonsSoulsLiteGeometry)
@@ -110,6 +112,7 @@ data class GameSettings(
                     scalarReadback = obj.optBoolean("scalarReadback", false),
                     demonsSouls1080p = obj.optBoolean("demonsSouls1080p", true),
                     demonsSouls720p = obj.optBoolean("demonsSouls720p", false),
+                    readbackLead = obj.optBoolean("readbackLead", true),
                     demonsSoulsLitePostFx = obj.optBoolean("demonsSoulsLitePostFx", false),
                     demonsSoulsLiteLighting = obj.optBoolean("demonsSoulsLiteLighting", false),
                     demonsSoulsLiteGeometry = obj.optBoolean("demonsSoulsLiteGeometry", false),

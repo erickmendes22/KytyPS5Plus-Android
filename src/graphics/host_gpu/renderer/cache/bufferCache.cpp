@@ -305,14 +305,27 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			for (const auto& copy: copies) {
 				ranges.emplace_back(copy.srcOffset, copy.size);
 			}
+			// Learn only an exact consumer of the open writer, not a page neighbour.
+			const bool learn = m_readback_lead_enabled && m_readback_reader == 0x16u &&
+			    !GpuPipeline::Enabled() && GpuPipeline::BackIfCreated() == nullptr &&
+			    GuestGpu::IsGpuThread() && writer != 0 && writer == m_scheduler.CurrentTick() &&
+			    size != 0 && size <= 64 && size <= UINT64_MAX - vaddr &&
+			    WriterTick(vaddr, vaddr + size) == writer &&
+			    std::any_of(copies.begin(), copies.end(), [&](const auto& copy) {
+			        const auto begin = buffer_address + copy.srcOffset;
+			        return vaddr >= begin && vaddr - begin < copy.size &&
+			               size <= copy.size - (vaddr - begin);
+			    });
 			const auto mode = buffer.ReadbackView().empty()
 			                      ? Common::PerfStats::ReadbackMode::Count
 			                      : ReadBackInPlace(buffer, ranges, writer);
 			if (mode != Common::PerfStats::ReadbackMode::Count) {
+				const auto elapsed = static_cast<uint64_t>(Common::PerfStats::Detail::MonotonicNs() - start_ns);
+				if (learn && mode == Common::PerfStats::ReadbackMode::InPlaceFlush)
+					m_readback_lead.Observe(vaddr, size, writer, elapsed);
 				Common::PerfStats::RecordReadback(
 				    Common::PerfStats::CurrentWaitSite(), m_readback_reader, vaddr, total_size,
-				    static_cast<uint64_t>(Common::PerfStats::Detail::MonotonicNs() - start_ns), lag,
-				    mode);
+				    elapsed, lag, mode);
 				return true;
 			}
 		}
@@ -493,6 +506,23 @@ void BufferCache::RetagShaderWrite(uint64_t vaddr, uint64_t size, uint64_t prepa
 	// Only update its final command tick; do not expand protected/dirty bytes.
 	StampPendingWrites();
 	SetWriteTick(vaddr, vaddr + size, m_scheduler.CurrentTick());
+	if (m_readback_lead_enabled) NoteReadbackLeadWrite(vaddr, size);
+}
+
+void BufferCache::NoteReadbackLeadWrite(uint64_t vaddr, uint64_t size) {
+	if (!GuestGpu::IsGpuThread() || GpuPipeline::Enabled() ||
+	    GpuPipeline::BackIfCreated() != nullptr) return;
+	const auto op = Common::PerfStats::CurrentPm4Opcode();
+	if (op == 0x15u || op == 0x16u)
+		m_readback_lead.NoteWrite(vaddr, size, m_scheduler.CurrentTick());
+}
+
+bool BufferCache::ConsumeReadbackLead() {
+	const auto tick = m_scheduler.CurrentTick();
+	const bool safe = GuestGpu::IsGpuThread() && !GpuPipeline::Enabled() &&
+	    GpuPipeline::BackIfCreated() == nullptr && m_scheduler.Active() &&
+	    !m_scheduler.Current().IsInvalid() && !m_scheduler.Current().IsRendering();
+	return m_readback_lead.Consume(tick, safe);
 }
 
 void BufferCache::MarkWritten(uint64_t vaddr, uint64_t size) {
@@ -501,6 +531,7 @@ void BufferCache::MarkWritten(uint64_t vaddr, uint64_t size) {
 	    !ShaderWriteRetickEnabled()) {
 		return;
 	}
+	if (m_readback_lead_enabled) NoteReadbackLeadWrite(vaddr, size);
 	const auto end = vaddr + size;
 	if (!m_pending_writes.empty() && m_pending_writes.back().first <= vaddr &&
 	    m_pending_writes.back().second >= end) {
@@ -745,6 +776,10 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
       m_download_buffer(graphics, scheduler, MemoryUsage::Download, 64 * MiB),
       m_device_buffer(graphics, scheduler, MemoryUsage::DeviceLocal, 128 * MiB),
       m_texture_cache(texture_cache), m_targeted_readback(Config::TargetedReadbackEnabled()) {
+	const char* lead = std::getenv("KYTY_DS_READBACK_LEAD");
+	const char* matrix = std::getenv("KYTY_DS_MATRIX");
+	m_readback_lead_enabled = m_targeted_readback && lead && std::strcmp(lead, "1") == 0 &&
+	    (!matrix || std::strcmp(matrix, "0") == 0);
 	if (StreamDefaults::CachedStream(std::getenv("KYTY_STREAM_CACHED"), StreamDefaults::kAndroid)) {
 		m_stream_buffer_cached = std::make_unique<StreamBuffer>(graphics, scheduler, MemoryUsage::Stream, 64 * MiB, true);
 	}
@@ -1049,13 +1084,10 @@ bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* 
 	m_gpu_modified_ranges.ForEachInRange(page, PageSize, [&](uint64_t begin, uint64_t end) {
 		if (page_writer <= required_tick) page_writer = std::max(page_writer, WriterTick(begin, end));
 	});
-	if (page_writer > required_tick) {
-		UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCompletedPageWait);
-	} else if (!scalar_readback || !allow_wait || wait_for_writer) {
-		return false;
-	}
-	// Ordinary SRT consumer with an already visible exact writer can copy the
-	// scalar without publishing this page. Guest faults retain normal publication.
+	// Do not leave a fully ready page dirty: publish it normally, avoiding
+	// repeated SRT memo refusals seen with the broader #811 shortcut.
+	if (page_writer <= required_tick) return false;
+	UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCompletedPageWait);
 
 	const auto view = buffer.ReadbackView();
 	if (offset > view.size() || size > view.size() - offset) return false;

@@ -47,6 +47,9 @@ std::array<std::atomic<uint64_t>, 256> g_pm4_opcode_samples {};
 std::array<AtomicWaitValue, 256> g_cpu_by_opcode {};
 thread_local int g_download_reader = -1;
 std::array<AtomicWaitValue, 259> g_downloads_by_opcode {};
+std::array<AtomicWaitValue, static_cast<size_t>(DownloadOrigin::Count)> g_indirect_download_origins {};
+AtomicWaitValue g_indirect_download_current_submit {};
+std::atomic<uint64_t> g_readback_lead_submits {};
 std::atomic<int64_t> g_last{0};
 int64_t NowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -249,9 +252,20 @@ void Add(Site site, uint64_t ns, WaitTag wait) {
         bucket.ns.fetch_add(ns, std::memory_order_relaxed);
         if (family == WaitFamily::Timeline && cause == WaitCause::Download && DownloadAttributionEnabled()) {
             // Zero includes callers outside PM4 and cases without live opcode context.
-            auto& source = g_downloads_by_opcode[g_download_reader >= 0 ? static_cast<unsigned>(g_download_reader) : (Common::PerfStats::CurrentPm4Opcode() & 0xffu)];
+            const auto reader = g_download_reader >= 0 ? static_cast<unsigned>(g_download_reader) :
+                (Common::PerfStats::CurrentPm4Opcode() & 0xffu);
+            auto& source = g_downloads_by_opcode[reader];
             source.count.fetch_add(1, std::memory_order_relaxed);
             source.ns.fetch_add(ns, std::memory_order_relaxed);
+            if (reader == 0x16u) {
+                auto& origin = g_indirect_download_origins[static_cast<size_t>(download_origin)];
+                origin.count.fetch_add(1, std::memory_order_relaxed);
+                origin.ns.fetch_add(ns, std::memory_order_relaxed);
+                if (wait.current_tick_submit) {
+                    g_indirect_download_current_submit.count.fetch_add(1, std::memory_order_relaxed);
+                    g_indirect_download_current_submit.ns.fetch_add(ns, std::memory_order_relaxed);
+                }
+            }
         }
         return;
     }
@@ -267,6 +281,13 @@ WaitSnapshot TakeWaitAttribution() {
                                                 g_downloads_by_opcode[op].ns.exchange(0)};
         }
     }
+    for (size_t origin = 0; origin < g_indirect_download_origins.size(); ++origin) {
+        auto& bucket = g_indirect_download_origins[origin];
+        snapshot.indirect_download_origins[origin] = {bucket.count.exchange(0), bucket.ns.exchange(0)};
+    }
+    snapshot.indirect_download_current_submit = {g_indirect_download_current_submit.count.exchange(0),
+                                                 g_indirect_download_current_submit.ns.exchange(0)};
+    snapshot.readback_lead_submits = g_readback_lead_submits.exchange(0);
     for (size_t family = 0; family < WaitFamilyCount; ++family) {
         auto& result = snapshot.families[family];
         for (size_t cause = 0; cause < WaitCauseCount; ++cause) {
@@ -315,8 +336,20 @@ std::string FormatWaitAttribution(const WaitSnapshot& snapshot, double seconds) 
             line += fmt::format(" download_{}={}/{}", readers[op - 256], bucket.ns, bucket.count);
         }
     }
+    constexpr std::array origins {"other", "srt_scalar", "srt_publish"};
+    for (size_t i = 0; i < origins.size(); ++i) {
+        const auto& bucket = snapshot.indirect_download_origins[i];
+        if (bucket.count || bucket.ns)
+            line += fmt::format(" op16_{}={}/{}", origins[i], bucket.ns, bucket.count);
+    }
+    const auto& op16_current = snapshot.indirect_download_current_submit;
+    line += fmt::format(" op16_current_submit={}/{} readback_lead_submits={}",
+                        op16_current.ns, op16_current.count, snapshot.readback_lead_submits);
     line += '\n';
     return line;
+}
+void NoteReadbackLeadSubmit() {
+    if (Enabled()) g_readback_lead_submits.fetch_add(1, std::memory_order_relaxed);
 }
 void NoteDescriptor(bool reused) {
     if (!Enabled()) return;

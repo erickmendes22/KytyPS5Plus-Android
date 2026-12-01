@@ -97,8 +97,12 @@ class GameSettingsDialog(
             isChecked = current.projectSrt
         }
         val scalarReadback = Switch(activity).apply {
-            text = "Ler apenas os bytes SRT necessários (experimental)"
+            text = "SRT: esperar apenas produtor anterior quando vantajoso"
             isChecked = current.scalarReadback
+        }
+        val readbackLead = Switch(activity).apply {
+            text = "Antecipar produtores de downloads PM4 (experimental)"
+            isChecked = current.readbackLead
         }
         val dsResolution = spinner(listOf(
             "Original do jogo",
@@ -225,6 +229,8 @@ class GameSettingsDialog(
                 addView(reservePm4)
                 addView(projectSrt)
                 addView(scalarReadback)
+                addView(readbackLead)
+                addView(label("Aprende leituras lentas de DISPATCH_INDIRECT e envia o produtor mais cedo; conserva as esperas necessárias. Desligue para comparar.", secondary = true))
                 addView(label("Resolução interna do jogo", bold = true))
                 addView(dsResolution)
                 addView(label("720p experimental altera dois pontos verificados do executável 1.07 apenas em RAM; mantém a apresentação e a interface do WantsPerf. Configs originais preservadas.", secondary = true))
@@ -290,6 +296,7 @@ class GameSettingsDialog(
                         reservePm4 = reservePm4.isChecked,
                         projectSrt = projectSrt.isChecked,
                         scalarReadback = scalarReadback.isChecked,
+                        readbackLead = readbackLead.isChecked,
                         demonsSouls1080p = titleId.equals("PPSA01341", ignoreCase = true) && dsResolution.selectedItemPosition != 0,
                         demonsSouls720p = titleId.equals("PPSA01341", ignoreCase = true) && dsResolution.selectedItemPosition == 2,
                         demonsSoulsLitePostFx = titleId.equals("PPSA01341", ignoreCase = true) && dsLitePostFx.isChecked,
