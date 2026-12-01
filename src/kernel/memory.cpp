@@ -1,4 +1,6 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
+#include "graphics/host_gpu/renderer/srtCleanPageProof.h"
+#include "graphics/host_gpu/renderer/gpuPipeline.h"
 #include "kernel/memory.h"
 
 #include "common/assert.h"
@@ -1222,6 +1224,44 @@ static void ReadGuestForSrt(uint64_t vaddr, void* data, size_t size) {
 // Never synchronize on a shader worker/CPU thread. On an unsupported image
 // layout, retain the original buffer read behavior and report the limitation;
 // do not silently replace the image with an arbitrary competing backing.
+// A shared negative proof for both the strict and memo readers. This is
+// classification only: every success still reads the current guest backing
+// under its mapping lock. The regular coherent path handles all refusals.
+static bool TryReadSrtCleanPage(Graphics::RenderContext& renderer, uint64_t address,
+                                void* data, uint64_t size) {
+    static const bool enabled = [] {
+        const char* option = std::getenv("KYTY_DS_SRT_PAGE_PROOF");
+        const char* exact = std::getenv("KYTY_DS_SRT_EXACT");
+        const char* coherent = std::getenv("KYTY_DS_SRT_COHERENT");
+        const char* matrix = std::getenv("KYTY_DS_MATRIX");
+        return exact && std::strcmp(exact, "1") == 0 &&
+            coherent && std::strcmp(coherent, "1") == 0 &&
+            (!option || std::strcmp(option, "1") == 0) &&
+            (!matrix || std::strcmp(matrix, "0") == 0);
+    }();
+    constexpr uint64_t Page = 4096;
+    if (!enabled || !data || size == 0 || size > Page - (address & (Page-1)) ||
+        Graphics::GpuPipeline::BackIfCreated() != nullptr) return false;
+    const auto page = address & ~(Page-1);
+    auto& buffers = renderer.GetBufferCache();
+    auto& images = renderer.GetTextureCache();
+    const auto be = buffers.DirtyTopologyEpoch();
+    const auto ie = images.ImageRegistrationEpoch();
+    static thread_local Graphics::SrtCleanPageProof proof;
+    if (!proof.Prove(page, be, ie, [&] {
+        return IsGpuAddressRange(page, Page) && !buffers.HasGpuDirtyBytes(page, Page) &&
+            !images.HasCachedImageOverlap(page, Page) &&
+            be == buffers.DirtyTopologyEpoch() && ie == images.ImageRegistrationEpoch();
+    })) return false;
+    // No queued publication may masquerade as clean backing. Keep the
+    // original mapping proof and don't reuse a proof across a topology change.
+    if (buffers.HasPendingBackingPublication(address, size) ||
+        be != buffers.DirtyTopologyEpoch() || ie != images.ImageRegistrationEpoch()) return false;
+    const bool read = TryReadBacking(address, data, size);
+    if (read) Graphics::UfcPerf::NoteFastPath(Graphics::UfcPerf::FastPath::SrtCleanPageProof);
+    return read;
+}
+
 bool TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,
                                   bool image_sync, ShaderResourceRead read_mode) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::CoherentRead);
@@ -1232,6 +1272,7 @@ bool TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,
 	if (image_sync && size != 0 && size <= 64u && g_gpu_resources != nullptr &&
 	    Graphics::GuestGpu::IsGpuThread() && IsGpuAddressRange(vaddr, size)) {
 		auto& renderer = GetGpuResources();
+		if (TryReadSrtCleanPage(renderer, vaddr, data, size)) return true;
 		auto& buffers = renderer.GetBufferCache();
 		const auto dirty_generation = buffers.GpuDirtyGeneration();
 		if (buffers.HasGpuDirtyBytes(vaddr, size)) {
@@ -1317,6 +1358,7 @@ bool TryReadCleanShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size
     vaddr = folded;
     if (!IsGpuAddressRange(vaddr, size)) return false;
     auto& renderer = GetGpuResources();
+    if (TryReadSrtCleanPage(renderer, vaddr, data, size)) return true;
     auto& buffers = renderer.GetBufferCache();
     const auto generation = buffers.GpuDirtyGeneration();
     if (buffers.HasGpuDirtyBytes(vaddr, size) ||
@@ -1333,6 +1375,7 @@ bool TryReadCleanShaderResourceRunBacking(uint64_t vaddr, void* data, uint64_t s
     vaddr = folded;
     if (!IsGpuAddressRange(vaddr, size) || (vaddr & 4095u) + size > 4096u) return false;
     auto& renderer = GetGpuResources();
+    if (TryReadSrtCleanPage(renderer, vaddr, data, size)) return true;
     auto& buffers = renderer.GetBufferCache();
     const auto generation = buffers.GpuDirtyGeneration();
     if (buffers.HasGpuDirtyBytes(vaddr, size) ||

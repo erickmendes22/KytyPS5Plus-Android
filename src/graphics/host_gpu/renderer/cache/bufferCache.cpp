@@ -289,6 +289,8 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 	int64_t  start_ns = 0;
 	uint64_t writer   = 0;
 	uint64_t lag      = 0;
+	uint64_t exact_writer = 0, read_tick = 0;
+	bool profile_srt = false;
 	if constexpr (!async) {
 		if (m_targeted_readback || Common::PerfStats::Enabled()) {
 			start_ns = Common::PerfStats::Detail::MonotonicNs();
@@ -298,6 +300,12 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			}
 			const auto current = m_scheduler.CurrentTick();
 			lag = current - (writer != 0 ? writer : m_scheduler.GetMasterSemaphore().KnownGpuTick());
+		}
+		profile_srt = UfcPerf::ProfileSrtDownload(m_readback_reader) &&
+		              size != 0 && size <= UINT64_MAX - vaddr;
+		if (profile_srt) {
+			exact_writer = WriterTick(vaddr, vaddr + size);
+			read_tick = m_scheduler.CurrentTick();
 		}
 		if (m_targeted_readback) {
 			std::vector<std::pair<uint64_t, uint64_t>> ranges;
@@ -323,6 +331,8 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 				const auto elapsed = static_cast<uint64_t>(Common::PerfStats::Detail::MonotonicNs() - start_ns);
 				if (learn && mode == Common::PerfStats::ReadbackMode::InPlaceFlush)
 					m_readback_lead.Observe(vaddr, size, writer, elapsed);
+				if (profile_srt) UfcPerf::NoteSrtSlowRead(m_readback_reader, vaddr, size,
+				    exact_writer, writer, read_tick, elapsed);
 				Common::PerfStats::RecordReadback(
 				    Common::PerfStats::CurrentWaitSite(), m_readback_reader, vaddr, total_size,
 				    elapsed, lag, mode);
@@ -429,10 +439,12 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 		m_scheduler.WaitPriorityOperations(tick);
 		publish();
 		if (start_ns != 0) {
+			const auto elapsed = static_cast<uint64_t>(Common::PerfStats::Detail::MonotonicNs() - start_ns);
+			if (profile_srt) UfcPerf::NoteSrtSlowRead(m_readback_reader, vaddr, size,
+			    exact_writer, writer, read_tick, elapsed);
 			Common::PerfStats::RecordReadback(
 			    Common::PerfStats::CurrentWaitSite(), m_readback_reader, vaddr, total_size,
-			    static_cast<uint64_t>(Common::PerfStats::Detail::MonotonicNs() - start_ns), lag,
-			    Common::PerfStats::ReadbackMode::CopyFlush);
+			    elapsed, lag, Common::PerfStats::ReadbackMode::CopyFlush);
 		}
 	}
 	return true;

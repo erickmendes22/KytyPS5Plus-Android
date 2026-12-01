@@ -161,6 +161,8 @@ public:
 	// Bumped whenever bytes become GPU-written (GPU thread): a page seen without GPU-written
 	// bytes stays so while this is unchanged.
 	[[nodiscard]] uint64_t UnregisterEpoch() const noexcept { return m_unregister_epoch; }
+	// Globally unique proof epoch, invalidated by every dirty-range expansion.
+	[[nodiscard]] uint64_t DirtyTopologyEpoch() const { return m_dirty_gap_epoch.load(std::memory_order_acquire); }
 	[[nodiscard]] uint64_t GpuDirtyGeneration() const {
 		return m_gpu_dirty_generation.load(std::memory_order_acquire);
 	}

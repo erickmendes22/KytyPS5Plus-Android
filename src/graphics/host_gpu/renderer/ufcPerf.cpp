@@ -2,7 +2,9 @@
 #include "common/logging/log.h"
 #include "common/perfWaits.h"
 
+#include <algorithm>
 #include <array>
+#include <mutex>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -50,6 +52,10 @@ std::array<AtomicWaitValue, 259> g_downloads_by_opcode {};
 std::array<AtomicWaitValue, static_cast<size_t>(DownloadOrigin::Count)> g_indirect_download_origins {};
 AtomicWaitValue g_indirect_download_current_submit {};
 std::atomic<uint64_t> g_readback_lead_submits {};
+std::array<std::array<AtomicWaitValue, static_cast<size_t>(SrtWaitSite::Count)>, SrtDownloadOpcodes.size()> g_srt_wait_sites {};
+std::mutex g_srt_slow_mutex;
+std::array<SrtSlowRead, 32> g_srt_slow_reads {};
+WaitValue g_srt_slow_overflow {};
 std::atomic<int64_t> g_last{0};
 int64_t NowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -183,7 +189,8 @@ static void ReportDsCosts(int64_t now) {
         "srt_miss_wide_attempts", "srt_miss_wide_reads", "srt_miss_wide_copy_words", "srt_miss_wide_fields",
         "srt_completed_try", "srt_completed_writer", "srt_completed_page_wait",
         "srt_completed_reads", "srt_completed_bytes", "srt_captured_fields", "srt_nested_fields",
-        "srt_exact_writer_wait", "unique_image_owner", "memo_completed_reads", "native_srt_snapshots"};
+        "srt_exact_writer_wait", "unique_image_owner", "memo_completed_reads", "native_srt_snapshots",
+        "srt_invariant_guards_elided", "srt_indirect_fills_elided", "srt_clean_page_proofs"};
     static_assert(fast_names.size() == static_cast<size_t>(FastPath::Count));
     std::string fast_paths;
     for (size_t i = 0; i < fast_names.size(); ++i)
@@ -231,6 +238,50 @@ WaitCause AttributeWait(Common::PerfStats::Wait caller, WaitCause fallback) {
         default: return fallback;
     }
 }
+namespace {
+constexpr std::array srt_site_names{"other", "branch", "dispatch_args", "desc", "desc_written",
+    "key_count", "srt", "srt_clean", "fill", "materialize"};
+static_assert(srt_site_names.size() == static_cast<size_t>(SrtWaitSite::Count));
+int SrtOpcodeSlot(uint32_t opcode) {
+    for (size_t i=0; i<SrtDownloadOpcodes.size(); ++i)
+        if (opcode == SrtDownloadOpcodes[i]) return static_cast<int>(i);
+    return -1;
+}
+SrtWaitSite CurrentSrtWaitSite() {
+    const auto* site = Common::PerfStats::CurrentTraceSite();
+    if (!site) return SrtWaitSite::Other;
+    constexpr std::array names{"", "branch", "dispatch-args", "desc", "desc-written",
+        "key-count", "srt", "srt-clean", "fill", "materialize"};
+    for (size_t i=1; i<names.size(); ++i)
+        if (std::strcmp(site, names[i]) == 0) return static_cast<SrtWaitSite>(i);
+    return SrtWaitSite::Other;
+}
+}
+bool ProfileSrtDownload(uint32_t opcode) {
+    static const bool enabled = EnvEnabled("KYTY_DS_PERF");
+    return enabled && SrtOpcodeSlot(opcode) >= 0;
+}
+void NoteSrtSlowRead(uint32_t opcode, uint64_t address, uint64_t bytes, uint64_t exact_writer,
+                     uint64_t page_writer, uint64_t current_tick, uint64_t elapsed_ns) {
+    if (elapsed_ns < 1'000'000 || !ProfileSrtDownload(opcode)) return;
+    const auto shader = Common::PerfStats::CurrentTraceShader();
+    const auto site = CurrentSrtWaitSite();
+    const std::scoped_lock lock(g_srt_slow_mutex);
+    SrtSlowRead* free = nullptr;
+    for (auto& record: g_srt_slow_reads) {
+        if (!record.value.count) { if (!free) free = &record; continue; }
+        if (record.opcode != opcode || record.site != site || record.shader != shader ||
+            record.address != address || record.bytes != bytes) continue;
+        // Store the ticks of the latest observation. The sum/count includes
+        // all identical read requests in this report interval.
+        record.exact_writer = exact_writer; record.page_writer = page_writer;
+        record.current_tick = current_tick;
+        record.value.count++; record.value.ns += elapsed_ns;
+        return;
+    }
+    if (free) *free = {shader,address,bytes,exact_writer,page_writer,current_tick,opcode,site,{1,elapsed_ns}};
+    else { g_srt_slow_overflow.count++; g_srt_slow_overflow.ns += elapsed_ns; }
+}
 ScopedDownloadReader::ScopedDownloadReader(uint32_t reader) : previous(g_download_reader) {
     using namespace Common::PerfStats;
     if (reader == kReaderGuestRead) g_download_reader = 256;
@@ -257,6 +308,11 @@ void Add(Site site, uint64_t ns, WaitTag wait) {
             auto& source = g_downloads_by_opcode[reader];
             source.count.fetch_add(1, std::memory_order_relaxed);
             source.ns.fetch_add(ns, std::memory_order_relaxed);
+            if (const auto slot = SrtOpcodeSlot(reader); slot >= 0) {
+                auto& classified = g_srt_wait_sites[slot][static_cast<size_t>(CurrentSrtWaitSite())];
+                classified.count.fetch_add(1, std::memory_order_relaxed);
+                classified.ns.fetch_add(ns, std::memory_order_relaxed);
+            }
             if (reader == 0x16u) {
                 auto& origin = g_indirect_download_origins[static_cast<size_t>(download_origin)];
                 origin.count.fetch_add(1, std::memory_order_relaxed);
@@ -288,6 +344,18 @@ WaitSnapshot TakeWaitAttribution() {
     snapshot.indirect_download_current_submit = {g_indirect_download_current_submit.count.exchange(0),
                                                  g_indirect_download_current_submit.ns.exchange(0)};
     snapshot.readback_lead_submits = g_readback_lead_submits.exchange(0);
+    for (size_t op=0; op<g_srt_wait_sites.size(); ++op)
+        for (size_t site=0; site<g_srt_wait_sites[op].size(); ++site) {
+            auto& bucket = g_srt_wait_sites[op][site];
+            snapshot.srt_wait_sites[op][site] = {bucket.count.exchange(0), bucket.ns.exchange(0)};
+        }
+    {
+        const std::scoped_lock lock(g_srt_slow_mutex);
+        snapshot.srt_slow_reads = g_srt_slow_reads;
+        snapshot.srt_slow_overflow = g_srt_slow_overflow;
+        g_srt_slow_reads = {};
+        g_srt_slow_overflow = {};
+    }
     for (size_t family = 0; family < WaitFamilyCount; ++family) {
         auto& result = snapshot.families[family];
         for (size_t cause = 0; cause < WaitCauseCount; ++cause) {
@@ -345,6 +413,23 @@ std::string FormatWaitAttribution(const WaitSnapshot& snapshot, double seconds) 
     const auto& op16_current = snapshot.indirect_download_current_submit;
     line += fmt::format(" op16_current_submit={}/{} readback_lead_submits={}",
                         op16_current.ns, op16_current.count, snapshot.readback_lead_submits);
+    for (size_t op=0; op<snapshot.srt_wait_sites.size(); ++op)
+        for (size_t site=0; site<snapshot.srt_wait_sites[op].size(); ++site) {
+            const auto& bucket = snapshot.srt_wait_sites[op][site];
+            if (bucket.count || bucket.ns)
+                line += fmt::format(" op{:02x}_site_{}={}/{}", SrtDownloadOpcodes[op],
+                                    srt_site_names[site], bucket.ns, bucket.count);
+        }
+    auto slow = snapshot.srt_slow_reads;
+    std::sort(slow.begin(), slow.end(), [](const auto& a, const auto& b) { return a.value.ns > b.value.ns; });
+    for (size_t i=0; i<8 && slow[i].value.count; ++i) {
+        const auto& r = slow[i];
+        line += fmt::format(" hot{:02x}={}:0x{:016x}:0x{:x}:{}:{}:{}:{}:{}/{}",
+            r.opcode, srt_site_names[static_cast<size_t>(r.site)], r.shader, r.address, r.bytes,
+            r.exact_writer, r.page_writer, r.current_tick, r.value.ns, r.value.count);
+    }
+    if (snapshot.srt_slow_overflow.count)
+        line += fmt::format(" hot_overflow={}/{}", snapshot.srt_slow_overflow.ns, snapshot.srt_slow_overflow.count);
     line += '\n';
     return line;
 }

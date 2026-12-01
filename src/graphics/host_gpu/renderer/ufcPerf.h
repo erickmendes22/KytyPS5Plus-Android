@@ -70,6 +70,22 @@ private:
     DownloadOrigin previous;
 };
 
+// Independent, continuous breakdown of the three dominant PM4 download readers.
+enum class SrtWaitSite : uint8_t {
+    Other, Branch, DispatchArgs, Descriptor, WrittenDescriptor, KeyCount,
+    Scalar, CleanScalar, Fill, Materialize, Count
+};
+inline constexpr std::array<uint32_t, 3> SrtDownloadOpcodes{0x16u, 0x2du, 0x35u};
+struct SrtSlowRead {
+    uint64_t shader=0, address=0, bytes=0, exact_writer=0, page_writer=0, current_tick=0;
+    uint32_t opcode=0;
+    SrtWaitSite site=SrtWaitSite::Other;
+    WaitValue value {};
+};
+bool ProfileSrtDownload(uint32_t opcode);
+void NoteSrtSlowRead(uint32_t opcode, uint64_t address, uint64_t bytes, uint64_t exact_writer,
+                     uint64_t page_writer, uint64_t current_tick, uint64_t elapsed_ns);
+
 struct WaitSnapshot {
     std::array<WaitFamilySnapshot, static_cast<size_t>(WaitFamily::Count)> families {};
     // Subset of the timeline Download cause, collected only in attribution mode.
@@ -77,6 +93,9 @@ struct WaitSnapshot {
     std::array<WaitValue, static_cast<size_t>(DownloadOrigin::Count)> indirect_download_origins {};
     WaitValue indirect_download_current_submit {};
     uint64_t readback_lead_submits = 0;
+    std::array<std::array<WaitValue, static_cast<size_t>(SrtWaitSite::Count)>, SrtDownloadOpcodes.size()> srt_wait_sites {};
+    std::array<SrtSlowRead, 32> srt_slow_reads {};
+    WaitValue srt_slow_overflow {};
 };
 [[nodiscard]] WaitCause AttributeWait(Common::PerfStats::Wait caller,
                                      WaitCause fallback = WaitCause::Other);
@@ -119,7 +138,8 @@ enum class FastPath : uint8_t {
     SrtMissWideAttempts, SrtMissWideReads, SrtMissWideWords, SrtMissWideFields,
     SrtCompletedTry, SrtCompletedWriter, SrtCompletedPageWait,
     SrtCompletedRead, SrtCompletedBytes, SrtCapturedFields, SrtNestedFields, SrtExactWriterWait,
-    UniqueImageOwner, MemoCompletedRead, NativeSrtSnapshot, Count
+    UniqueImageOwner, MemoCompletedRead, NativeSrtSnapshot,
+    InvariantGuardElided, IndirectFillElided, SrtCleanPageProof, Count
 };
 inline thread_local std::array<uint64_t, static_cast<size_t>(FastPath::Count)> sampled_fast_paths {};
 inline void NoteFastPath(FastPath path, uint64_t count = 1) {

@@ -21,6 +21,7 @@ static std::vector<uint32_t> ReferenceKey(const ExactMemoKey& input) {
     key.push_back(static_cast<uint32_t>(input.indirect_args_address >> 32u));
     key.push_back(static_cast<uint32_t>(input.workgroup_counts.size()));
     key.insert(key.end(), input.workgroup_counts.begin(), input.workgroup_counts.end());
+    if (input.materialize_policy) key.push_back(input.materialize_policy);
     return key;
 }
 
@@ -45,7 +46,7 @@ int main() {
         const auto present = count == 64 ? UINT64_MAX : (uint64_t{1} << count) - 1u;
         const auto mask = trial % 2 ? random() & present : UINT64_MAX;
         const ExactMemoKey view{std::span(user).first(count), random(), random(),
-                                std::span(groups).first(trial % 9u), mask};
+                                std::span(groups).first(trial % 9u), mask, static_cast<uint32_t>(trial % 4u)};
         auto expected = ReferenceKey(view);
         view.Assign(stored);
         assert(stored == expected);

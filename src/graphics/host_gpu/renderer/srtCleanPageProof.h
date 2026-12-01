@@ -1,0 +1,24 @@
+#pragma once
+#include <array>
+#include <cstdint>
+
+namespace Libs::Graphics {
+// Negative ownership proofs only. No guest contents, mappings or pointers
+// are retained. A refused proof cannot suppress the ordinary reader.
+class SrtCleanPageProof {
+public:
+    template<class Probe>
+    bool Prove(uint64_t page, uint64_t buffer_epoch, uint64_t image_epoch, Probe&& probe) {
+        auto& e = entries[((page >> 12) ^ (page >> 24)) & (entries.size() - 1)];
+        if (!e.state || e.page != page || e.buffer_epoch != buffer_epoch || e.image_epoch != image_epoch) {
+            e = {page, buffer_epoch, image_epoch, 1};
+            return false; // no additional full-page query on cold accesses
+        }
+        if (e.state == 1) e.state = probe() ? 3 : 2;
+        return e.state == 3;
+    }
+private:
+    struct Entry { uint64_t page=0, buffer_epoch=0, image_epoch=0; uint8_t state=0; };
+    std::array<Entry, 64> entries {};
+};
+} // namespace Libs::Graphics

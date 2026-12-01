@@ -212,10 +212,37 @@ void DownloadOpcodes() {
     Check(report.find("op16_srt_publish=120/2") != std::string::npos &&
           report.find("op16_current_submit=100/1") != std::string::npos,
           "op16 origin export missing");
+    Common::PerfStats::SetPm4Opcode(0x16u);
+    {
+        Common::PerfStats::ScopedTraceSite branch("branch");
+        Add(Site::TimelineWait, 110, {WaitCause::Download, true});
+        NoteSrtSlowRead(0x16u, 0x200001000, 4, 9, 10, 10, 2'000'000);
+        NoteSrtSlowRead(0x16u, 0x200001000, 4, 11, 12, 12, 3'000'000);
+        NoteSrtSlowRead(0x16u, 0x200001000, 4, 11, 12, 12, 999'999);
+    }
+    {
+        Common::PerfStats::ScopedTraceSite args("dispatch-args");
+        Add(Site::TimelineWait, 90, {WaitCause::Download});
+    }
+    Common::PerfStats::SetPm4Opcode(0x35u);
+    { Common::PerfStats::ScopedTraceSite desc("desc"); Add(Site::TimelineWait, 70, {WaitCause::Download}); }
+    const auto sites = TakeWaitAttribution();
+    Equal(sites.srt_wait_sites[0][static_cast<size_t>(SrtWaitSite::Branch)], 1, 110, "branch split wrong");
+    Equal(sites.srt_wait_sites[0][static_cast<size_t>(SrtWaitSite::DispatchArgs)], 1, 90, "dispatch args split wrong");
+    Equal(sites.srt_wait_sites[2][static_cast<size_t>(SrtWaitSite::Descriptor)], 1, 70, "draw descriptor split wrong");
+    Equal(sites.srt_slow_reads[0].value, 2, 5'000'000, "slow read aggregation wrong");
+    Check(sites.srt_slow_reads[0].exact_writer == 11 && sites.srt_slow_reads[0].page_writer == 12,
+          "slow writer tick record wrong");
+    const auto detail = FormatWaitAttribution(sites, 1);
+    Check(detail.find("op16_site_branch=110/1") != std::string::npos &&
+          detail.find("op16_site_dispatch_args=90/1") != std::string::npos &&
+          detail.find("op35_site_desc=70/1") != std::string::npos, "site export wrong");
     Common::PerfStats::SetPm4Opcode(0);
     const auto reset = TakeWaitAttribution();
     for (const auto& origin: reset.indirect_download_origins) Equal(origin, 0, 0, "op16 origin did not reset");
     Check(reset.readback_lead_submits == 0, "early submits did not reset");
+    for (const auto& op: reset.srt_wait_sites) for (const auto& site: op) Equal(site, 0, 0, "site did not reset");
+    for (const auto& read: reset.srt_slow_reads) Equal(read.value, 0, 0, "slow read did not reset");
 }
 }
 

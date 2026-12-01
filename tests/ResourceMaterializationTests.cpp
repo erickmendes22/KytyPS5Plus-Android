@@ -2661,7 +2661,26 @@ void DbgExit(int) { std::abort(); }
 
 } // namespace Common
 
+static void TestUnusedIndirectFillAndMemoPolicy() {
+  using namespace Libs::Graphics::ShaderRecompiler::IR;
+  auto plan = UnbasedFlatPlan();
+  plan.uniform_fill.fill.kind = UniformFillKind::Buffer;
+  plan.uniform_fill.fill.words = 1;
+  plan.uniform_fill.values[0] = Value(0xabcdu);
+  ResourceSnapshot direct, indirect;
+  ResourceSpecialization direct_spec, indirect_spec;
+  SrtRuntime runtime{};
+  Check(MaterializeResources(plan, runtime, direct, direct_spec), "direct fill materialization failed");
+  Check(direct.uniform_fill.kind == UniformFillKind::Buffer && direct.uniform_fill.value == 0xabcdu,
+        "direct optional fill lost");
+  runtime.skip_uniform_fill = true;
+  Check(MaterializeResources(plan, runtime, indirect, indirect_spec), "indirect fill materialization failed");
+  Check(indirect.uniform_fill.kind == UniformFillKind::None && direct_spec == indirect_spec &&
+        direct.flattened_srt == indirect.flattened_srt, "unused fill changed shader resources or specialization");
+}
+
 int main() {
+  TestUnusedIndirectFillAndMemoPolicy();
   TestMappedSrtUsesDirectReaderByDefault();
   TestNullPageSrtReadsZero();
   TestSrtScalarOffsetCarry();

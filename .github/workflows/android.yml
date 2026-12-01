@@ -388,6 +388,7 @@ jobs:
             compute_uncached_fill_policy_test
             process_watchdog_packet_batch_test
             srt_clean_replay_test
+            srt_invariant_guard_test
             exact_memo_admission_test
             exact_memo_key_test
           )

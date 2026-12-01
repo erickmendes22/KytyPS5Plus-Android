@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
+#include "graphics/shader/recompiler/ir/passes/srtInvariantGuards.h"
 #include "graphics/shader/recompiler/ir/passes/SrtCleanReplay.h"
 
 #include "common/abi.h"
@@ -2497,7 +2498,19 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 	    m_program.sources_outside_blocks.size() == m_program.descriptor_sources.size()) {
 		if (!m_scratch.serial_path) m_scratch.serial_path = std::make_unique<SrtPathReplay>();
 		auto& path = *m_scratch.serial_path;
+		if (m_runtime.elide_invariant_guards && !path.invariant_guards_compiled) {
+			path.invariant_guards = CompileInvariantSrtGuards(m_program.control_flow);
+			path.invariant_guards_compiled = true;
+		}
 		const bool hit = path.Update(m_program.control_flow, [&](uint32_t index) {
+			// The two choices reach identical resource-bearing blocks and slots.
+			// Phi fixed points and PC relight were excluded by the enclosing guard.
+			// The guest shader still evaluates and executes its actual condition.
+			if (m_runtime.elide_invariant_guards && !path.invariant_guards.empty() &&
+			    path.invariant_guards[index]) {
+				::Libs::Graphics::UfcPerf::NoteFastPath(::Libs::Graphics::UfcPerf::FastPath::InvariantGuardElided);
+				return 0;
+			}
 			const ScopedSpecializationSite site("branch");
 			uint32_t value = 0;
 			if ((m_runtime.read_specialization_memory || !m_program.capture_specialization_reads) &&

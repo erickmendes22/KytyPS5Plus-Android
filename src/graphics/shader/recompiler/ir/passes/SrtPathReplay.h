@@ -23,6 +23,8 @@ struct SrtPathReplay {
 	std::vector<uint8_t> active;
 	std::vector<uint32_t> slots;
 	bool ready = false;
+	bool invariant_guards_compiled = false;
+	std::vector<uint8_t> invariant_guards;
 
 	template<class Blocks, class Decide>
 	bool Update(const Blocks& blocks, Decide decide, std::vector<uint32_t>& pending) {

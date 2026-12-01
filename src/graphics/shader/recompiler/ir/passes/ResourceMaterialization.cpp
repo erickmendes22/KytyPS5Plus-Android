@@ -1767,22 +1767,27 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 	}
 	snapshot.uniform_fill = {};
 	const auto& fill = program.uniform_fill;
-	auto words = fill.fill.words;
-	std::array<uint32_t, 4> stored {};
-	bool uniform_fill = words != 0;
-	if (uniform_fill && !fill.pattern_size.IsEmpty())
-		uniform_fill = clean.Evaluate(fill.pattern_size, words) && words >= 1 && words <= 4;
-	uint32_t elements = 0;
-	if (uniform_fill && !fill.element_count.IsEmpty())
-		uniform_fill = clean.Evaluate(fill.element_count, elements) && elements != 0;
-	for (uint32_t i = 0; i < words && uniform_fill; ++i) {
-		const ScopedSpecializationSite site("fill");
-		uniform_fill = clean.Evaluate(fill.values[i], stored[i]) && stored[i] == stored[0];
-	}
-	if (uniform_fill) {
-		snapshot.uniform_fill = fill.fill;
-		snapshot.uniform_fill.value = stored[0];
-		snapshot.uniform_fill.bounded_elements = elements;
+	// Only DispatchDirect consumes this optional host clear. An indirect
+	// dispatch always runs the shader; don't resolve its unused fill inputs.
+	if (!runtime.skip_uniform_fill || diagnostic) {
+		const ScopedSpecializationSite fill_site("fill");
+		auto words = fill.fill.words;
+		std::array<uint32_t, 4> stored {};
+		bool uniform_fill = words != 0;
+		if (uniform_fill && !fill.pattern_size.IsEmpty())
+			uniform_fill = clean.Evaluate(fill.pattern_size, words) && words >= 1 && words <= 4;
+		uint32_t elements = 0;
+		if (uniform_fill && !fill.element_count.IsEmpty())
+			uniform_fill = clean.Evaluate(fill.element_count, elements) && elements != 0;
+		for (uint32_t i = 0; i < words && uniform_fill; ++i)
+			uniform_fill = clean.Evaluate(fill.values[i], stored[i]) && stored[i] == stored[0];
+		if (uniform_fill) {
+			snapshot.uniform_fill = fill.fill;
+			snapshot.uniform_fill.value = stored[0];
+			snapshot.uniform_fill.bounded_elements = elements;
+		}
+	} else if (fill.fill.words != 0) {
+		::Libs::Graphics::UfcPerf::NoteFastPath(::Libs::Graphics::UfcPerf::FastPath::IndirectFillElided);
 	}
 	const auto evaluate = [&](uint32_t source, DescriptorValue& value, bool written = false) {
 		if (source >= program.descriptor_sources.size()) {

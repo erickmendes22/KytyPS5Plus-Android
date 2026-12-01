@@ -1027,6 +1027,23 @@ struct PipelineCache::ProgramCache {
 			// ShaderParams owns the copied SGPRs for this call.
 			runtime.project_exact_user_data = project_user_data;
 			runtime.read_clean_memory = ReadShaderCleanReplay;
+			static const bool elide_guards = [] {
+				const char* value = std::getenv("KYTY_DS_SRT_GUARD_ELISION");
+				return !value || std::strcmp(value, "1") == 0;
+			}();
+			static const bool skip_indirect_fill = [] {
+				const char* value = std::getenv("KYTY_DS_SRT_SKIP_INDIRECT_FILL");
+				return !value || std::strcmp(value, "1") == 0;
+			}();
+			const auto opcode = Common::PerfStats::CurrentPm4Opcode();
+			const bool diagnostic = ShaderDump::DsLightingCapture() || DemonsPrelightTrace::Enabled();
+			// Keep direct compute's captured specialization reads (metadata clear policy).
+			runtime.elide_invariant_guards = elide_guards && !diagnostic &&
+			    (opcode == 0x16u || opcode == 0x2du || opcode == 0x35u);
+			if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
+				runtime.skip_uniform_fill = skip_indirect_fill && !diagnostic &&
+				    opcode == 0x16u && input_info.indirect_args_address != 0;
+			}
 			static const bool gpu_srt_snapshot = [] {
 				const char* value = std::getenv("KYTY_DS_NATIVE_SRT_SNAPSHOT");
 				return value && value[0] == '1' && value[1] == '\0';

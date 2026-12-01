@@ -387,10 +387,15 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		const auto used = plan.resource_user_data_mask & present;
 		if (used != present) user_data_mask = used;
 	}
+	// Don't replay a snapshot/validation log made with a different host-only
+	// fill or control-dependency policy (direct and indirect can share a shader).
+	const uint32_t materialize_policy =
+	    (runtime.elide_invariant_guards && !plan.control_flow.empty() ? 1u : 0u) |
+	    (runtime.skip_uniform_fill && plan.uniform_fill.fill.words ? 2u : 0u);
 	const ExactMemoKey exact_key {runtime.user_data, runtime.shader_base,
 	                             plan.resource_uses_dispatch_counts ? runtime.indirect_args_address : 0u,
 	                             plan.resource_uses_dispatch_counts ? runtime.workgroup_counts : std::span<const uint32_t>{},
-	                             user_data_mask};
+	                             user_data_mask, materialize_policy};
 	uint32_t slot = NoSlot;
 	const bool matches_retained_key = retain && last_output < m_entries.size() &&
 	                                  exact_key.Matches(m_entries[last_output].key);

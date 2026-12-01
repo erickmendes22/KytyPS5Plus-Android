@@ -18,6 +18,7 @@ struct ExactMemoKey {
     uint64_t indirect_args_address;
     std::span<const uint32_t> workgroup_counts;
     uint64_t user_data_mask = UINT64_MAX; // full key or a plan-certified subset
+    uint32_t materialize_policy = 0; // optional plan/dispatch-local host-only work
 
     [[nodiscard]] bool IsProjected() const { return user_data_mask != UINT64_MAX; }
 
@@ -34,7 +35,7 @@ struct ExactMemoKey {
 
     [[nodiscard]] size_t WordCount() const {
         const auto count = IsProjected() ? size_t(std::popcount(user_data_mask)) : user_data.size();
-        return count + workgroup_counts.size() + 6u;
+        return count + workgroup_counts.size() + 6u + (materialize_policy != 0);
     }
 
     [[nodiscard]] uint64_t Hash() const {
@@ -51,6 +52,7 @@ struct ExactMemoKey {
         append(static_cast<uint32_t>(indirect_args_address >> 32u));
         append(static_cast<uint32_t>(workgroup_counts.size()));
         for (const auto word : workgroup_counts) append(word);
+        if (materialize_policy) append(materialize_policy);
         return hash;
     }
 
@@ -63,7 +65,8 @@ struct ExactMemoKey {
                key[base + 2u] == static_cast<uint32_t>(indirect_args_address) &&
                key[base + 3u] == static_cast<uint32_t>(indirect_args_address >> 32u) &&
                key[base + 4u] == static_cast<uint32_t>(workgroup_counts.size()) &&
-               std::equal(workgroup_counts.begin(), workgroup_counts.end(), key.begin() + base + 5u);
+               std::equal(workgroup_counts.begin(), workgroup_counts.end(), key.begin() + base + 5u) &&
+               (!materialize_policy || key.back() == materialize_policy);
     }
 
     // Call before any reader: callbacks may change the input spans. An
@@ -79,6 +82,7 @@ struct ExactMemoKey {
         key[base + 3u] = static_cast<uint32_t>(indirect_args_address >> 32u);
         key[base + 4u] = static_cast<uint32_t>(workgroup_counts.size());
         std::copy(workgroup_counts.begin(), workgroup_counts.end(), key.begin() + base + 5u);
+        if (materialize_policy) key.back() = materialize_policy;
     }
 };
 

@@ -74,6 +74,9 @@ struct SrtRuntime {
 	// ordinary scalar log entries may use this callback.
 	SrtMemoryReader read_completed_ordinary = nullptr;
 	std::shared_ptr<const NativeSrtSnapshot> (*capture_native_srt)(uint64_t, uint64_t) = nullptr;
+	// Independent exact-memo policies; indirect-only host fill is unused.
+	bool elide_invariant_guards = false;
+	bool skip_uniform_fill = false;
 };
 
 // Every input one resource materialization took from outside its plan, in order: guest memory
