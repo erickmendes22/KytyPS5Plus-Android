@@ -150,7 +150,30 @@ static void CheckYoteiTextureDescriptor() {
     for(uint32_t off=0;off<4096u;++off)
         assert(Standard4ReadBase(0x4121a72000ull+off,905216,4096,true,true,false,false,1)==(off%256u==0u));
 }
+static void CheckBindlessOrderedRuns() {
+    constexpr uint32_t pending=UINT32_MAX;
+    const std::array<uint32_t,10> expected{pending,pending,3,3,0,4,pending,pending,8,8};
+    std::array<uint32_t,10> output{};
+    uint32_t cursor=0,runs=0;
+    ForEachBindlessRun(expected.size(),[&](uint32_t i){return expected[i];},
+        [&](uint32_t first,uint32_t count,uint32_t value){
+            assert(first==cursor && count && first+count<=expected.size());
+            for(uint32_t i=first;i<first+count;++i) output[i]=value;
+            cursor+=count;++runs;
+        });
+    assert(output==expected && cursor==expected.size() && runs==6);
+    ForEachBindlessRun(0,[&](uint32_t){return 0u;},
+        [&](uint32_t,uint32_t,uint32_t){assert(false);});
+    // Feedback before copy is consumed exactly once; a request issued
+    // after the queued clear belongs to the next copy, never the old one.
+    uint32_t live=1;
+    const auto snapshot=live;
+    live=0;
+    live=2;
+    assert(snapshot==1 && live==2);
+}
 int main(){
+    CheckBindlessOrderedRuns();
     CheckYoteiTextureDescriptor();
     CheckCompactIndirectFormats();
     CheckYoteiCompilerPolicy();

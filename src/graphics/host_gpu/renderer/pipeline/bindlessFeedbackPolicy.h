@@ -18,6 +18,18 @@ struct BindlessFeedbackWindow {
         return std::max(std::min(pending_keys,capacity),SnapshotLimit(region,capacity));
     }
 };
+// Partition a newly allocated region into disjoint same-value runs. The
+// queue recorder uses one fill per run and never overwrites an earlier run.
+template<class ValueAt,class Emit>
+constexpr void ForEachBindlessRun(uint32_t count,ValueAt value_at,Emit emit) {
+    for(uint32_t first=0;first<count;) {
+        const uint32_t value=value_at(first);
+        uint32_t end=first+1u;
+        while(end<count && value_at(end)==value) ++end;
+        emit(first,end-first,value);
+        first=end;
+    }
+}
 [[nodiscard]] constexpr uint32_t BindlessInitialEntries(uint32_t count,bool compact) {
     return std::max(count,compact ? 16u : (1u<<14u));
 }

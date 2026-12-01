@@ -21,6 +21,38 @@
 #include <tuple>
 
 namespace Libs::Graphics {
+namespace {
+bool YoteiOrderedBindless() {
+    static const bool enabled=[] {
+        const char* v=std::getenv("KYTY_YOTEI_COMPAT");
+        return v && v[0]=='1' && v[1]=='\0';
+    }();
+    return enabled;
+}
+// Mutate the translation table in queue order, rather than writing mapped
+// memory the previous dispatch can still be reading. Also works for a
+// never-used region; barriers cover only the actual mutated byte range.
+void RecordBindlessFill(CommandScheduler& scheduler, vk::Buffer buffer,
+                       vk::DeviceSize offset, vk::DeviceSize size, uint32_t value) {
+    scheduler.EndRendering();
+    auto command=scheduler.Current().Handle();
+    vk::BufferMemoryBarrier barrier{};
+    barrier.srcAccessMask=vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite;
+    barrier.dstAccessMask=vk::AccessFlagBits::eTransferWrite;
+    barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    barrier.buffer=buffer;
+    barrier.offset=offset;
+    barrier.size=size;
+    command.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
+        vk::PipelineStageFlagBits::eTransfer,{},0,nullptr,1,&barrier,0,nullptr);
+    command.fillBuffer(buffer,offset,size,value);
+    barrier.srcAccessMask=vk::AccessFlagBits::eTransferWrite;
+    barrier.dstAccessMask=vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite;
+    command.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+        vk::PipelineStageFlagBits::eAllCommands,{},0,nullptr,1,&barrier,0,nullptr);
+}
+} // namespace
 
 BindlessTable::BindlessTable(GraphicContext& graphics, CommandScheduler& scheduler)
     : m_graphics(graphics), m_scheduler(scheduler) {
@@ -457,6 +489,23 @@ bool BindlessTable::AllocateRegion(Heap& heap, uint32_t entries) {
 	heap.settled.resize(capacity, 0u);
 	heap.images.resize(capacity);
 	heap.descriptors.resize(capacity);
+    if(YoteiOrderedBindless() && m_scheduler.Active()) {
+        // CPU slot metadata is authoritative even when earlier translation
+        // updates are still queued. Initialize each disjoint run exactly once.
+        const auto value_at=[&](uint32_t key) {
+            return key<old_entries && heap.settled[key]!=0
+                ? heap.slots[key] : ShaderRecompiler::IR::BindlessPending;
+        };
+        ForEachBindlessRun(capacity,value_at,[&](uint32_t first,uint32_t count,uint32_t value) {
+            RecordBindlessFill(m_scheduler,m_translation->Handle(),
+                vk::DeviceSize{heap.region+first}*4u,vk::DeviceSize{count}*4u,value);
+        });
+        RecordBindlessFill(m_scheduler,m_feedback->Handle(),
+            vk::DeviceSize{heap.region}*4u,vk::DeviceSize{capacity}*4u,0u);
+        LOGF("Bindless ordered heap: base=0x%016" PRIx64 " region=%u entries=%u\n",
+             heap.base,heap.region,capacity);
+        return true;
+    }
 	auto* translation = reinterpret_cast<uint32_t*>(m_translation->Mapped().data());
 	auto* feedback    = reinterpret_cast<uint32_t*>(m_feedback->Mapped().data());
 	for (uint32_t key = 0; key < capacity; key++) {
@@ -557,6 +606,11 @@ void BindlessTable::WriteSlot(uint32_t binding, uint32_t slot, vk::ImageView vie
 }
 
 void BindlessTable::SetTranslation(const Heap& heap, uint32_t key, uint32_t slot) {
+    if(YoteiOrderedBindless() && m_scheduler.Active()) {
+        RecordBindlessFill(m_scheduler,m_translation->Handle(),
+            vk::DeviceSize{heap.region+key}*4u,4u,slot);
+        return;
+    }
 	auto* translation = reinterpret_cast<uint32_t*>(m_translation->Mapped().data());
 	translation[heap.region + key] = slot;
 	if (!m_translation->IsCoherent()) {
@@ -582,6 +636,11 @@ void BindlessTable::RecordFeedbackSnapshot(CommandScheduler& scheduler) {
 	                        &flags_written, 0, nullptr);
 	const vk::BufferCopy copy {0, 0, size};
 	command.copyBuffer(m_feedback->Handle(), m_feedback_snapshot->Handle(), 1, &copy);
+    if(YoteiOrderedBindless()) {
+        // Copy, then clear on the same queue. Later shader requests cannot
+        // be erased by the CPU consuming this older snapshot.
+        RecordBindlessFill(scheduler,m_feedback->Handle(),0,size,0u);
+    }
 	auto snapshot_written          = flags_written;
 	snapshot_written.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
 	snapshot_written.dstAccessMask = vk::AccessFlagBits::eHostRead;
@@ -603,6 +662,17 @@ void BindlessTable::TakeRequests(const Heap& heap, std::vector<uint32_t>& keys,
 	if (heap.feedback.snapshot_region != heap.region) return;
 	const auto limit=heap.feedback.SnapshotLimit(heap.region,heap.entries);
 	const auto* snapshot = reinterpret_cast<const uint32_t*>(m_feedback_snapshot->Mapped().data());
+    if(YoteiOrderedBindless()) {
+        if(limit==0) return;
+        m_feedback_snapshot->Invalidate(heap.region*sizeof(uint32_t),limit*sizeof(uint32_t));
+        for(uint32_t key=0;key<limit;++key) {
+            const auto flag=snapshot[heap.region+key];
+            if(flag==ShaderRecompiler::IR::BindlessFlagPending) keys.push_back(key);
+            else if(flag==ShaderRecompiler::IR::BindlessFlagUsed && heap.images[key])
+                used.push_back(heap.images[key]);
+        }
+        return;
+    }
 	auto*       feedback = reinterpret_cast<uint32_t*>(m_feedback->Mapped().data());
 	m_feedback_snapshot->Invalidate(heap.region * sizeof(uint32_t),
 	                                heap.entries * sizeof(uint32_t));
@@ -728,8 +798,13 @@ void BindlessTable::OnImageUnregistered(ImageId id) {
 	}
 	for (const auto& [heap, key]: found->second) {
 		if (heap->slots[key] != 0) {
-			WriteSlot(heap->binding, heap->slots[key], m_placeholder_views[heap->binding],
-			          vk::ImageLayout::eShaderReadOnlyOptimal);
+            // Update-after-bind does not authorize changing a descriptor
+            // still dynamically used by pending work. The old image stays
+            // alive until the texture cache's deferred erase; queue-ordered
+            // translation prevents later draws using this retired slot.
+            if(!YoteiOrderedBindless())
+                WriteSlot(heap->binding,heap->slots[key],m_placeholder_views[heap->binding],
+                          vk::ImageLayout::eShaderReadOnlyOptimal);
 			// Command buffers recorded so far may still sample the slot.
 			m_free_slots[heap->binding].emplace_back(m_scheduler.CurrentTick(), heap->slots[key]);
 		}
