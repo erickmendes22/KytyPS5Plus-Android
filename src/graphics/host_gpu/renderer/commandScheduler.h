@@ -129,6 +129,9 @@ private:
 	};
 
 	void BeginNext();
+	uint64_t SubmitInternal(SubmitInfo submit, bool wait_immediately);
+	// Called by the single command recorder, after allocating the next tick.
+	void SubmitPending(const PendingSubmit& pending, bool external_semaphores, bool wait_immediately);
 	void QueueSubmit(const PendingSubmit& pending);
 	// Vulkan submitCount batches queue-ordered, timeline-signalling submits in one
 	// driver call; still retains a separate VkSubmitInfo per command buffer/tick.
@@ -166,6 +169,7 @@ private:
 	OperationState               m_operation_state      = OperationState::Open;
 	bool                         m_host_visible_writes  = false;
 	bool                         m_protect_render_pass = false;
+	bool                         m_inline_wait_submit  = false;
 	uint32_t                     m_work_since_submit    = 0;
 };
 

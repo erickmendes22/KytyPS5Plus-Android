@@ -20,6 +20,8 @@ void NoteCaller(const void* return_address);
 void NoteSubmit(uint32_t work, uint64_t submit_ns);
 void Append(std::string& out, double per_frame);
 
+// Startup setting. The numeric KYTY_DS_IDLE_MIN overrides the legacy flag.
+[[nodiscard]] uint32_t IdleMinWorkDefault();
 [[nodiscard]] uint32_t IdleMinWork();
 [[nodiscard]] uint32_t CoalesceMax();
 [[nodiscard]] int64_t  InterruptFlushNs(int64_t fallback);

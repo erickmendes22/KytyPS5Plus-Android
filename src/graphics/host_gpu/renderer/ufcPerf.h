@@ -18,7 +18,7 @@ enum class Site : uint8_t {
     Pm4, GpuQueueBlocked, VkQueueSubmit, SubmitDrain, TimelineWait,
     Finish, DescriptorPrepare, DescriptorUpdate, GarbageCollect,
     DrawPrimitive, DrawPrepare, DrawExecute, Pm4ThreadCpu, DrawShaderLookup, DrawTargetLookup,
-    PriorityWait, Count
+    PriorityWait, WaitForSubmit, TrackerQuery, Count
 };
 [[nodiscard]] bool Enabled();
 void Add(Site site, uint64_t duration_ns);
@@ -65,6 +65,8 @@ void NoteFan(bool enabled);
 void NotePipeline(bool enabled);
 void NotePendingDeferred();
 void NoteIdleSubmit();
+void NoteWaitSubmit(bool inline_submit);
+void NoteTrackerWait();
 // Per-thread CPU time (Android), separate from elapsed Process() time.
 [[nodiscard]] uint64_t ThreadCpuNs();
 // Sample ~1/128 PM4 handlers with a thread-local xorshift, not a

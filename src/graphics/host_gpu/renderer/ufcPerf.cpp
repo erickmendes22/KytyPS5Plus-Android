@@ -37,6 +37,8 @@ std::atomic<uint64_t> g_batches{0}, g_batch_buffers{0};
 std::atomic<uint64_t> g_fan_on{0}, g_fan_off{0};
 std::atomic<uint64_t> g_pipeline_on{0}, g_pipeline_off{0};
 std::atomic<uint64_t> g_pending_deferred{0}, g_idle_submits{0};
+std::atomic<uint64_t> g_inline_wait_submits{0}, g_queued_wait_submits{0};
+std::atomic<uint64_t> g_tracker_waits{0};
 std::array<std::atomic<uint64_t>, static_cast<size_t>(SpecResult::Count)> g_spec{};
 std::atomic<uint64_t> g_bind_issued{0}, g_bind_skipped{0};
 // Sampled elapsed PM4 handlers can include waits. CPU samples are separate.
@@ -351,6 +353,13 @@ uint64_t ThreadCpuNs() {
 void NoteIdleSubmit() {
     if (Enabled()) g_idle_submits.fetch_add(1, std::memory_order_relaxed);
 }
+void NoteWaitSubmit(bool inline_submit) {
+    if (Enabled())
+        (inline_submit ? g_inline_wait_submits : g_queued_wait_submits).fetch_add(1, std::memory_order_relaxed);
+}
+void NoteTrackerWait() {
+    if (Enabled()) g_tracker_waits.fetch_add(1, std::memory_order_relaxed);
+}
 void NotePendingDeferred() {
     if (Enabled()) g_pending_deferred.fetch_add(1u, std::memory_order_relaxed);
 }
@@ -447,7 +456,9 @@ void ReportMaybe() {
         "pipe_on={} pipe_off={} pending_deferred={} draw_restart={:.2f}us/{} "
         "draw_prepare={:.2f}us/{} draw_emit={:.2f}us/{} "
         "pm4_top_samples={} gpu_busy=not_measured pm4_thread_cpu={:.1f}ms/s idle_submits={} idle_min={} "
-        "draw_shader_lookup={:.2f}us/{} draw_target_lookup={:.2f}us/{}\n",
+        "draw_shader_lookup={:.2f}us/{} draw_target_lookup={:.2f}us/{} "
+        "wait_submit_inline={} wait_submit_queued={} wait_submit_pending={:.2f}ms/s({:.1f}/s) "
+        "tracker_waits={:.1f}/s tracker_queries={:.2f}ms/s({:.1f}/s)\n",
         EnvEnabled("KYTY_DS_PERF") ? "DS_PERF" : "UFC6_PERF",
         seconds, ms(Site::Pm4), ms(Site::GpuQueueBlocked),
         ms(Site::VkQueueSubmit), calls(Site::VkQueueSubmit), ms(Site::SubmitDrain),
@@ -459,6 +470,11 @@ void ReportMaybe() {
         draw_us(Site::DrawExecute), counts[static_cast<size_t>(Site::DrawExecute)], sampled_opcodes,
         ms(Site::Pm4ThreadCpu), idle, SubmitStats::IdleMinWork(),
         draw_us(Site::DrawShaderLookup), counts[static_cast<size_t>(Site::DrawShaderLookup)],
-        draw_us(Site::DrawTargetLookup), counts[static_cast<size_t>(Site::DrawTargetLookup)]));
+        draw_us(Site::DrawTargetLookup), counts[static_cast<size_t>(Site::DrawTargetLookup)],
+        g_inline_wait_submits.exchange(0, std::memory_order_relaxed),
+        g_queued_wait_submits.exchange(0, std::memory_order_relaxed),
+        ms(Site::WaitForSubmit), calls(Site::WaitForSubmit),
+        g_tracker_waits.exchange(0, std::memory_order_relaxed) / seconds,
+        ms(Site::TrackerQuery), calls(Site::TrackerQuery)));
 }
 } // namespace Libs::Graphics::UfcPerf

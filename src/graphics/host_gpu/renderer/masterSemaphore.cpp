@@ -4,8 +4,12 @@
 #include "common/perfWaits.h"
 #include "graphics/host_gpu/gpuFatal.h"
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/host_gpu/renderer/ufcPerf.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
 
 namespace Libs::Graphics {
 
@@ -76,6 +80,7 @@ void MasterSemaphore::WaitSubmitted(uint64_t tick) {
 	if (SubmittedTick() >= tick) {
 		return;
 	}
+	const UfcPerf::Scoped pending(UfcPerf::Site::WaitForSubmit);
 	std::unique_lock lock(m_submitted_mutex);
 	m_submitted_cv.wait(lock, [this, tick] { return SubmittedTick() >= tick; });
 }
@@ -123,6 +128,10 @@ void MasterSemaphore::StopTracker() {
 }
 
 void MasterSemaphore::TrackerThread(const std::stop_token& stop) {
+	const char* value = std::getenv("KYTY_DS_TIMELINE_CATCHUP");
+	const bool catch_up = value != nullptr && std::strcmp(value, "1") == 0;
+	uint32_t skip_probes = 0;
+	uint32_t probe_backoff = 1;
 	while (!stop.stop_requested()) {
 		const auto next = KnownGpuTick() + 1;
 		{
@@ -138,9 +147,33 @@ void MasterSemaphore::TrackerThread(const std::stop_token& stop) {
 		wait_info.semaphoreCount = 1;
 		wait_info.pSemaphores    = &m_semaphore;
 		wait_info.pValues        = &next;
-		const auto result        = m_graphics.device.waitSemaphores(&wait_info, kTrackerWaitNs);
+		UfcPerf::NoteTrackerWait();
+		const auto result = m_graphics.device.waitSemaphores(&wait_info, kTrackerWaitNs);
 		if (result == vk::Result::eSuccess) {
 			Advance(next);
+			if (!catch_up) continue;
+			if (skip_probes != 0) {
+				--skip_probes;
+				continue;
+			}
+			// A counter query is only worthwhile when it can save more than
+			// one wait. Back off when submitted work is still running.
+			const auto submitted = SubmittedTick();
+			if (submitted <= next || submitted - next < 2u) continue;
+			uint64_t counter = 0;
+			vk::Result query_result;
+			{
+				const UfcPerf::Scoped timing(UfcPerf::Site::TrackerQuery);
+				query_result = m_graphics.device.getSemaphoreCounterValue(m_semaphore, &counter);
+			}
+			CheckGpuResult("vkGetSemaphoreCounterValue (tracker)", query_result);
+			Advance(counter);
+			if (counter > next && counter - next >= 2u) {
+				probe_backoff = 1;
+			} else {
+				skip_probes = probe_backoff;
+				probe_backoff = std::min(probe_backoff * 2u, 32u);
+			}
 		} else if (result != vk::Result::eTimeout) {
 			GpuFatal("vkWaitSemaphores (tracker)", result);
 		}

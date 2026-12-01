@@ -690,6 +690,8 @@ class MainActivity : Activity() {
             game.path, options.resolution, drivers.driverDirFor(game.path), options.renderScale, options.gpuTurbo,
             titleId = game.titleId,
             shadowScale = options.shadowScale,
+            inlineWaitSubmit = options.env.find { it.key == "KYTY_DS_INLINE_WAIT_SUBMIT" }
+                ?.let { it.value == "1" } ?: true,
         )
         if (game.titleId.equals("PPSA01341", ignoreCase = true)) {
             // Normal gameplay no longer inherits the old heavy capture setting.

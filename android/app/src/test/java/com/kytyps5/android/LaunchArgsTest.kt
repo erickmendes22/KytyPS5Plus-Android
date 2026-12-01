@@ -282,6 +282,15 @@ class LaunchArgsTest {
     }
 
     @Test
+    fun demonsSoulsCanDisableInlineWaitSubmitForComparison() {
+        val args = LaunchArgs.forGame("/games/demons", Resolution.HD_720, titleId = "PPSA01341",
+            inlineWaitSubmit = false)
+        val env = args.indices.filter { args[it] == "--env" }.map { args[it + 1] }
+        assertEquals(listOf("KYTY_DS_INLINE_WAIT_SUBMIT=0"),
+            env.filter { it.startsWith("KYTY_DS_INLINE_WAIT_SUBMIT=") })
+    }
+
+    @Test
     fun demonsSoulsKeepsActualGuestColorTargetsAndShaderWriteGuards() {
         for (title in listOf("PPSA01341", "ppsa01341")) {
             val args = LaunchArgs.forGame("/games/demons", Resolution.HD_720, titleId = title)
@@ -299,6 +308,7 @@ class LaunchArgsTest {
             assertEquals(1, env.count { it == "KYTY_BIND_MEMO=11" })
             assertEquals(1, env.count { it == "KYTY_DS_IDLE_MIN32=1" })
             assertEquals(1, env.count { it == "KYTY_DS_SUBMIT_BATCH=1" })
+            assertEquals(1, env.count { it == "KYTY_DS_INLINE_WAIT_SUBMIT=1" })
             assertEquals(1, env.count { it == "KYTY_CPU_PLACE=17" })
             assertEquals(1, env.count { it == "KYTY_DS_SHADER_BUFFER_IMAGE_ALIAS=1" })
             assertEquals(1, env.count { it == "KYTY_DS_GPU_LDS_GROUPS=1" })
@@ -314,6 +324,7 @@ class LaunchArgsTest {
             assertEquals(0, env.count { it.startsWith("KYTY_DS_SHADER_BUFFER_IMAGE_ALIAS=") })
             assertEquals(0, env.count { it.startsWith("KYTY_DS_GPU_LDS_GROUPS=") })
             assertEquals(0, env.count { it.startsWith("KYTY_DS_GPU_DRAW_ARGS=") })
+            assertEquals(0, env.count { it.startsWith("KYTY_DS_INLINE_WAIT_SUBMIT=") })
             assertEquals(0, env.count { it.startsWith("KYTY_SRT_MEMO=") })
         }
     }

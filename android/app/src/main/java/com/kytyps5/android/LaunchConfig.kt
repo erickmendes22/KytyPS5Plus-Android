@@ -97,6 +97,7 @@ object LaunchArgs {
         gpuTurbo: Boolean = false,
         titleId: String? = null,
         shadowScale: ShadowScale = ShadowScale.NATIVE,
+        inlineWaitSubmit: Boolean = true,
     ): Array<String> =
         arrayOf(
             FLAG_GAME, gamePath,
@@ -262,6 +263,8 @@ object LaunchArgs {
                     // driver entries; do not change any mandatory waits or barriers.
                     "--env", "KYTY_DS_IDLE_MIN32=1",
                     "--env", "KYTY_DS_SUBMIT_BATCH=1",
+                    // Avoid a worker handoff only for an immediate wait and an idle submit queue.
+                    "--env", "KYTY_DS_INLINE_WAIT_SUBMIT=" + if (inlineWaitSubmit) "1" else "0",
                     // Fan-auto disabled the pipeline during gameplay on #775.
                     // Prefer prime for the command thread without excluding guest threads.
                     "--env", "KYTY_CPU_PLACE=17",

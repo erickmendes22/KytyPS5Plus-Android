@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -100,14 +101,23 @@ void Append(std::string& out, double per_frame) {
 	}
 }
 
-uint32_t IdleMinWork() {
-	// DS #775 averages about 17 work items per submission with a 16-item
-	// opportunistic idle threshold. Raise only that threshold; mandatory
-	// guest synchronization, flip and explicit wait/flush paths are unchanged.
-	static const uint32_t fallback = [] {
-	    const char* v = std::getenv("KYTY_DS_IDLE_MIN32");
-	    return v && std::strcmp(v, "1") == 0 ? 32u : 16u;
+uint32_t IdleMinWorkDefault() {
+	static const uint32_t threshold = [] {
+		if (const char* value = std::getenv("KYTY_DS_IDLE_MIN")) {
+			const auto* end = value + std::strlen(value);
+			uint32_t parsed = 0;
+			const auto result = std::from_chars(value, end, parsed);
+			if (result.ec == std::errc{} && result.ptr == end && parsed >= 16u && parsed <= 8192u)
+				return parsed;
+		}
+		const char* legacy = std::getenv("KYTY_DS_IDLE_MIN32");
+		return legacy && std::strcmp(legacy, "1") == 0 ? 32u : 16u;
 	}();
+	return threshold;
+}
+
+uint32_t IdleMinWork() {
+	const auto fallback = IdleMinWorkDefault();
 	const auto v = LiveKnobs::Int("idle_min", fallback);
 	return v < 0 ? fallback : static_cast<uint32_t>(std::min<int64_t>(v, 1u << 30));
 }

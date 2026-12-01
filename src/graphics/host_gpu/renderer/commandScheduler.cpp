@@ -119,8 +119,9 @@ CommandScheduler::CommandScheduler(RenderContext& context, GraphicContext& graph
 	}
 	// DS uses an elevated idle threshold. As in the PC CP, allow four times
 	// that work before an optional flush interrupts an open graphics pass.
-	const char* ds_idle = std::getenv("KYTY_DS_IDLE_MIN32");
-	m_protect_render_pass = ds_idle && ds_idle[0] == '1' && ds_idle[1] == '\0';
+	m_protect_render_pass = SubmitStats::IdleMinWorkDefault() >= 32u;
+	const char* inline_wait = std::getenv("KYTY_DS_INLINE_WAIT_SUBMIT");
+	m_inline_wait_submit = inline_wait && inline_wait[0] == '1' && inline_wait[1] == '\0';
 	m_host_visible_writes = Config::TargetedReadbackEnabled();
 	if (Config::TimelineTrackerEnabled()) {
 		m_master.StartTracker();
@@ -219,7 +220,7 @@ void CommandScheduler::FlushAndWait() {
 	    {UfcPerf::AttributeWait(Common::PerfStats::CurrentWaitSite(), UfcPerf::WaitCause::Flush)});
 	SubmitStats::NoteCaller(__builtin_return_address(0));
 	const Common::PerfStats::ScopedWaitSite site(Common::PerfStats::Wait::SemFlush);
-	const auto tick = Submit();
+	const auto tick = SubmitInternal({}, true);
 	m_master.Wait(tick);
 	BeginNext();
 }
@@ -231,7 +232,7 @@ void CommandScheduler::Finish() {
 	CheckActive();
 	if (!m_command.IsInvalid()) {
 		SubmitStats::NoteCaller(__builtin_return_address(0));
-		Submit();
+		SubmitInternal({}, true);
 	}
 	m_master.Wait(CurrentTick() - 1);
 	BeginNext();
@@ -249,7 +250,7 @@ void CommandScheduler::Wait(uint64_t tick) {
 		// A stream-buffer wrap can wait while a draw is being prepared through a reference to
 		// Current(). The wrapper stays stable while its pooled Vulkan buffer is retired. Deferred
 		// resources are released only at the next GPU operation boundary.
-		const auto submitted_tick = Submit();
+		const auto submitted_tick = SubmitInternal({}, true);
 		EXIT_IF(submitted_tick != tick);
 		const Common::PerfStats::ScopedWaitSite site(
 		    Common::PerfStats::CurrentWaitSite() == Common::PerfStats::Wait::SemOther
@@ -472,6 +473,10 @@ CommandBuffer& CommandScheduler::BeginCommand() {
 }
 
 uint64_t CommandScheduler::Submit(SubmitInfo submit) {
+	return SubmitInternal(submit, false);
+}
+
+uint64_t CommandScheduler::SubmitInternal(SubmitInfo submit, bool wait_immediately) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Flush);
 	EXIT_IF(m_command.IsInvalid());
 	EXIT_IF(submit.num_wait_semaphores > SubmitInfo::MaxSemaphores ||
@@ -512,22 +517,36 @@ uint64_t CommandScheduler::Submit(SubmitInfo submit) {
 	pending.debug_arg4      = m_command.m_debug_arg4;
 	pending.work            = m_work_since_submit;
 
-	if (m_submit_thread.joinable() && !external_semaphores) {
-		{
-			const std::lock_guard lock(m_submit_mutex);
-			m_submit_queue.push(pending);
-		}
-		m_submit_available.notify_one();
-	} else {
-		// Binary semaphores must be signalled in submission order with their waits (present).
-		DrainSubmitThread();
-		QueueSubmit(pending);
-	}
+	SubmitPending(pending, external_semaphores, wait_immediately);
 	m_gpu_timer.Submitted(pending.tick);
 
 	m_command.m_buffer  = nullptr;
 	m_work_since_submit = 0;
 	return pending.tick;
+}
+
+void CommandScheduler::SubmitPending(const PendingSubmit& pending, bool external_semaphores,
+                                     bool wait_immediately) {
+	if (m_submit_thread.joinable() && !external_semaphores) {
+		const bool can_inline = wait_immediately && m_inline_wait_submit;
+		bool direct = false;
+		{
+			const std::lock_guard lock(m_submit_mutex);
+			direct = can_inline && m_submit_queue.empty() && !m_submit_active;
+			if (!direct) m_submit_queue.push(pending);
+		}
+		if (can_inline) UfcPerf::NoteWaitSubmit(direct);
+		if (!direct) {
+			m_submit_available.notify_one();
+			return;
+		}
+		// The queue and worker were idle. Only the recorder can enqueue
+		// more work, and it submits this tick before doing so.
+	} else {
+		// Binary semaphores must be signalled in submission order with their waits (present).
+		DrainSubmitThread();
+	}
+	QueueSubmit(pending);
 }
 
 void CommandScheduler::QueueSubmit(const PendingSubmit& pending) {
