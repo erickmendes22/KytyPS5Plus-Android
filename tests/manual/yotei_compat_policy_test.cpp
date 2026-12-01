@@ -1,4 +1,5 @@
 #include "graphics/shader/recompiler/backend/spirv/sampleOffsetPolicy.h"
+#include "graphics/shader/recompiler/backend/spirv/indirectFormatTable.h"
 #include "graphics/host_gpu/renderer/pipeline/bindlessFeedbackPolicy.h"
 #include "graphics/shader/recompiler/ir/BindlessRecordLayout.h"
 #include "graphics/shader/recompiler/frontend/decode/MemoryD16Policy.h"
@@ -85,7 +86,40 @@ static void CheckYoteiCompilerPolicy() {
     static_assert(!Conservative(true,true,device,0x06802063u,binary,true));
     static_assert(!Conservative(true,true,device,version,binary+1,true));
 }
+static void CheckCompactIndirectFormats() {
+    namespace T = ShaderRecompiler::Spirv::IndirectFormatTable;
+    namespace F = ShaderRecompiler::Format;
+    using Prospero::BufferFormat;
+    assert(T::Table.count == 15u);
+    for (uint32_t format = 0; format < 256; ++format) {
+        const auto info = F::GetFormatInfo(static_cast<BufferFormat>(
+            format < T::FormatCount ? format : 0u));
+        const auto id = T::Get(T::Table.layout_ids, format);
+        assert(id < T::Table.count);
+        const auto layout = T::Table.layouts[id];
+        assert(T::Get(T::Table.types, format) == static_cast<uint32_t>(info.type));
+        assert((layout.geometry & 31u) == info.byte_size);
+        assert(((layout.geometry >> 5u) & 7u) == std::max(1u, info.component_count));
+        assert(((layout.geometry >> 8u) & 7u) ==
+               (info.packed_bitfield ? 0u : info.component_bits[0] / 8u));
+        assert(((layout.geometry >> 11u) & 3u) ==
+               (info.byte_size ? std::min(4u, info.byte_size) - 1u : 0u));
+        for (uint32_t component = 0; component < 16; ++component) {
+            const auto old = info.packed_bitfield && component < info.component_count ? component : 0u;
+            const auto field = T::Component(layout, component);
+            assert(field.bits == (info.type == F::ComponentType::Unknown ? 32u : info.component_bits[old]));
+            assert(field.offset == info.component_bit_offset[old]);
+            assert(field.bits >= 1u && field.bits + field.offset <= 32u);
+            if (info.type == F::ComponentType::Unorm || info.type == F::ComponentType::Snorm)
+                assert(field.bits == 2u || field.bits == 8u || field.bits == 10u ||
+                       field.bits == 11u || field.bits == 16u);
+            if (info.type == F::ComponentType::Float)
+                assert(field.bits == 10u || field.bits == 11u || field.bits == 16u || field.bits == 32u);
+        }
+    }
+}
 int main(){
+    CheckCompactIndirectFormats();
     CheckYoteiCompilerPolicy();
     CheckD16MemorySelectors();
     CheckStoredMipViews();

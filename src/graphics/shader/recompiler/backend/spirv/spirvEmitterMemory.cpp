@@ -1,4 +1,5 @@
 #include "graphics/shader/recompiler/backend/spirv/spirvEmitterInstructions.h"
+#include "graphics/shader/recompiler/backend/spirv/indirectFormatTable.h"
 
 #include "graphics/host_gpu/renderer/cache/bufferCache.h"
 #include "graphics/shader/recompiler/frontend/decode/ShaderDecoder.h"
@@ -1507,6 +1508,143 @@ void DefineIndirectBufferLoads(ValueEmitContext& ctx) {
 	}
 }
 
+// Turnip inlines these helpers at every indirect formatted load. The old
+// 78-way geometry switch and 78-way conversion switch replicated a large
+// control-flow graph (27 call sites each in Yotei's failing compute shader).
+// Keep lookup data branchless and share the existing conversion for each
+// numeric type/bit width. No descriptors, memory accesses or FP rules change.
+uint32_t EmitPackedFormatLookup(EmitterState& state, uint32_t format,
+                                const IndirectFormatTable::PackedTable& table) {
+    const auto u32 = TypeU32(state);
+    const auto c = [&](uint32_t x) { return ConstantU32(state, x); };
+    const auto valid = Binary(state, spv::OpULessThan, TypeBool(state), format,
+                              c(IndirectFormatTable::FormatCount));
+    const auto index = Select(state, u32, valid, format, c(0));
+    auto word = c(table[0]);
+    for (uint32_t i = 1; i < table.size(); ++i) {
+        word = Select(state, u32,
+            Binary(state, spv::OpUGreaterThanEqual, TypeBool(state), index, c(i * 8u)),
+            c(table[i]), word);
+    }
+    const auto shift = Binary(state, spv::OpShiftLeftLogical, u32,
+        Binary(state, spv::OpBitwiseAnd, u32, index, c(7)), c(2));
+    return Binary(state, spv::OpBitwiseAnd, u32,
+        Binary(state, spv::OpShiftRightLogical, u32, word, shift), c(15));
+}
+
+uint32_t EmitFormatLayoutField(EmitterState& state, uint32_t id,
+                               uint32_t IndirectFormatTable::Layout::* field) {
+    const auto& table = IndirectFormatTable::Table;
+    const auto u32 = TypeU32(state);
+    const auto c = [&](uint32_t x) { return ConstantU32(state, x); };
+    const auto fallback = table.layouts[0].*field;
+    auto value = c(fallback);
+    for (uint32_t i = 1; i < table.count; ++i) {
+        const auto next = table.layouts[i].*field;
+        if (next == fallback) continue;
+        value = Select(state, u32,
+            Binary(state, spv::OpIEqual, TypeBool(state), id, c(i)), c(next), value);
+    }
+    return value;
+}
+
+uint32_t EmitCompactFormatGeometry(EmitterState& state, uint32_t format) {
+    using namespace IndirectFormatTable;
+    const auto u32 = TypeU32(state);
+    const auto c = [&](uint32_t x) { return ConstantU32(state, x); };
+    const auto id = EmitPackedFormatLookup(state, format, Table.layout_ids);
+    const auto packed = EmitFormatLayoutField(state, id, &Layout::geometry);
+    const auto field = [&](uint32_t shift, uint32_t mask) {
+        return Binary(state, spv::OpBitwiseAnd, u32,
+            shift ? Binary(state, spv::OpShiftRightLogical, u32, packed, c(shift)) : packed,
+            c(mask));
+    };
+    const auto result = state.builder.AllocateId();
+    state.builder.AddFunction(spv::OpCompositeConstruct, TypeU32Composite(state, 4), result,
+                              field(0, 31), field(5, 7), field(8, 7), field(11, 3));
+    return result;
+}
+
+uint32_t EmitCompactFormatConversion(EmitterState& state, uint32_t format, uint32_t selector,
+                                     uint32_t component, uint32_t raw) {
+    using namespace IndirectFormatTable;
+    using Kind = Format::ComponentType;
+    const auto u32 = TypeU32(state);
+    const auto boolean = TypeBool(state);
+    const auto c = [&](uint32_t x) { return ConstantU32(state, x); };
+    const auto equal = [&](uint32_t lhs, uint32_t rhs) {
+        return Binary(state, spv::OpIEqual, boolean, lhs, c(rhs));
+    };
+    const auto type = EmitPackedFormatLookup(state, format, Table.types);
+    const auto id = EmitPackedFormatLookup(state, format, Table.layout_ids);
+    const auto known = Binary(state, spv::OpINotEqual, boolean, type, c(0));
+    const auto integer = Binary(state, spv::OpLogicalOr, boolean,
+        equal(type, static_cast<uint32_t>(Kind::Uint)),
+        equal(type, static_cast<uint32_t>(Kind::Sint)));
+    const auto constant = Select(state, u32, AndCondition(state, known, equal(selector, 1)),
+        Select(state, u32, integer, c(1), c(0x3f800000u)), c(0));
+    return EmitValueOrDefaultIfCondition(state,
+        AndCondition(state, known,
+            Binary(state, spv::OpUGreaterThanEqual, boolean, selector, c(4))),
+        u32, constant, [&]() {
+            const auto widths = EmitFormatLayoutField(state, id, &Layout::widths);
+            const auto offsets = EmitFormatLayoutField(state, id, &Layout::offsets);
+            const auto shift = Binary(state, spv::OpShiftLeftLogical, u32,
+                Binary(state, spv::OpBitwiseAnd, u32, component, c(3)), c(3));
+            const auto byte = [&](uint32_t word, uint32_t s) {
+                return Binary(state, spv::OpBitwiseAnd, u32,
+                    Binary(state, spv::OpShiftRightLogical, u32, word, s), c(255));
+            };
+            const auto width = byte(widths, shift);
+            const auto valid = AndCondition(state,
+                Binary(state, spv::OpULessThan, boolean, component, c(4)),
+                Binary(state, spv::OpINotEqual, boolean, width, c(0)));
+            const auto bits = Select(state, u32, valid, width, byte(widths, c(0)));
+            const auto offset = Select(state, u32, valid, byte(offsets, shift), c(0));
+            const auto signed_type = Binary(state, spv::OpLogicalOr, boolean,
+                equal(type, static_cast<uint32_t>(Kind::Sint)),
+                Binary(state, spv::OpLogicalOr, boolean,
+                    equal(type, static_cast<uint32_t>(Kind::Snorm)),
+                    equal(type, static_cast<uint32_t>(Kind::Sscaled))));
+            const auto unsigned_raw = state.builder.AllocateId();
+            state.builder.AddFunction(spv::OpBitFieldUExtract, u32, unsigned_raw, raw, offset, bits);
+            const auto signed_raw = state.builder.AllocateId();
+            state.builder.AddFunction(spv::OpBitFieldSExtract, TypeI32(state), signed_raw,
+                Unary(state, spv::OpBitcast, TypeI32(state), raw), offset, bits);
+            const auto extracted = Select(state, u32, signed_type,
+                Unary(state, spv::OpBitcast, u32, signed_raw), unsigned_raw);
+
+            constexpr std::array<uint32_t, 6> widths_by_id{2, 8, 10, 11, 16, 32};
+            auto width_id = c(0);
+            for (uint32_t i = 1; i < widths_by_id.size(); ++i) {
+                width_id = Select(state, u32, equal(bits, widths_by_id[i]), c(i), width_id);
+            }
+            return EmitIndexSwitch(state, type, static_cast<uint32_t>(Kind::Float) + 1u,
+                u32, [&](uint32_t kind) {
+                    const auto k = static_cast<Kind>(kind);
+                    if (k == Kind::Unknown) return c(0);
+                    const auto normalize = [&](uint32_t w) {
+                        Format::BufferFormatInfo info{};
+                        info.type = k;
+                        info.component_bits[0] = w;
+                        return NormalizeFormatComponent(state, info, 0u, extracted);
+                    };
+                    if (k == Kind::Unorm || k == Kind::Snorm) {
+                        // All supported normalized widths are <=16; no shift-by-32 in
+                        // NormalizeFormatComponent and the exact original FP divisor is used.
+                        return EmitIndexSwitch(state, width_id, 5u, u32,
+                            [&](uint32_t i) { return normalize(widths_by_id[i]); });
+                    }
+                    if (k == Kind::Float) {
+                        const auto float_id = Binary(state, spv::OpISub, u32, width_id, c(2));
+                        return EmitIndexSwitch(state, float_id, 4u, u32,
+                            [&](uint32_t i) { return normalize(widths_by_id[i + 2]); });
+                    }
+                    return normalize(32u);
+                });
+        });
+}
+
 void DefineIndirectBufferFormats(ValueEmitContext& ctx) {
 	auto& state = ctx.state;
 	const auto needed = std::ranges::any_of(state.program.blocks, [&](const IR::Block* block) {
@@ -1518,6 +1656,9 @@ void DefineIndirectBufferFormats(ValueEmitContext& ctx) {
 	});
 	if (!needed) return;
 
+    const auto* yotei = std::getenv("KYTY_YOTEI_COMPAT");
+    const bool compact = state.program.stage == ShaderType::Compute && yotei &&
+                         std::strcmp(yotei, "1") == 0;
 	const auto type = TypeU32(state);
 	constexpr auto format_count =
 	    static_cast<uint32_t>(Prospero::BufferFormat::k32_32_32_32Float) + 1u;
@@ -1533,7 +1674,7 @@ void DefineIndirectBufferFormats(ValueEmitContext& ctx) {
 		                          spv::FunctionControlMaskNone, function_type);
 		state.builder.AddFunction(spv::OpFunctionParameter, type, format);
 		EmitLabel(state, state.builder.AllocateId());
-		const auto result = EmitIndexSwitch(
+		const auto result = compact ? EmitCompactFormatGeometry(state, format) : EmitIndexSwitch(
 		    state, format, format_count, result_type, [&](uint32_t format) {
 			    const auto info = Format::GetFormatInfo(static_cast<Prospero::BufferFormat>(format));
 			    return state.builder.Constant(
@@ -1559,7 +1700,8 @@ void DefineIndirectBufferFormats(ValueEmitContext& ctx) {
 	state.builder.AddFunction(spv::OpFunctionParameter, type, component);
 	state.builder.AddFunction(spv::OpFunctionParameter, type, raw);
 	EmitLabel(state, state.builder.AllocateId());
-	const auto result = EmitIndexSwitch(
+	const auto result = compact ? EmitCompactFormatConversion(state, format, selector, component, raw)
+                                : EmitIndexSwitch(
 	    state, format, format_count, TypeU32(state), [&](uint32_t format) {
 		    const auto info = Format::GetFormatInfo(static_cast<Prospero::BufferFormat>(format));
 		    if (info.type == Format::ComponentType::Unknown) return ConstantU32(state, 0);
