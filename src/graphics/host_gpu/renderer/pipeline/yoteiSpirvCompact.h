@@ -144,7 +144,7 @@ inline bool RewriteHelper(std::span<const Inst> globals,std::span<const Inst> f,
     return true;
 }
 inline bool Rewrite(std::vector<uint32_t>& module,Stats& stats) {
-    std::vector<Inst> ins; if(!Parse(module,ins)) return false;
+    std::vector<Inst> ins; if(!Parse(module,ins) || ins.empty() || ins.back().op!=56) return false;
     uint32_t x3=0,x4=0,bda=0;size_t first=ins.size();
     for(size_t j=0;j<ins.size();++j) {
         const auto& i=ins[j];if(i.op==54) {first=j;break;}
