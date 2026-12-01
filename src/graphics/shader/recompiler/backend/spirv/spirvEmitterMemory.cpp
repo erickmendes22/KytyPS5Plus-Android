@@ -1,5 +1,6 @@
 #include "graphics/shader/recompiler/backend/spirv/spirvEmitterInstructions.h"
 #include "graphics/shader/recompiler/backend/spirv/indirectFormatTable.h"
+#include "graphics/shader/recompiler/backend/spirv/indirectLoadPolicy.h"
 
 #include "graphics/host_gpu/renderer/cache/bufferCache.h"
 #include "graphics/shader/recompiler/frontend/decode/ShaderDecoder.h"
@@ -1092,10 +1093,8 @@ IndirectBufferAccess PrepareIndirectBuffer(EmitterState& state,
 	};
 }
 
-uint32_t IndirectBufferInBounds(EmitterState& state, const IndirectBufferAccess& buffer,
-                                uint32_t displacement, uint32_t bytes, bool formatted) {
-	const auto offset = displacement == 0u ? buffer.offset : Binary(
-	    state, spv::OpIAdd, TypeU32(state), buffer.offset, ConstantU32(state, displacement));
+uint32_t IndirectBufferInBoundsAtOffset(EmitterState& state, const IndirectBufferAccess& buffer,
+                                        uint32_t offset, uint32_t bytes, bool formatted) {
 	const auto has_payload = [&](uint32_t size) {
 		return AndCondition(
 		    state, Binary(state, spv::OpUGreaterThanEqual, TypeBool(state), size, bytes),
@@ -1125,6 +1124,62 @@ uint32_t IndirectBufferInBounds(EmitterState& state, const IndirectBufferAccess&
 	           Binary(state, spv::OpINotEqual, TypeBool(state), buffer.records, ConstantU32(state, 0)),
 	           raw));
 	return in_bounds;
+}
+
+uint32_t IndirectBufferInBounds(EmitterState& state, const IndirectBufferAccess& buffer,
+                                uint32_t displacement, uint32_t bytes, bool formatted) {
+    const auto offset=displacement==0u?buffer.offset:Binary(
+        state,spv::OpIAdd,TypeU32(state),buffer.offset,ConstantU32(state,displacement));
+    return IndirectBufferInBoundsAtOffset(state,buffer,offset,bytes,formatted);
+}
+
+// Keep one bounded scalar-read body, rather than 3 or 4 copies of the
+// entire descriptor OOB check, BDA page lookup, fault OR and load. Turnip
+// inlines these helpers into very large compute shaders. Do not speculate
+// any physical load, merge pages, change OOB rules or suppress page faults.
+uint32_t LoadIndirectBufferCompact32(ValueEmitContext& ctx,const IndirectBufferAccess& buffer,
+                                     uint32_t components) {
+    auto& state=ctx.state;
+    const auto u32=TypeU32(state);
+    const auto vector=TypeU32Composite(state,components);
+    const auto zero=ConstantU32(state,0);
+    const auto initial=ConstantU32CompositeZero(state,components);
+    const auto valid_format=Binary(state,spv::OpINotEqual,TypeBool(state),buffer.format,zero);
+    const auto base=Binary(state,spv::OpBitwiseAnd,TypeU64(state),buffer.address,
+                           ConstantU64(state,~uint64_t{3}));
+    const auto preheader=state.current_label;
+    const auto header=state.builder.AllocateId();
+    const auto body=state.builder.AllocateId();
+    const auto next=state.builder.AllocateId();
+    const auto merge=state.builder.AllocateId();
+    const auto index=state.builder.AllocateId();
+    const auto result=state.builder.AllocateId();
+    const auto increment=state.builder.AllocateId();
+    const auto updated=state.builder.AllocateId();
+    state.builder.AddFunction(spv::OpBranch,header);
+    EmitLabel(state,header);
+    state.builder.AddFunction(spv::OpPhi,u32,index,zero,preheader,increment,next);
+    state.builder.AddFunction(spv::OpPhi,vector,result,initial,preheader,updated,next);
+    const auto more=Binary(state,spv::OpULessThan,TypeBool(state),index,ConstantU32(state,components));
+    state.builder.AddFunction(spv::OpLoopMerge,merge,next,spv::LoopControlDontUnrollMask);
+    state.builder.AddFunction(spv::OpBranchConditional,more,body,merge);
+    EmitLabel(state,body);
+    const auto displacement=Binary(state,spv::OpShiftLeftLogical,u32,index,ConstantU32(state,2));
+    const auto offset=Binary(state,spv::OpIAdd,u32,buffer.offset,displacement);
+    const auto address=Binary(state,spv::OpIAdd,TypeU64(state),base,
+                              Unary(state,spv::OpUConvert,TypeU64(state),displacement));
+    const auto valid=AndCondition(state,valid_format,
+        IndirectBufferInBoundsAtOffset(state,buffer,offset,ConstantU32(state,4),false));
+    const auto value=EmitValueOrZeroIfCondition(state,valid,[&] {
+        return LoadBdaDword(ctx,address,false);
+    });
+    state.builder.AddFunction(spv::OpVectorInsertDynamic,vector,updated,result,value,index);
+    state.builder.AddFunction(spv::OpBranch,next);
+    EmitLabel(state,next);
+    state.builder.AddFunction(spv::OpIAdd,u32,increment,index,ConstantU32(state,1));
+    state.builder.AddFunction(spv::OpBranch,header);
+    EmitLabel(state,merge);
+    return result;
 }
 
 uint32_t LoadIndirectBuffer(ValueEmitContext& ctx, const IndirectBufferAccess& buffer,
@@ -1474,6 +1529,23 @@ uint32_t GetBdaPointer(EmitterState& state, uint32_t address) {
 
 void DefineIndirectBufferLoads(ValueEmitContext& ctx) {
 	auto& state = ctx.state;
+    const auto* title=std::getenv("KYTY_YOTEI_COMPAT");
+    uint64_t expanded_reads=0;
+    if(state.program.stage==ShaderType::Compute && title && std::strcmp(title,"1")==0) {
+        for(const auto* block:state.program.blocks) {
+            for(const auto& inst:*block) {
+                const auto components=IR::BufferComponentCount(inst.GetOpcode());
+                if(components==0u || inst.GetOpcode()==IR::ValueOpcode::ReadConstBuffer) continue;
+                const auto& mem=ctx.Memory(inst);
+                if(mem.kind==IR::ResourceKind::IndirectBuffer && !mem.formatted &&
+                   mem.SupportsIndirectBufferLoad(inst.GetOpcode()) &&
+                   IndirectLoadPolicy::Eligible(mem.data_bits,components,mem.coherent))
+                    expanded_reads+=components;
+            }
+        }
+    }
+    const bool compact=IndirectLoadPolicy::Compact(title && std::strcmp(title,"1")==0,
+        state.program.stage==ShaderType::Compute,expanded_reads);
 	for (const auto* block: state.program.blocks) {
 		for (const auto& inst: *block) {
 			const auto components = IR::BufferComponentCount(inst.GetOpcode());
@@ -1500,8 +1572,11 @@ void DefineIndirectBufferLoads(ValueEmitContext& ctx) {
 				state.builder.AddFunction(spv::OpFunctionParameter, type, arg);
 			}
 			EmitLabel(state, state.builder.AllocateId());
-			const auto result = LoadIndirectBuffer(ctx, PrepareIndirectBuffer(state, args, false),
-			                                       memory.data_bits, components, memory.coherent);
+            const auto access=PrepareIndirectBuffer(state,args,false);
+            const auto result=compact && IndirectLoadPolicy::Eligible(
+                memory.data_bits,components,memory.coherent)
+                ? LoadIndirectBufferCompact32(ctx,access,components)
+                : LoadIndirectBuffer(ctx,access,memory.data_bits,components,memory.coherent);
 			state.builder.AddFunction(spv::OpReturnValue, result);
 			state.builder.AddFunction(spv::OpFunctionEnd);
 		}

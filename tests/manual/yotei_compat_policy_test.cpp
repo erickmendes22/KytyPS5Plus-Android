@@ -1,5 +1,6 @@
 #include "graphics/shader/recompiler/backend/spirv/sampleOffsetPolicy.h"
 #include "graphics/shader/recompiler/backend/spirv/indirectFormatTable.h"
+#include "graphics/shader/recompiler/backend/spirv/indirectLoadPolicy.h"
 #include "graphics/host_gpu/renderer/pipeline/bindlessFeedbackPolicy.h"
 #include "graphics/host_gpu/renderer/gpuHangCapturePolicy.h"
 #include "graphics/shader/recompiler/ir/BindlessRecordLayout.h"
@@ -183,7 +184,30 @@ static void CheckHangCapture() {
     static_assert(P::HasBreadcrumb(0,1024));
     static_assert(P::HasBreadcrumb(1023,1024));
 }
+static void CheckIndirectLoadCompaction() {
+    namespace P=ShaderRecompiler::Spirv::IndirectLoadPolicy;
+    static_assert(!P::Compact(true,true,288u*4u+72u*3u));
+    static_assert(P::Compact(true,true,360u*4u+144u*3u));
+    static_assert(!P::Compact(false,true,2000));
+    static_assert(!P::Compact(true,false,2000));
+    static_assert(P::Eligible(32,3,false) && P::Eligible(32,4,false));
+    static_assert(!P::Eligible(32,4,true) && !P::Eligible(16,4,false));
+    static_assert(!P::Eligible(32,2,false) && !P::Eligible(32,1,false));
+    // Compare the old constant-per-component offset/address expression
+    // against the dynamic induction variable at page and uint32 boundaries.
+    for(uint64_t base: {0ull,0xffbull,0xffcull,0xfffull,0x1000ull,
+                       0x7ffffffffcull,0xfffffffffffffffcuLL}) {
+        for(uint32_t offset: {0u,1u,4u,0xfffffff8u,0xfffffffcu,0xffffffffu}) {
+            for(uint32_t component=0;component<4;++component) {
+                assert(P::Address(base,component)==((base&~uint64_t{3})+uint64_t(component)*4u));
+                assert(P::Offset(offset,component)==uint32_t(offset+4u*component));
+                assert(P::Displacement(component)==(component<<2));
+            }
+        }
+    }
+}
 int main(){
+    CheckIndirectLoadCompaction();
     CheckHangCapture();
     CheckBindlessOrderedRuns();
     CheckYoteiTextureDescriptor();
