@@ -4,6 +4,27 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Lote seguinte — contratos de cache e folhas escalares
+
+A identidade do memo é reduzida apenas onde a análise estática demonstra
+ausência de dependência CPU. O hit ainda valida os bytes atuais. Chaves
+expulsas recorrentes podem receber capacidade adicional limitada; um stream
+sem reutilização não autoriza esse crescimento.
+
+Na preparação híbrida, uma prova limpa copia os valores atuais. A recusa
+conserva um endereço guest que precisa de prova residente no bind, depois da
+descoberta de imagens e de todos os escritores do draw. A ausência dessa
+prova escolhe o mesmo leitor coerente da materialização CPU. Uma publicação
+é concluída antes de copiar um grupo posterior, e um rebind repete as provas
+GPU sem repetir callbacks CPU já finalizados.
+
+O contrato local liga as mesmas dependências CPU e ownership a valores
+equivalentes consumidos pelo shader. Fixtures host e emissão SPIR-V exercitam
+essas operações; execução Vulkan, equivalência visual e ganho de tempo total
+por flip permanecem verificações próprias. Nenhum novo ramo visual eliminado.
+
+[Implementação e evidência local](DEMONS_SRT_HYBRID_REVIEW.md).
+
 ## Build #802 — contrato local de materialização
 
 A entrada é o mesmo ResourcePlan e a mesma sequência de valores atuais

@@ -4,6 +4,20 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Lote seguinte — cache exato e leitura coerente
+
+- Base: core `8862100`, APK #802, com continuidade documental em `7de897d`.
+- `f403e19`: chave projetada sobre dependências CPU demonstradas; validação dos bytes e identidade dos ponteiros preservadas.
+- `24d1a97`: capacidade de oito para 16/32 entradas somente após recorrência de expulsões, com reserva extra global limitada.
+- `a1f7a04`: blocos limpos preservados, folhas aninhadas agrupadas e BDA apenas sobre buffers já residentes, com fallback coerente e ordem original dos slots.
+- As três revisões individuais usaram `[skip ci]` e não iniciaram workflows.
+- A primeira seleção que delegava blocos já limpos foi recusada por regressão em benchmark host. O lote preserva o caminho limpo existente e exclui endereços diretos da delegação GPU após medir seu custo de miss.
+- Os testes de publicação usam cenários host que fortalecem o contrato; não estabelecem uma falha observada em gameplay.
+- Cinco suites host de materialização e nove módulos produzidos pelo compilador/emissor reais passaram. A revisão final exige ponteiro ancestral CPU e exclui folhas diretas, relight especial e endereços fora do domínio de identidade.
+- Nenhum novo ramo visual eliminado. CI combinado, APK assinado e comparação no aparelho têm etapas de verificação separadas.
+
+[Provas de implementação e limites](DEMONS_SRT_HYBRID_REVIEW.md).
+
 ## Build #802 — programa SRT e provas de intervalo
 
 - Base: core `251e6ea`, APK #801. Continuidade publicada em `e4f3c63`, `77d98fa` e `005de6a`, sem builds intermediárias.

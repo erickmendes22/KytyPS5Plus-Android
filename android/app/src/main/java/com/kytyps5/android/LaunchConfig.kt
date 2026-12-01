@@ -247,6 +247,9 @@ object LaunchArgs {
                     // Exact SRT replay: verify current CPU bytes and native ownership; no rebase.
                     "--env", "KYTY_SRT_MEMO=1",
                     "--env", "KYTY_DS_SRT_EXACT=1",
+                    // Nested shader-only SRT leaves reuse resident BDA buffers; CPU dependencies
+                    // and refused ownership proofs retain the coherent scalar path.
+                    "--env", "KYTY_DS_SRT_GPU_WORDS=1",
                     // DS regression #790: strictly serial materialization; no stage speculation.
                     "--env", "KYTY_DS_PIPE_STATE=1",
                     "--env", "KYTY_GPU_FAN=0",
