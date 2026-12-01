@@ -29,3 +29,5 @@ Clang ASan/UBSan passed. These do not establish Vulkan/runtime admission or
 FPS. #818 grouped mixed-SRT copy repair preserved. The formatted repeating
 copy producer 22e0328668b00aa3 still needs live inputs/format proof before
 CPU substitution; do not claim its waits eliminated.
+
+The trial marks the active resource-branch index and only the certified block 1 may refuse the live counter. The Android per-title switch Contador de dispatch na GPU controls KYTY_DS_DEFER_COUNTER (default on, independent of lead/mixed copies).

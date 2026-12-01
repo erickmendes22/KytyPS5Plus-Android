@@ -2536,6 +2536,7 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 				return 0;
 			}
 			const ScopedSpecializationSite site("branch");
+			if(m_runtime.current_resource_branch)*m_runtime.current_resource_branch=index;
 			uint32_t value = 0;
 			if ((m_runtime.read_specialization_memory || !m_program.capture_specialization_reads) &&
 			    predicate.Evaluate(m_program.control_flow[index].condition, value))
@@ -2569,6 +2570,7 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 			const auto& block = m_program.control_flow[index];
 			uint32_t condition = 0;
 			const ScopedSpecializationSite site("branch");
+			if(m_runtime.current_resource_branch)*m_runtime.current_resource_branch=index;
 			if (!block.condition.IsEmpty() &&
 			    (m_runtime.read_specialization_memory != nullptr || !m_program.capture_specialization_reads) &&
 			    predicate.Evaluate(block.condition, condition)) {

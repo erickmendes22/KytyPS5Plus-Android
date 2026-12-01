@@ -766,10 +766,11 @@ static TextureDescEntry ComputeTextureDesc(const ShaderRecompiler::IR::ImageReso
 const char* DeferredDsCounterRefusal(RenderContext& context,
         const ShaderRecompiler::IR::CompiledShaderInfo& program,
         const ShaderRecompiler::IR::ResourceSnapshot& snapshot,uint64_t counter) {
-    using namespace DemonsCounterGate;
     using namespace ShaderRecompiler::IR;
+    using CounterRange=DemonsCounterGate::Range;
+    using DemonsCounterGate::Overlaps;
     auto& cache=context.GetBufferCache();auto& images=context.GetTextureCache();
-    if(program.shader_hash!=Shader||program.stage!=ShaderType::Compute||program.has_address_writes||
+    if(program.shader_hash!=DemonsCounterGate::Shader||program.stage!=ShaderType::Compute||program.has_address_writes||
        program.info.bda_writes||program.info.uses_dma||program.info.uses_gds||
        snapshot.native_srt||!snapshot.bindless_heaps.empty()||
        snapshot.uniform_fill.kind!=UniformFillKind::None||
@@ -777,12 +778,12 @@ const char* DeferredDsCounterRefusal(RenderContext& context,
         return "unsupported_program";
     counter=Kernel::AddressFold::Fold(counter);
     bool counter_bound=false;
-    const auto overlaps_read=[&](Range range){
+    const auto overlaps_read=[&](CounterRange range){
         for(auto [address,size]:snapshot.specialization_reads)
             if(Overlaps(range,{Kernel::AddressFold::Fold(address),size}))return true;
         return false;
     };
-    std::vector<Range> buffer_ranges;
+    std::vector<CounterRange> buffer_ranges;
     for(size_t i=0;i<program.info.buffers.size();++i){
         const auto& b=program.info.buffers[i];
         if(b.descriptor_index==UINT32_MAX)continue;
@@ -794,7 +795,7 @@ const char* DeferredDsCounterRefusal(RenderContext& context,
         if(size&&d.Stride()==0&&d.OutOfBounds()==2&&!b.scalar)
             size=std::max(size,uint64_t{b.max_byte_extent});
         if(!address||!size)continue; // exactly the already validated null binding
-        const Range range{address,size};
+        const CounterRange range{address,size};
         if(!range.Valid()||d.Type()!=0||d.NumRecords()==UINT32_MAX||size>256ull*1024*1024||
            !Libs::LibKernel::Memory::IsMappedRange(d.Base48(),size)||
            cache.HasPendingBackingPublication(address,size)||images.HasCachedImageOverlap(address,size))
@@ -817,7 +818,7 @@ const char* DeferredDsCounterRefusal(RenderContext& context,
         // before calling this routine: the normal descriptor decoder already
         // validated them. It performs no cache mutation.
         const auto desc=ComputeTextureDesc(resource,d).desc;
-        const Range range{desc.info.data.address,desc.info.data.size};
+        const CounterRange range{desc.info.data.address,desc.info.data.size};
         if(!range.Valid()||!images.CanPreserveDeferredImage(desc))return "image_owner";
         if(resource.written&&(overlaps_read(range)||std::ranges::any_of(buffer_ranges,[&](auto b){return Overlaps(range,b);})))
             return "image_write_alias";

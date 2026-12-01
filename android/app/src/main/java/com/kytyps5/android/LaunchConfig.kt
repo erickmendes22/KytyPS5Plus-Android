@@ -103,6 +103,7 @@ object LaunchArgs {
         projectSrt: Boolean = false,
         scalarReadback: Boolean = false,
         readbackLead: Boolean = true,
+        deferCounterGate: Boolean = true,
     ): Array<String> =
         arrayOf(
             FLAG_GAME, gamePath,
@@ -256,6 +257,7 @@ object LaunchArgs {
                     "--env", "KYTY_DS_SRT_PROJECT_USER_DATA=" + if (projectSrt) "1" else "0",
                     "--env", "KYTY_DS_SCALAR_READBACK=" + if (scalarReadback) "1" else "0",
                     "--env", "KYTY_DS_READBACK_LEAD=" + if (readbackLead) "1" else "0",
+                    "--env", "KYTY_DS_DEFER_COUNTER=" + if (deferCounterGate) "1" else "0",
                     "--env", "KYTY_DS_SRT_EXACT=1",
                     "--env", "KYTY_DS_NATIVE_SRT_SNAPSHOT=" + if (nativeSrtSnapshot) "1" else "0",
                     // DS regression #790: strictly serial materialization; no stage speculation.

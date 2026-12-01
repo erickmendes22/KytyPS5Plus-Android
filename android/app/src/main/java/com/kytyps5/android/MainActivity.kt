@@ -717,6 +717,7 @@ class MainActivity : Activity() {
             projectSrt = perGame.projectSrt,
             scalarReadback = perGame.scalarReadback,
             readbackLead = perGame.readbackLead,
+            deferCounterGate = perGame.deferCounterGate,
             nativeSrtSnapshot = options.env.find { it.key == "KYTY_DS_NATIVE_SRT_SNAPSHOT" }
                 ?.let { it.value == "1" } ?: true,
         )

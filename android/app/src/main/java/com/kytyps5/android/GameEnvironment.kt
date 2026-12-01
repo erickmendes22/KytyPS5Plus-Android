@@ -43,6 +43,7 @@ object GameEnvironment {
         "KYTY_DS_SRT_PROJECT_USER_DATA",
         "KYTY_DS_SCALAR_READBACK",
         "KYTY_DS_READBACK_LEAD",
+        "KYTY_DS_DEFER_COUNTER",
         "KYTY_DS_NATIVE_SRT_SNAPSHOT",
     )
 

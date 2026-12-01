@@ -593,6 +593,7 @@ struct PipelineCache::ProgramCache {
 			struct State {
 				DemonsCounterGate::Trial trial;
 				uint64_t refused_address=0,refused_bytes=0;
+				uint32_t current_branch=UINT32_MAX;
 				static bool Read(void* ptr,uint64_t addr,std::span<uint32_t> values){
 					auto& s=*static_cast<State*>(ptr);
 					const bool ok=M::TryReadCleanShaderResourceRunBacking(addr,values.data(),values.size_bytes());
@@ -601,7 +602,7 @@ struct PipelineCache::ProgramCache {
 				}
 				static bool Branch(void* ptr,uint64_t addr,std::span<uint32_t> values){
 					auto& s=*static_cast<State*>(ptr);
-					if(addr==s.trial.address&&values.size()==1&&s.trial.Defer(true,addr,4,M::CanCaptureNativeShaderWord(addr)))
+					if(s.current_branch==1&&addr==s.trial.address&&values.size()==1&&s.trial.Defer(true,addr,4,M::CanCaptureNativeShaderWord(addr)))
 						return false; // unknown, not zero or last frame's value
 					return Read(ptr,addr,values);
 				}
@@ -609,6 +610,7 @@ struct PipelineCache::ProgramCache {
 			auto trial=runtime;trial.userdata=&state;
 			trial.read_memory=State::Read;trial.read_specialization_memory=State::Read;
 			trial.read_clean_memory=State::Read;trial.read_branch_memory=State::Branch;
+			trial.current_resource_branch=&state.current_branch;
 			trial.read_clean_run=nullptr;trial.read_scalar_run=nullptr;
 			trial.read_completed_ordinary=nullptr;trial.capture_native_srt=nullptr;
 			trial.native_words=nullptr;trial.can_native_word=nullptr;

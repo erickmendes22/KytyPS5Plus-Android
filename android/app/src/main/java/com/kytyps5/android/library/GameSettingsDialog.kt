@@ -104,6 +104,10 @@ class GameSettingsDialog(
             text = "Antecipar produtores de downloads PM4 (experimental)"
             isChecked = current.readbackLead
         }
+        val deferCounterGate = Switch(activity).apply {
+            text = "Contador de dispatch na GPU (experimental)"
+            isChecked = current.deferCounterGate
+        }
         val dsResolution = spinner(listOf(
             "Original do jogo",
             "WantsPerf: 900p interno / 1080p apresentação",
@@ -231,6 +235,8 @@ class GameSettingsDialog(
                 addView(scalarReadback)
                 addView(readbackLead)
                 addView(label("Aprende leituras lentas de DISPATCH_INDIRECT e envia o produtor mais cedo; conserva as esperas necessárias. Desligue para comparar.", secondary = true))
+                addView(deferCounterGate)
+                addView(label("Evita a espera CPU do contador quando os recursos e a propriedade da memória são comprovados. Desligue para comparar.", secondary = true))
                 addView(label("Resolução interna do jogo", bold = true))
                 addView(dsResolution)
                 addView(label("720p experimental altera dois pontos verificados do executável 1.07 apenas em RAM; mantém a apresentação e a interface do WantsPerf. Configs originais preservadas.", secondary = true))
@@ -297,6 +303,7 @@ class GameSettingsDialog(
                         projectSrt = projectSrt.isChecked,
                         scalarReadback = scalarReadback.isChecked,
                         readbackLead = readbackLead.isChecked,
+                        deferCounterGate = deferCounterGate.isChecked,
                         demonsSouls1080p = titleId.equals("PPSA01341", ignoreCase = true) && dsResolution.selectedItemPosition != 0,
                         demonsSouls720p = titleId.equals("PPSA01341", ignoreCase = true) && dsResolution.selectedItemPosition == 2,
                         demonsSoulsLitePostFx = titleId.equals("PPSA01341", ignoreCase = true) && dsLitePostFx.isChecked,
