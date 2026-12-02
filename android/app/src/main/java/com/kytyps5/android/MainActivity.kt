@@ -721,6 +721,14 @@ class MainActivity : Activity() {
             omitEmptyCompute = perGame.omitEmptyCompute,
             omitPixel = perGame.omitPixel,
             srtBatchCompare = perGame.srtBatchCompare,
+            srtDirectBatch = perGame.srtDirectBatch,
+            srtExactBufferRebase = perGame.srtExactBufferRebase,
+            srtRootReplay = perGame.srtRootReplay,
+            srtObservedUserData = perGame.srtObservedUserData,
+            pm4EmptyOwner = perGame.pm4EmptyOwner,
+            pm4ExactWriterTicks = perGame.pm4ExactWriterTicks,
+            srtLocalDirtyEpoch = perGame.srtLocalDirtyEpoch,
+            guestWriteWait = perGame.guestWriteWait,
             nativeSrtSnapshot = options.env.find { it.key == "KYTY_DS_NATIVE_SRT_SNAPSHOT" }
                 ?.let { it.value == "1" } ?: true,
         )

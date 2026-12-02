@@ -323,6 +323,8 @@ void ResourceMemo::Forget(uint32_t index) {
 		m_index.erase(found);
 	}
 	entry.key.clear();
+	entry.observed_key.Clear();
+	if (m_observed_last_slot == index) m_observed_last_slot = NoSlot;
 	entry.referenced = false;
 	entry.clean_retry = 0;
 	entry.clean_refusals = 0;
@@ -343,13 +345,29 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	const bool exact = runtime.read_clean_memory != nullptr;
 	const bool retain = exact && output == Output::Retain;
 	const bool rebase = !exact && g_rebase.load(std::memory_order_relaxed);
+	static const bool exact_buffer_rebase = [] {
+		const char* v = std::getenv("KYTY_DS_SRT_EXACT_BUFFER_REBASE");
+		return v && v[0] == '1' && v[1] == '\0';
+	}();
+	static const bool exact_root_replay = [] {
+		const char* v = std::getenv("KYTY_DS_SRT_ROOT_REPLAY");
+		return v && v[0] == '1' && v[1] == '\0';
+	}();
+	static const bool observed_user_data = [] {
+		const char* v = std::getenv("KYTY_DS_SRT_OBSERVED_USER_DATA");
+		return v && v[0] == '1' && v[1] == '\0';
+	}();
 	if (!m_classified || rebase != m_rebase || exact != m_exact) {
 		m_classes    = rebase ? ClassifyUserData(plan) : UserDataClasses {};
+		if (exact && exact_buffer_rebase) m_exact_buffer_bases.Compile(plan);
+		if (exact && exact_root_replay) m_exact_root.Compile(plan);
 		m_classified = true;
 		m_rebase     = rebase;
 		m_exact      = exact;
 		m_exact_attempts = m_exact_hits = m_exact_cooldown = 0;
 		m_exact_admission.Reset();
+		m_has_observed_keys = false;
+		m_observed_last_slot = NoSlot;
 		m_entries.clear();
 		m_index.clear();
 		m_hand = 0;
@@ -364,6 +382,8 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 				if (m_exact_hits == 0) {
 					m_entries.clear(); m_index.clear(); m_hand = 0;
 					m_exact_admission.Reset();
+					m_has_observed_keys = false;
+					m_observed_last_slot = NoSlot;
 				}
 			}
 			m_exact_attempts = m_exact_hits = 0;
@@ -387,17 +407,37 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		const auto used = plan.resource_user_data_mask & present;
 		if (used != present) user_data_mask = used;
 	}
+	const auto root_base = exact && exact_root_replay && runtime.project_exact_user_data &&
+	    runtime.read_memory != nullptr && runtime.compare_clean_batch != nullptr
+	    ? m_exact_root.Base(runtime.user_data) : uint64_t{0};
+	const bool root_rebase = root_base != 0;
+	const bool base_rebase = !root_rebase && exact && exact_buffer_rebase && runtime.project_exact_user_data &&
+	    runtime.read_memory != nullptr && m_exact_buffer_bases.EnabledFor(runtime.user_data);
+	if (base_rebase || root_rebase) {
+		const auto present = (uint64_t{1} << runtime.user_data.size()) - 1u;
+		user_data_mask = (user_data_mask & present) &
+		    ~(root_rebase ? m_exact_root.Mask() : m_exact_buffer_bases.Mask());
+	}
 	// Don't replay a snapshot/validation log made with a different host-only
 	// fill or control-dependency policy (direct and indirect can share a shader).
 	const uint32_t materialize_policy =
 	    (runtime.elide_invariant_guards && !plan.control_flow.empty() ? 1u : 0u) |
-	    (runtime.skip_uniform_fill && plan.uniform_fill.fill.words ? 2u : 0u);
+	    (runtime.skip_uniform_fill && plan.uniform_fill.fill.words ? 2u : 0u) |
+	    (base_rebase ? 4u : 0u) | (root_rebase ? 8u : 0u);
 	const ExactMemoKey exact_key {runtime.user_data, runtime.shader_base,
 	                             plan.resource_uses_dispatch_counts ? runtime.indirect_args_address : 0u,
 	                             plan.resource_uses_dispatch_counts ? runtime.workgroup_counts : std::span<const uint32_t>{},
 	                             user_data_mask, materialize_policy};
+	// The projected-key contract guarantees stable, caller-owned SGPRs.
+	// Do not combine this proof with either address-rebasing policy.
+	const bool observed_mode = observed_user_data && exact && !root_rebase && !base_rebase &&
+	    runtime.project_exact_user_data && runtime.read_memory && runtime.mapped &&
+	    runtime.user_data.size() < 64 && !runtime.native_words &&
+	    !runtime.current_resource_branch && plan.resource_tracking_complete &&
+	    plan.srt_plan_complete && plan.shader_hash != 0xbcbcc6ba1e68c974ull;
 	uint32_t slot = NoSlot;
-	const bool matches_retained_key = retain && last_output < m_entries.size() &&
+	bool observed_hit = false;
+	bool matches_retained_key = retain && last_output < m_entries.size() &&
 	                                  exact_key.Matches(m_entries[last_output].key);
 	if (matches_retained_key) {
 		slot = last_output;
@@ -411,6 +451,21 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 			slot = found->second;
 		}
 	}
+	if (slot == NoSlot && observed_mode && m_has_observed_keys) {
+		const auto matches_observed = [&](uint32_t i) {
+			return i < m_entries.size() && !m_entries[i].key.empty() &&
+			       m_entries[i].observed_key.Matches(exact_key);
+		};
+		// At most eight existing exact slots; no larger memo or new hash map.
+		if (matches_observed(m_observed_last_slot)) slot = m_observed_last_slot;
+		else for (uint32_t i = 0; i < m_entries.size(); ++i) {
+			if (i != m_observed_last_slot && matches_observed(i)) { slot = i; break; }
+		}
+		if (slot != NoSlot) {
+			observed_hit = true;
+			matches_retained_key = retain && last_output == slot;
+		}
+	}
 	if (slot != NoSlot) {
 		auto& entry = m_entries[slot];
 		if (entry.clean_retry != 0) {
@@ -420,22 +475,42 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		}
 		// Compile validation only on the first matching key that reads memory.
 		const bool memory_free = entry.log.complete && entry.log.entries.empty();
-		if (!memory_free && exact && runtime.read_clean_run != nullptr && !entry.clean_replay.compiled)
+		if (!memory_free && exact && (root_rebase || runtime.read_clean_run != nullptr) && !entry.clean_replay.compiled)
 			entry.clean_replay.Compile(entry.log);
 		bool refused = false;
-		if (memory_free || SrtReadLogMatches(entry.log, runtime, &entry.clean_replay,
-		                                    exact_key.IsProjected() ? &refused : nullptr)) {
+		const bool bases_valid = !base_rebase ||
+		    m_exact_buffer_bases.Validate(entry.snapshot, runtime.user_data);
+		bool log_matches = false;
+		const bool relocated = root_rebase && entry.root_base != root_base;
+		if (bases_valid) {
+			if (relocated) {
+				// Only the pure batch callback can validate a shifted log. Never
+				// fall through to the old addresses on a refusal or mismatch.
+				if (m_exact_root.Relocate(entry.clean_replay.batch, entry.root_base, root_base, m_relocated_batch)) {
+					const auto result = runtime.compare_clean_batch(m_relocated_batch, entry.log.values);
+					log_matches = result == ::Common::SrtBatchCompare::Result::Equal;
+					refused = result == ::Common::SrtBatchCompare::Result::Refused;
+				}
+			} else {
+				log_matches = memory_free || SrtReadLogMatches(entry.log, runtime, &entry.clean_replay,
+				                                             (exact_key.IsProjected() || observed_hit) ? &refused : nullptr);
+			}
+		}
+		if (log_matches) {
 			entry.clean_refusals = 0;
 			if (!matches_retained_key) {
 				snapshot       = entry.snapshot;
 				specialization = entry.specialization;
 			}
 			// The snapshot carries all user data, including words the walk did not read.
-			if (!exact || exact_key.IsProjected())
+			if (!exact || exact_key.IsProjected() || observed_user_data)
 				snapshot.user_data.assign(runtime.user_data.begin(), runtime.user_data.end());
-			const auto rebased = exact ? RebaseResult::Same : Rebase(plan, runtime, entry, snapshot);
+			const auto rebased = base_rebase
+			    ? (m_exact_buffer_bases.Apply(snapshot, runtime.user_data) ? RebaseResult::Patched : RebaseResult::Same)
+			    : exact ? (relocated ? RebaseResult::Patched : RebaseResult::Same) : Rebase(plan, runtime, entry, snapshot);
 			if (rebased != RebaseResult::Failed) {
 				if (retain) m_retained_slot = slot;
+				if (observed_hit) m_observed_last_slot = slot;
 				if (matches_retained_key) Bump(g_retained);
 				entry.referenced = true;
 				Bump(g_hits);
@@ -458,6 +533,9 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 				return MaterializeResources(plan, runtime, snapshot, specialization);
 			}
 		}
+		// An observed-key match may have a different full static hash.
+		// A failed validation cannot replace that entry under the new hash.
+		if (observed_hit) slot = NoSlot;
 	} else {
 		if (exact && !collect) {
 			Bump(g_cooldown_skips);
@@ -489,11 +567,12 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	bool ok = false;
 	{
 		m_log.max_value_bytes = exact ? 4096 : SrtReadLog::MaxValueBytes;
+		m_log.capture_exact_user_data = observed_mode;
 		const ScopedSrtReadLog scope(m_log, runtime, exact);
 		ok = MaterializeResources(plan, scope.Runtime(), snapshot, specialization);
 	}
 	if (!ok) return false;
-	if (!m_log.complete) {
+	if (!m_log.complete || (root_rebase && !m_exact_root.LogEligible(m_log, snapshot, root_base))) {
 		if (slot != NoSlot) Forget(slot);
 		return true;
 	}
@@ -522,6 +601,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	}
 	auto& entry = m_entries[slot];
 	entry.hash  = m_hash;
+	entry.root_base = root_base;
 	if (!keep_exact_key) entry.key = m_key;
 	// Changed bytes can keep precisely the same ordered access structure.
     // Reuse only that structure; the swapped log contains all current values.
@@ -532,6 +612,15 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	// An exact projected hit always emits user data from the current draw.
 	if (exact_key.IsProjected()) entry.snapshot.user_data.clear();
 	entry.specialization = specialization;
+	entry.observed_key.Clear();
+	if (observed_mode && entry.log.capture_exact_user_data && !snapshot.native_srt &&
+	    !snapshot.ds_transition_descriptor.captured) {
+		entry.observed_key.Compile(exact_key, entry.key, entry.log.exact_user_data_mask);
+		if (entry.observed_key.Valid()) {
+			m_has_observed_keys = true;
+			m_observed_last_slot = slot;
+		}
+	}
 	entry.referenced     = false;
 	entry.clean_refusals = 0;
 	if (retain) m_retained_slot = slot;

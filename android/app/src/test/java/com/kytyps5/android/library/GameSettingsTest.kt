@@ -9,6 +9,29 @@ import org.junit.Test
 
 class GameSettingsTest {
     @Test
+    fun dsPerformanceExperimentsRoundTripAndDefaultOff() {
+        val defaults = GameSettings.fromJson("{}")
+        assertFalse(defaults.srtDirectBatch)
+        assertFalse(defaults.srtExactBufferRebase)
+        assertFalse(defaults.srtRootReplay)
+        assertFalse(defaults.srtObservedUserData)
+        assertFalse(defaults.pm4EmptyOwner)
+        assertFalse(defaults.pm4ExactWriterTicks)
+        assertFalse(defaults.srtLocalDirtyEpoch)
+        assertFalse(defaults.guestWriteWait)
+        val enabled = GameSettings(
+            srtDirectBatch = true,
+            srtExactBufferRebase = true,
+            srtRootReplay = true,
+            srtObservedUserData = true,
+            pm4EmptyOwner = true,
+            pm4ExactWriterTicks = true,
+            srtLocalDirtyEpoch = true,
+            guestWriteWait = true,
+        )
+        assertEquals(enabled, GameSettings.fromJson(enabled.toJson()))
+    }
+    @Test
     fun matrixModeRoundTripsAndDefaultsToControl() {
         assertEquals(0, GameSettings.DEFAULT.demonsSoulsMatrix)
         for (mode in 0..8) {

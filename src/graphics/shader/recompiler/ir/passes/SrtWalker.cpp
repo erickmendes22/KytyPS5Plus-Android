@@ -135,8 +135,13 @@ void HostRead(uint64_t address, void* data, size_t size) {
 }
 
 void NoteUserDataRead(size_t index) {
-	// Exact keys already cover every retained GetUserData operand.
-	if (t_read_log != nullptr && t_read_log->merge_adjacent) t_read_log->NoteUserData(index);
+	if (!t_read_log) return;
+	if (t_read_log->merge_adjacent) {
+		t_read_log->NoteUserData(index);
+	} else if (t_read_log->capture_exact_user_data) {
+		if (index >= 64) t_read_log->complete = false;
+		else t_read_log->exact_user_data_mask |= uint64_t{1} << index;
+	}
 }
 
 bool LoggedSpecRead(void* userdata, uint64_t address, std::span<uint32_t> values) {
@@ -194,6 +199,7 @@ void SrtReadLog::Clear() {
 	entries.clear();
 	values.clear();
 	user_data_words.clear();
+	exact_user_data_mask = 0;
 	last_entry.fill(NoEntry);
 	complete = true;
 }
@@ -350,6 +356,7 @@ void SetSrtHostRead(SrtHostRead read) {
 SrtRuntime SrtReadCapture::ObservedRuntime() {
 	auto runtime = m_source;
 	runtime.userdata = this;
+	runtime.read_direct_batch = nullptr;
 	const bool extended = ExtendedScalarRunsEnabled();
 	runtime.read_scalar_run = extended && m_source.read_scalar_run != nullptr ? ReadScalarRun : nullptr;
 	runtime.read_clean_run = extended && m_source.read_clean_run != nullptr ? ReadCleanRun : nullptr;
@@ -442,6 +449,7 @@ void SrtReadCapture::ObserveOrdinaryRead(const SrtRuntime& runtime, uint64_t add
 SrtRuntime CleanRuntime(SrtRuntime runtime) {
 	runtime.read_scalar_run = nullptr;
 	runtime.read_clean_run = nullptr;
+	runtime.read_direct_batch = nullptr;
 	runtime.read_memory = runtime.read_specialization_memory != nullptr
 	                          ? runtime.read_specialization_memory
 	                          : +[](void*, uint64_t, std::span<uint32_t>) { return false; };
@@ -451,6 +459,7 @@ SrtRuntime CleanRuntime(SrtRuntime runtime) {
 SrtRuntime BranchRuntime(SrtRuntime runtime) {
 	runtime.read_scalar_run = nullptr;
 	runtime.read_clean_run = nullptr;
+	runtime.read_direct_batch = nullptr;
 	EXIT_IF(runtime.read_branch_memory == nullptr);
 	runtime.read_memory                = runtime.read_branch_memory;
 	runtime.read_specialization_memory = runtime.read_branch_memory;
@@ -2226,6 +2235,64 @@ bool SrtWalker::EvaluateDescriptor(uint32_t source, DescriptorValue& result) {
 	return true;
 }
 
+// The entire plan is independent ordinary reads rooted in current SGPRs.
+// No memo, output, or log mutation before the pure backing read succeeds.
+bool SrtWalker::RefreshDirectBatch(std::vector<uint32_t>& flat) {
+    using namespace ::Common::DirectSrtBatch;
+    using Perf=::Libs::Graphics::UfcPerf::FastPath;
+    const auto& reads=m_program.srt_reads;
+    const auto& direct=m_program.srt_direct_reads;
+    if (!m_runtime.read_direct_batch || !m_runtime.read_clean_run || !m_runtime.read_memory ||
+        !m_runtime.mapped || m_clean_evaluator || !m_active_mask.IsEmpty() || m_runtime.native_words ||
+        !m_program.control_flow.empty() || reads.size()<8 || reads.size()>MaxWords ||
+        direct.size()!=reads.size() || m_program.evaluation_value_count>4096 ||
+        !SrtReadCapture::CanBatchOrdinaryReads(m_runtime) || SrtReadCapture::CapturesOrdinaryReads(m_runtime)) return false;
+    // Long runs already use the old wide reader efficiently. Do not build a
+    // second plan for them merely to save a backing-map lock.
+    if (!HasFragmentedRuns(std::span(direct))) return false;
+    Plan plan;
+    std::array<uint64_t,64> used{};
+    for (size_t i=0;i<reads.size();++i) {
+        const auto& d=direct[i];
+        if (!d.inst || d.user_pair==UINT32_MAX || size_t(d.user_pair)+1>=m_runtime.user_data.size() ||
+            d.result_slot>=m_program.evaluation_value_count || reads[i].flat_offset>=reads.size() ||
+            (used[d.result_slot/64]&(uint64_t{1}<<(d.result_slot%64)))) return false;
+        used[d.result_slot/64]|=uint64_t{1}<<(d.result_slot%64);
+        if (d.result_slot<m_context.values.size() &&
+            (m_context.values[d.result_slot].generation&~uint64_t{3})==m_context.generation) return false;
+        const auto base=(uint64_t{m_runtime.user_data[d.user_pair+1]}<<32u|m_runtime.user_data[d.user_pair])&AddressMask;
+        uint64_t address=0;
+        if (base<GUEST_MEMORY_MIN || !AddSignedAddress(base&~uint64_t{3},d.relative,address) ||
+            !plan.Add(address)) return false;
+    }
+    if (!plan.Worthwhile()) return false;
+    ::Libs::Graphics::UfcPerf::NoteFastPath(Perf::DirectBatchAttempts);
+    std::array<uint32_t,MaxWords> words;
+    if (!m_runtime.read_direct_batch(plan,std::span(words).first(plan.words))) return false;
+    m_context.values.resize(m_program.evaluation_value_count);
+    flat.resize(reads.size());
+    for (size_t i=0;i<reads.size();++i) {
+        const auto& d=direct[i];
+        NoteUserDataRead(d.user_pair);NoteUserDataRead(d.user_pair+1);
+        m_context.values[d.result_slot]={words[i],m_context.generation};
+        flat[reads[i].flat_offset]=words[i];
+    }
+    // Preserve narrow <=64-byte log format and original semantic access order.
+    if (t_read_log) for (size_t i=0;i<reads.size();) {
+        size_t n=1;
+        while (i+n<reads.size() && n<16 && direct[i+n].user_pair==direct[i].user_pair &&
+               plan.addresses[i+n]==plan.addresses[i]+4u*n &&
+               (plan.addresses[i]>>12u)==(plan.addresses[i+n]>>12u)) ++n;
+        LogAccess(SrtReadLog::Kind::Mapped,plan.addresses[i],nullptr,4u*n,true);
+        LogAccess(SrtReadLog::Kind::Ordinary,plan.addresses[i],words.data()+i,4u*n,true);
+        i+=n;
+    }
+    ::Libs::Graphics::UfcPerf::NoteFastPath(Perf::DirectBatchAdmitted);
+    ::Libs::Graphics::UfcPerf::NoteFastPath(Perf::DirectBatchWords,plan.words);
+    ::Libs::Graphics::UfcPerf::NoteFastPath(Perf::DirectBatchGroups,plan.group_count);
+    return true;
+}
+
 // Keep the large temporary interval outside the ordinary refresh stack frame.
 size_t SrtWalker::RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot,
                                 size_t count, size_t& attempted) {
@@ -2493,6 +2560,7 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 	auto& active = m_scratch.active_sources;
 	if (m_program.control_flow.empty()) {
 		active.clear();
+		if (m_runtime.read_direct_batch && RefreshDirectBatch(flat)) return true;
 		flat.resize(m_program.srt_reads.size());
 		return refresh_sequence(m_program.srt_reads.size(), [](size_t i) { return uint32_t(i); });
 	}

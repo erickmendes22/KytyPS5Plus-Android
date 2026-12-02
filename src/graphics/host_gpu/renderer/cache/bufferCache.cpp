@@ -649,6 +649,24 @@ BufferCache::ProbeRayWrite BufferCache::LastGeometryInputWrite(uint64_t address)
 	return m_geometry_input_writes[(address-DemonsDominantGeometry::CountInputAddress)/4];
 }
 
+namespace {
+bool ExactWriterTicksEnabled() {
+    static const bool enabled = [] {
+        const char* v = std::getenv("KYTY_DS_PM4_EXACT_WRITER_TICKS");
+        return v && v[0] == '1' && v[1] == '\0';
+    }();
+    return enabled;
+}
+} // namespace
+
+bool BufferCache::LocalDirtyProofEnabled() {
+    static const bool enabled = [] {
+        const char* v = std::getenv("KYTY_DS_SRT_LOCAL_DIRTY_EPOCH");
+        return v && v[0] == '1' && v[1] == '\0';
+    }();
+    return enabled;
+}
+
 void BufferCache::StampPendingWritesSlow() {
 	const auto tick = m_scheduler.CurrentTick();
 	for (const auto& [begin, end]: m_pending_writes) {
@@ -659,11 +677,17 @@ void BufferCache::StampPendingWritesSlow() {
 	constexpr size_t PruneThreshold = 4096;
 	if (m_write_ticks.size() > PruneThreshold) {
 		const auto known = m_scheduler.GetMasterSemaphore().KnownGpuTick();
-		std::erase_if(m_write_ticks, [known](const auto& entry) { return entry.second.tick <= known; });
+		if (ExactWriterTicksEnabled()) m_writer_prune.Prune(m_write_ticks, known);
+		else std::erase_if(m_write_ticks, [known](const auto& entry) { return entry.second.tick <= known; });
 	}
 }
 
 void BufferCache::SetWriteTick(uint64_t begin, uint64_t end, uint64_t tick) {
+	if (ExactWriterTicksEnabled()) {
+		m_writer_prune.NoteWrite(tick);
+		OverlayExactWriterTick(m_write_ticks, begin, end, tick);
+		return;
+	}
 	if (const auto exact = m_write_ticks.find(begin);
 	    exact != m_write_ticks.end() && exact->second.end == end) {
 		exact->second.tick = tick;
@@ -1284,16 +1308,30 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 		     "addr=0x%016" PRIx64 " size=0x%016" PRIx64 "\n",
 		     vaddr, size);
 	}
-	if (!is_write && !GuestGpu::IsGpuThread() && g_guest_read_wait.load(std::memory_order_relaxed)) {
-		// The download below waits for the bytes' GPU writer on the GPU thread, which then stops
-		// translating the guest's other command buffers for as long (~20 ms per fault on Astro
-		// Bot's 0x0555f41000). Wait for that writer here instead; the download then finds it
-		// complete. A newer writer in between is waited for again (or, after a few rounds, by
-		// the download as before).
+	// Independent opt-in: allow the faulting CPU writer to wait outside PM4 too.
+	// This is only a scheduling hint. The final synchronous callback below still
+	// finds the current owner, downloads every dirty byte, and claims the page
+	// for the CPU. Never grant write access during preflight.
+	static const bool guest_write_wait = [] {
+		const char* value = std::getenv("KYTY_DS_GUEST_WRITE_WAIT");
+		return value && value[0] == '1' && value[1] == '\0';
+	}();
+	if (!GuestGpu::IsGpuThread() &&
+	    (is_write ? guest_write_wait && m_targeted_readback :
+	                g_guest_read_wait.load(std::memory_order_relaxed))) {
+		// A newer writer in between is checked again. Bound the speculative
+		// waits and keep the original download as the authoritative fallback.
 		auto& gpu = m_scheduler.Context().GetGpu();
 		for (int round = 0; round < 3; ++round) {
 			uint64_t writer = 0;
-			gpu.SendCommandSync([this, vaddr, size, &writer] { writer = PrepareGuestRead(vaddr, size); });
+			gpu.SendCommandSync([this, vaddr, size, is_write, &writer] {
+				if (is_write) {
+					if (GpuPipeline::Enabled() || GpuPipeline::BackIfCreated() != nullptr ||
+					    !IsRegionRegistered(vaddr, size)) return;
+					StampPendingWrites();
+				}
+				writer = PrepareGuestRead(vaddr, size);
+			});
 			if (writer == 0) {
 				break;
 			}
@@ -1865,8 +1903,11 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 	if (is_written) {
 		{
 			const std::unique_lock lock(m_gpu_modified_mutex);
-			if (m_gpu_modified_ranges.AddIfChanged(vaddr, size))
-				m_dirty_gap_epoch = s_dirty_gap_epoch.fetch_add(1, std::memory_order_relaxed);
+			if (m_gpu_modified_ranges.AddIfChanged(vaddr, size)) {
+				const auto epoch = s_dirty_gap_epoch.fetch_add(1, std::memory_order_relaxed);
+				if (LocalDirtyProofEnabled()) m_local_dirty_epoch.Expand(vaddr, size, epoch);
+				m_dirty_gap_epoch = epoch;
+			}
 			m_gpu_dirty_generation.fetch_add(1, std::memory_order_release);
 		}
 		if (m_walk_journal != nullptr) {

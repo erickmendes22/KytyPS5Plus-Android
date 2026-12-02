@@ -13,6 +13,7 @@
 #include "kernel/addressFold.h"
 
 #include "common/alignment.h"
+#include "common/emptyOwnerRangeMemo.h"
 #include "common/assert.h"
 #include "common/emulatorConfig.h"
 #include "common/logging/log.h"
@@ -3657,13 +3658,35 @@ bool TextureCache::IsRegionRegistered(uint64_t address, uint64_t size) {
 bool TextureCache::IsRegionGpuModified(uint64_t address, uint64_t size) {
 	address = Kernel::AddressFold::Fold(address); // guest -> host (kernel/addressFold.h)
 	if (!GuestRange {address, size}.Valid()) return false;
+	static const bool fast = [] {
+		const char* v = std::getenv("KYTY_DS_PM4_EMPTY_OWNER");
+		return v && v[0] == '1' && v[1] == '\0';
+	}();
+	// Cache only topology, not GPU dirty state. Even a clean registered
+	// image may become a writer without a registration epoch change.
+	const bool cacheable = fast && size <= 16 * 1024 * 1024;
+	thread_local Common::EmptyOwnerRangeMemo empty_owners;
+	if (cacheable) {
+		const auto epoch = m_image_registration_epoch.load(std::memory_order_acquire);
+		if (size <= 4096 && address % 4096 + size <= 4096) {
+			const auto& hint = EmptyPageHint(address / 4096);
+			if (hint.page == address / 4096 && hint.epoch == epoch) return false;
+		}
+		if (empty_owners.Contains(epoch, address, size)) return false;
+	}
 	std::scoped_lock lock {m_lock};
 	const auto images = FindImagesInRegion(address, size, false);
+	bool has_owner = false;
 	for (const auto id: images) {
 		const auto* image = m_slot_images.try_get(id);
-		if (image != nullptr && image->registered && image->IsGpuModified()) {
-			return true;
+		if (image != nullptr && image->registered) {
+			has_owner = true;
+			if (image->IsGpuModified()) return true;
 		}
+	}
+	if (cacheable && !has_owner) {
+		empty_owners.Remember(m_image_registration_epoch.load(std::memory_order_relaxed),
+		                      address, size);
 	}
 	return false;
 }
