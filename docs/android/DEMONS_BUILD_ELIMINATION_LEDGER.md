@@ -4,7 +4,44 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## APK corretivo após 69a844e
+## APK de aquisição do 0x15 após a #893
+
+- Testemunha: `7cbb6b7bf8165d80`, `0x20ed7ff50`, quatro bytes. A
+  coleta usa o mesmo caminho de jogo que reproduziu a espera. Reserva
+  a ISA do consumidor, registra até quatro leituras lentas no log
+  normal e compara o DWORD publicado com o certificado quando a
+  identidade, o mapeamento e a autoria por byte correspondem.
+- GCC e Clang passaram os controles de seleção, limite, colisão
+  de escritor e zero válido. A validação do ZIP exercitou igualdade,
+  divergência, bytecode incompleto, sessão anterior e referência sem
+  autoria. O comparador é `tools/demons_dispatch_read_replay.py`.
+- Aguardando execução no aparelho. Se a ISA mostrar uso exclusivo no
+  shader, validar cópia nativa com a mesma versão. Se o valor decidir
+  um binding ou branch no host, reproduzir essa decisão antes de
+  propor a troca de caminho. Nenhuma espera nova eliminada nesta revisão.
+
+## APK #893 / 09a2b22
+
+- Captura `175944`, SHA-256 `265e1bc048d68301991e150c51dee48e869880fc6fd27e68db67b45693d7abe1`.
+  Nas seis janelas finais, 133 flips em 31,338 s, 235,62 ms/flip.
+  Recupera 40,79 ms/flip frente à #891 e fica 21,78 ms/flip atrás de
+  `cb3877d` no recorte. O maior contador de refusas registrado passa
+  de 16.777.216 a 2.048. Contadores em potências de dois são limites
+  inferiores, não totais finais.
+- 0x2D e 0x16 ficam abaixo de 0,03 ms/flip no recorte. Nenhum ramo
+  completo de download foi eliminado. A espera mais cara é a leitura
+  de 4 bytes do 0x15, 21,87 ms/flip atribuídos ao mesmo shader/endereço.
+  A captura delimita a aresta sem fornecer o uso SSA ou a autoria
+  completa. A aquisição de ISA começa com o modo F da #893.
+- APK assinado e revisão nativa verificada no
+  [CI #893](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46964036456).
+- A captura seguinte `182219` (SHA-256
+  `bb295496815b50c525b1fdd67b80ace2d2ce6671a8756052f5b353440bdea1ef`)
+  confirma a espera no log anterior (172 chamadas em toda a sessão;
+  17,37 ms/flip nas seis janelas finais). A sessão F não executou o
+  caso amostrado e não exportou a ISA desse shader. Nenhum novo
+  ramo foi eliminado. O instrumento local prepara a aquisição
+  na sessão Normal, sem nova espera ou publicação.
 
 - A captura `164616` registrou mais de 16,7 milhões de recusas de prova
   exata. Em GCC e Clang, 16.777.216 leituras limpas por caminho passaram
@@ -13,10 +50,6 @@ Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 - A materialização do sampler único preservou o binding nativo e reutilizou
   o memo sem expulsões no replay. Em Vulkan, 36 resultados e 48 canários
   passaram para os produtores de 180 e 796 DWORDs.
-- Aguardando captura Android. Na mesma cena e configuração, a queda das
-  recusas acompanhada de menor tempo por flip confirma a correção de custo.
-  Se as recusas caírem sem reduzir o tempo por flip, seguir a espera ou o
-  custo de PM4 ainda registrado na janela comparável.
 
 ## #891 / 86d1709, resultado no Android
 

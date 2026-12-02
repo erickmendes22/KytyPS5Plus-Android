@@ -227,6 +227,9 @@ bool ReadShaderCleanReplay(void*, uint64_t address, std::span<uint32_t> values) 
 bool ReadShaderScalarMemory(void*, uint64_t address, std::span<uint32_t> values) {
 	if (values.empty()) return true; // an empty scalar read is a successful no-op
 	const bool coherent = DsCoherentSrtEnabled() && GuestGpu::IsGpuThread();
+	const bool collect = address == DemonsSrtHot::DispatchReadAddress && coherent && DemonsSrtHot::Enabled() &&
+	    DemonsSrtHot::BeginDispatchRead(Common::PerfStats::CurrentTraceShader(),
+	        Common::PerfStats::CurrentPm4Opcode(), address, values.size_bytes());
 	const bool ok = coherent
 	    ? Libs::LibKernel::Memory::TryReadShaderResourceBacking(
 	          address, values.data(), values.size_bytes(), true,
@@ -243,6 +246,21 @@ bool ReadShaderScalarMemory(void*, uint64_t address, std::span<uint32_t> values)
 				                 n, address, values.size_bytes());
 			}
 		}
+	}
+	if (collect && DemonsSrtHot::FinishDispatchRead()) {
+		const auto& read = DemonsSrtHot::dispatch_read;
+		const auto& candidate = read.candidate;
+		std::string sgprs;
+		for (const auto word: DemonsSrtHot::dispatch_user_data) sgprs += fmt::format("{:08x},", word);
+		Log::WriteToConsoleAndLog(fmt::format(
+		    "[DS_SRT_DISPATCH_READ] shader={:016x} opcode=0x15 address=0x{:x} bytes=4 "
+		    "read_ok={} word={:08x} writer_tick={} reader_tick={} covered={} ns={} "
+		    "candidate={:016x} candidate_tick={} begin=0x{:x} size={} ambiguous={} "
+		    "reference_available={} reference={:08x} sgprs={}\n",
+		    DemonsSrtHot::DispatchReadShader, address, ok, values.front(),
+		    read.writer_tick, read.reader_tick, read.covered, read.elapsed_ns,
+		    candidate.writer, candidate.tick, candidate.begin, candidate.size, candidate.ambiguous,
+		    read.reference_available, read.reference, sgprs));
 	}
 	return true;
 }
@@ -1240,9 +1258,11 @@ struct PipelineCache::ProgramCache {
 		// graphics hashes in F instead of the old sample-only allowlist.
 		const auto [label, stage_name] = StageLabels(stage);
 		if(DemonsSrtHot::Enabled()&&DemonsSrtHot::WantCode(params.hash)){
-			static thread_local std::array<uint64_t,16> dumped{};
-			if(std::ranges::find(dumped,params.hash)==dumped.end())
-			if(auto it=std::ranges::find(dumped,uint64_t{0});it!=dumped.end()){
+			static thread_local std::array<uint64_t,17> dumped{};
+			const auto quota = params.hash == DemonsSrtHot::DispatchReadShader
+			    ? std::span(dumped).first(1) : std::span(dumped).subspan(1);
+			if(std::ranges::find(quota,params.hash)==quota.end())
+			if(auto it=std::ranges::find(quota,uint64_t{0});it!=quota.end()){
 				*it=params.hash;
 				const auto raw=std::as_bytes(std::span{params.code});
 				Log::WriteToConsoleAndLog(fmt::format("[DS_SRT_GUEST] shader={:016x} stage={} bytes={} captured={}\n",
@@ -1268,6 +1288,19 @@ struct PipelineCache::ProgramCache {
 			TraceShaderScope(const TraceShaderScope&)            = delete;
 			TraceShaderScope& operator=(const TraceShaderScope&) = delete;
 		} trace_shader {params.hash};
+		struct DispatchInputScope {
+			bool active;
+			std::span<const uint32_t> previous;
+			DispatchInputScope(uint64_t hash, std::span<const uint32_t> sgprs)
+			    : active(hash == DemonsSrtHot::DispatchReadShader &&
+			             DemonsSrtHot::dispatch_read_reports < DemonsSrtHot::DispatchReadBudget) {
+				if (active) {
+					previous = DemonsSrtHot::dispatch_user_data;
+					DemonsSrtHot::dispatch_user_data = sgprs;
+				}
+			}
+			~DispatchInputScope() { if (active) DemonsSrtHot::dispatch_user_data = previous; }
+		} dispatch_input {params.hash, user_data};
 		lookup_key.stage           = stage;
 		lookup_key.hash            = params.hash;
 		lookup_key.user_data_count = params.user_data_count;

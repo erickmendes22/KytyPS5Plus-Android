@@ -319,6 +319,30 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 		if (profile_srt) {
 			exact_writer = WriterTick(vaddr, vaddr + size);
 			read_tick = m_scheduler.CurrentTick();
+			if (DemonsSrtHot::dispatch_read_pending && vaddr == DemonsSrtHot::DispatchReadAddress && size == 4) {
+				const bool copied_word = std::ranges::any_of(copies, [&](const auto& copy) {
+					const auto begin = buffer_address + copy.srcOffset;
+					return vaddr >= begin && copy.size >= size && vaddr - begin <= copy.size - size;
+				});
+				const bool covered = copied_word && HasExactWriterCoverage(
+				    m_write_ticks, m_pending_writes, read_tick, vaddr, vaddr + size, exact_writer);
+				uint32_t reference = 0;
+				bool reference_available = false;
+				const auto& candidate = DemonsSrtHot::dispatch_binding;
+				if (covered && !candidate.ambiguous && candidate.tick == exact_writer &&
+				    candidate.writer == ExactSmallProducer::Shader &&
+				    !m_scheduler.HasOutstandingPriorityOperations() && !HasPendingBackingPublication(vaddr, size) &&
+				    !IsRegionCpuModified(vaddr, size) && !m_texture_cache.HasCachedImageOverlap(vaddr, size)) {
+					const auto* record = m_exact_producer_reads.Find(vaddr, size);
+					ExactSmallProducer::MappingStamp mapping{};
+					reference_available = record && record->writer == exact_writer &&
+					    record->destination.address == candidate.begin && record->destination.bytes == candidate.size &&
+					    Libs::LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing, mapping.virtual_mapping) &&
+					    record->mapping == mapping && record->Word(vaddr, reference);
+				}
+				DemonsSrtHot::NoteDispatchRead(vaddr, size, exact_writer, read_tick, covered,
+				                              reference_available, reference);
+			}
 		}
 		if (m_targeted_readback) {
 			std::vector<std::pair<uint64_t, uint64_t>> ranges;
@@ -346,6 +370,7 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 					m_readback_lead.Observe(vaddr, size, writer, elapsed);
 				if (profile_srt) UfcPerf::NoteSrtSlowRead(m_readback_reader, vaddr, size,
 				    exact_writer, writer, read_tick, elapsed);
+				DemonsSrtHot::CompleteDispatchDownload(vaddr, size, elapsed);
 				Common::PerfStats::RecordReadback(
 				    Common::PerfStats::CurrentWaitSite(), m_readback_reader, vaddr, total_size,
 				    elapsed, lag, mode);
@@ -455,6 +480,7 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			const auto elapsed = static_cast<uint64_t>(Common::PerfStats::Detail::MonotonicNs() - start_ns);
 			if (profile_srt) UfcPerf::NoteSrtSlowRead(m_readback_reader, vaddr, size,
 			    exact_writer, writer, read_tick, elapsed);
+			DemonsSrtHot::CompleteDispatchDownload(vaddr, size, elapsed);
 			Common::PerfStats::RecordReadback(
 			    Common::PerfStats::CurrentWaitSite(), m_readback_reader, vaddr, total_size,
 			    elapsed, lag, Common::PerfStats::ReadbackMode::CopyFlush);

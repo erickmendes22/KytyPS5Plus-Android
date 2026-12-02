@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <span>
 #include <unordered_set>
 namespace Libs::Graphics::DemonsSrtHot {
 inline constexpr std::array<uint64_t,5> Consumers {
@@ -28,6 +29,51 @@ struct Reader {
     uint64_t address=0,writer=0,begin=0,size=0,tick=0;
     unsigned reports=0;bool measured=false,ambiguous=false;
 };
+// The normal-mode 0x15 witness. Its diagnostics do not grant admission to
+// any of the native SRT paths.
+inline constexpr uint64_t DispatchReadShader = 0x7cbb6b7bf8165d80ull;
+inline constexpr uint64_t DispatchReadAddress = 0x20ed7ff50ull;
+inline constexpr unsigned DispatchReadBudget = 4;
+
+struct DispatchReadEvidence {
+    Reader candidate;
+    uint64_t writer_tick = 0, reader_tick = 0, elapsed_ns = 0;
+    bool covered = false;
+    bool reference_available = false;
+    uint32_t reference = 0;
+};
+inline thread_local Reader dispatch_binding;
+inline thread_local DispatchReadEvidence dispatch_read;
+inline thread_local unsigned dispatch_read_reports = 0;
+inline thread_local bool dispatch_read_pending = false;
+inline thread_local std::span<const uint32_t> dispatch_user_data;
+
+inline bool BeginDispatchRead(uint64_t shader, uint32_t opcode, uint64_t address, uint64_t bytes) {
+    if (address != DispatchReadAddress || bytes != 4 || opcode != 0x15 ||
+        shader != DispatchReadShader || dispatch_read_pending ||
+        dispatch_read_reports >= DispatchReadBudget)
+        return false;
+    dispatch_read = {};
+    dispatch_read_pending = true;
+    return true;
+}
+inline void NoteDispatchRead(uint64_t address, uint64_t bytes, uint64_t writer, uint64_t reader,
+                             bool covered, bool reference_available = false, uint32_t reference = 0) {
+    if (!dispatch_read_pending || address != DispatchReadAddress || bytes != 4) return;
+    dispatch_read = {dispatch_binding, writer, reader, 0, covered, reference_available, reference};
+}
+inline void CompleteDispatchDownload(uint64_t address, uint64_t bytes, uint64_t elapsed_ns) {
+    if (dispatch_read_pending && address == DispatchReadAddress && bytes == 4 &&
+        dispatch_read.reader_tick != 0)
+        dispatch_read.elapsed_ns = elapsed_ns;
+}
+inline bool FinishDispatchRead() {
+    if (!dispatch_read_pending) return false;
+    dispatch_read_pending = false;
+    if (dispatch_read.elapsed_ns < 1'000'000) return false;
+    ++dispatch_read_reports;
+    return true;
+}
 // Seed observed addresses only for diagnostic provenance, never correctness.
 inline thread_local std::array<Reader,6> readers=[]{
     std::array<Reader,6> a{};
@@ -39,6 +85,16 @@ inline Reader* Lookup(uint64_t h){for(size_t i=0;i<Consumers.size();++i)if(Consu
 inline uint64_t Hint(uint64_t h){const auto* r=Lookup(h);return r&&r->measured?r->address:0;}
 inline void Claim(uint64_t shader,uint64_t address,uint64_t size,uint64_t tick){
     if(!shader||!size||size>UINT64_MAX-address)return;
+    if (address <= DispatchReadAddress + 3 && address + size > DispatchReadAddress &&
+        dispatch_read_reports < DispatchReadBudget) {
+        auto& binding = dispatch_binding;
+        const bool partial = address > DispatchReadAddress || address + size < DispatchReadAddress + 4;
+        binding.ambiguous = partial || (binding.writer && binding.tick == tick);
+        binding.writer = shader;
+        binding.begin = address;
+        binding.size = size;
+        binding.tick = tick;
+    }
     for(auto& r:readers){
         if(!r.address||r.address<address||r.address-address>=size)continue;
         r.ambiguous=r.tick==tick&&(r.ambiguous||(r.writer&&r.writer!=shader));
@@ -51,5 +107,9 @@ inline Reader* Observe(uint64_t shader,uint64_t address,uint64_t bytes){
     r->measured=true;if(r->reports>=8192)return nullptr;const auto n=++r->reports;return n<=8||(n&(n-1u))==0?r:nullptr;
 }
 inline constexpr bool Producer(uint64_t shader){return shader==0x1cb7de463e98c8d1ull||shader==0x22e0328668b00aa3ull;}
-inline bool WantCode(uint64_t shader){if(Consumer(shader)||Producer(shader))return true;for(const auto& r:readers)if(shader&&r.writer==shader)return true;return false;}
+inline bool WantCode(uint64_t shader) {
+    if (Consumer(shader) || Producer(shader) || shader == DispatchReadShader) return true;
+    for (const auto& reader: readers) if (shader && reader.writer == shader) return true;
+    return shader && dispatch_binding.writer == shader && dispatch_read_reports < DispatchReadBudget;
+}
 }

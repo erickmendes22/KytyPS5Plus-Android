@@ -4,6 +4,27 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Contrato ativo após a captura #893
+
+0x15 / despacho direto → leitura SRT de `7cbb6b7bf8165d80` em
+`0x20ed7ff50` → consumidor do DWORD. Testemunha de 4 bytes,
+writer tick `36220`, reader tick `36225`; 21,87 ms/flip atribuídos
+ao endereço em 30 janelas. A leitura de espera está demonstrada.
+Ainda faltam a identidade do escritor dos quatro bytes, os operandos
+vivos e o uso SSA downstream. O produtor `22e0328668b00aa3` é
+candidato por faixa, com autoria ainda aberta para esta versão.
+
+O modo F da #893 foi executado no ZIP `182219`. O caso aparece no
+log da sessão anterior e não na sessão F. A próxima aquisição mantém
+o modo Normal e registra juntos o código guest, SGPRs, DWORD publicado,
+intervalo do candidato e o tick com cobertura verificada. Seguir o load
+até seus usos. Uma folha exclusiva do shader
+segue para replay da cópia ordenada GPU contra os mesmos quatro
+bytes publicados. Um descritor ou predicado host segue para prova
+do conjunto de estados/bindings representáveis, conservando a rota
+CPU quando o host depende do valor. Ausência de ISA ou de vínculo
+ao writer pede aquisição desse elo, sem troca de testemunha.
+
 ## Contrato ativo após a #891
 
 Leitura de SRT → autoridade do backing ou do produtor → validação do

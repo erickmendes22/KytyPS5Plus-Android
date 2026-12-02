@@ -48,4 +48,45 @@ int main() {
     assert(!OrderedObservedNativeWord(true,0,100));
     assert(!OrderedObservedNativeWord(true,101,100));
     assert(!OrderedObservedNativeWord(false,99,100));
+
+    constexpr auto witness = Hot::DispatchReadShader;
+    constexpr auto address = Hot::DispatchReadAddress;
+    constexpr auto writer = uint64_t{0x22e0328668b00aa3ull};
+    assert(Hot::WantCode(witness)); // capture even on a cached permutation
+    assert(!Hot::Consumer(witness) && !Hot::ScalarConsumer(witness));
+    assert(!Hot::BeginDispatchRead(witness ^ 1, 0x15, address, 4));
+    assert(!Hot::BeginDispatchRead(witness, 0x16, address, 4));
+    assert(!Hot::BeginDispatchRead(witness, 0x15, address + 4, 4));
+    assert(!Hot::BeginDispatchRead(witness, 0x15, address, 16));
+
+    assert(Hot::BeginDispatchRead(witness, 0x15, address, 4));
+    assert(!Hot::BeginDispatchRead(witness, 0x15, address, 4));
+    Hot::CompleteDispatchDownload(address, 4, 2'000'000);
+    assert(!Hot::FinishDispatchRead()); // no associated download provenance
+    Hot::Claim(writer, address + 2, 2, 30);
+    assert(Hot::dispatch_binding.ambiguous); // only two of four bytes
+    Hot::Claim(writer, address - 16, 32, 31);
+    assert(!Hot::dispatch_binding.ambiguous);
+    Hot::Claim(writer, address - 16, 32, 31);
+    assert(Hot::dispatch_binding.ambiguous); // two claims on the same tick
+    Hot::Claim(writer, address - 16, 32, 32);
+    assert(Hot::BeginDispatchRead(witness, 0x15, address, 4));
+    Hot::NoteDispatchRead(address, 4, 32, 37, true, true, 0);
+    Hot::Claim(writer ^ 1, address - 16, 32, 37);
+    Hot::CompleteDispatchDownload(address, 4, 2'000'000);
+    assert(Hot::FinishDispatchRead());
+    assert(!Hot::FinishDispatchRead());
+    assert(Hot::dispatch_read.covered && Hot::dispatch_read.writer_tick == 32);
+    assert(Hot::dispatch_read.reference_available && Hot::dispatch_read.reference == 0);
+    assert(Hot::dispatch_read.candidate.writer == writer); // retained across the wait
+    assert(Hot::dispatch_read.candidate.tick == 32);
+    for (unsigned sample = 1; sample < Hot::DispatchReadBudget; ++sample) {
+        assert(Hot::BeginDispatchRead(witness, 0x15, address, 4));
+        Hot::NoteDispatchRead(address, 4, 0, 38, false);
+        Hot::CompleteDispatchDownload(address, 4, 2'000'000);
+        assert(Hot::FinishDispatchRead());
+        assert(!Hot::dispatch_read.covered);
+        assert(!Hot::dispatch_read.reference_available);
+    }
+    assert(!Hot::BeginDispatchRead(witness, 0x15, address, 4));
 }

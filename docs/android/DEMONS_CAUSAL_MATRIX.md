@@ -4,6 +4,47 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## #893 — dados para manter as leituras na GPU
+
+Comparação nas seis janelas finais de carga de cada captura, com o mesmo
+aparelho, resolução 1280×720, driver e versão do jogo. Câmera e quadros
+idênticos não estão demonstrados.
+
+| Revisão | Flips | Janela | Tempo por flip |
+|---|---:|---:|---:|
+| #823 `e50571d` | 140 | 30,378 s | 216,99 ms |
+| `cb3877d` | 143 | 30,579 s | 213,84 ms |
+| #883 `6a3609c` | 131 | 30,454 s | 232,47 ms |
+| #891 `86d1709` | 110 | 30,406 s | 276,42 ms |
+| #893 `09a2b22` | 133 | 31,338 s | 235,62 ms |
+
+No recorte da #893, as últimas 30 janelas de espera cobrem 31,306 s.
+O download soma 31,25 ms/flip. Ele inclui 23,01 ms do 0x15, 4,28 ms
+do 0x25 e 3,93 ms do 0x35. Os valores de 0x16 e 0x2D ficaram em
+0,02 e 0,01 ms/flip. A espera do 0x25 se divide em 3,77 ms no leitor
+de branch e 0,51 ms no leitor SRT. Não somar os subtotais ao total.
+
+| Aresta | Evidência no mesmo endereço | Decisão |
+|---|---|---|
+| 0x15 / `7cbb6b7bf8165d80` / `0x20ed7ff50` / 4 bytes | 134 chamadas atribuídas, 2,908 s. Todos os 30 registros agregados mostram o último tick escritor do intervalo cinco ticks antes da leitura. Exemplo `36220 → 36225`. | A exportação normal registra ticks, sem os bytes da ISA, o uso SSA, os dados do despacho ou a identidade do último escritor dos quatro bytes. O endereço cai a +672 de `0x20ed7fcb0`, sem prova de que o mesmo produtor o escreveu. |
+| 0x25 / branch | 3,77 ms/flip no leitor de controle. | Identificar se o valor escolhe trabalho de GPU ou muda descodificação/estado PM4. A rota de folhas SRT não pode substituir um predicado host. |
+| 0x35 / SRT | 3,93 ms/flip. Os pares quentes recorrentes incluem `ee9ce9e1fe74d658` / `0x2088806c4` e `acae9f33e95dd9c9` / `0x208880a10`. | Provar usos e autoria por intervalo antes de ampliar o caminho nativo, mantendo a testemunha principal no 0x15. |
+
+O ZIP `182219` contém duas sessões da #893. A sessão anterior reproduziu
+172 chamadas da testemunha com 2,898 s atribuídos. Um par explícito
+registrou escritor `47854` e leitor `47859`. A sessão F não registrou o
+consumidor e nenhum dos 100 binários guest do ZIP produz o XXH3 dele,
+inclusive sob outro nome. Essa tentativa não respondeu à aresta ativa.
+
+O coletor local reserva espaço para a ISA de `7cbb6b7bf8165d80` no lookup
+e captura até quatro ocorrências lentas na mesma sessão Normal. Registra
+os SGPRs, os quatro bytes já entregues à CPU, o intervalo do candidato,
+os ticks e a cobertura por byte. Quando existe registro certificado de
+`22e03286` com o mesmo buffer, faixa, mapeamento e tick, registra também
+o valor calculado para comparação. Um candidato sem toda a cobertura
+ou com escritas concorrentes não constitui prova. O ZIP usa o log original.
+Ainda falta executar o coletor no aparelho.
+
 ## Regressão da #891 na leitura coerente
 
 | Seis janelas finais de carga | 6a3609c | 86d1709 |
