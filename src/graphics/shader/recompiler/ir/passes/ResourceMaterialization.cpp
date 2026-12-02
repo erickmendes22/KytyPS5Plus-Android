@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
+#include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
 #include "graphics/host_gpu/renderer/demonsCounterGate.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMaterialization.h"
 #include "graphics/shader/recompiler/ir/passes/WalkCost.h"
@@ -1674,10 +1675,13 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
     // A direct S# can remain in its producer's native buffer when every
     // retained host use is the complete sampler root. Match the actual SSA
     // leaves and address operands, not a hash prefix or a guessed slot.
-    if (plan.stage==ShaderType::Pixel && plan.resource_tracking_complete &&
-        plan.srt_plan_complete && !program.has_address_writes &&
-        !plan.info.bda_writes && !plan.bindless_images &&
-        plan.srt_direct_reads.size()==plan.srt_reads.size()) {
+    if (DemonsMixedPixel::Consumer(plan.shader_hash) && plan.stage==ShaderType::Pixel &&
+        plan.resource_tracking_complete && plan.srt_plan_complete && !program.has_address_writes &&
+        !plan.info.bda_writes && !plan.bindless_images && plan.source_reads.empty() &&
+        plan.control_phi_predecessors.empty() &&
+        std::ranges::none_of(plan.descriptor_sources, [](const auto& source){return source.indirect_descriptor.has_value();}) &&
+        std::ranges::none_of(plan.value_storage, [](const auto& inst){return inst.GetOpcode()==ValueOpcode::ReadConst;}) &&
+        plan.srt_direct_reads.size()==plan.srt_reads.size() && plan.srt_clean_slots.size()==plan.srt_reads.size()) {
         constexpr std::array<uint32_t,4> absent{UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX};
         plan.producer_sampler_slots.resize(plan.info.samplers.size(),absent);
         plan.producer_sampler_slot_owner.assign(plan.srt_reads.size(),UINT32_MAX);
@@ -1833,7 +1837,7 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 	}
 	auto runtime = diagnostic ? diagnostic_scope->Runtime() : incoming_runtime;
     std::vector<ProducerSamplerUse> producer_uses;
-    if(!diagnostic && runtime.get_producer_sampler_mirror && !program.producer_sampler_slots.empty()) {
+    if(!diagnostic && runtime.get_producer_sampler_mirror && runtime.producer_sampler_limit && !program.producer_sampler_slots.empty()) {
         producer_uses.resize(program.info.samplers.size());
         runtime.producer_sampler_uses=&producer_uses;
         // No CPU replay may consume placeholders. The four live words are
@@ -2086,8 +2090,51 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 			}
 		}
 	}
-	snapshot.samplers.resize(program.info.samplers.size());
-	specialization.samplers.assign(program.info.samplers.size(), {});
+	// Budget the actual typed sampler variants of these direct sampled image roots.
+    // A native candidate table is never truncated, and capacity is decided
+    // before allocating any VkSampler. Unsupported packed-image paths use the
+    // original descriptor read exactly once, not a second materialization.
+    std::vector<uint8_t> sampler_classes(program.info.samplers.size(),0);
+    std::vector<uint8_t> packed_sampler(program.info.samplers.size(),0);
+    if(!producer_uses.empty()) {
+        for(const auto& pair:program.info.sampled_pairs) {
+            if(pair.sampler>=sampler_classes.size() || pair.image>=snapshot.images.size())return false;
+            const auto& image=snapshot.images[pair.image];
+            const auto format=static_cast<Prospero::BufferFormat>((image.dwords[1]>>20u)&0x1ffu);
+            const auto numeric=NullImageDescriptor(image)?Prospero::TextureNumericClass::Float:
+                Prospero::SampledTextureNumericClass(Prospero::RemapTextureFormat(format));
+            const bool integer=numeric==Prospero::TextureNumericClass::Uint ||
+                               numeric==Prospero::TextureNumericClass::Sint;
+            sampler_classes[pair.sampler]|=integer?2u:1u;
+            packed_sampler[pair.sampler]|=format==Prospero::BufferFormat::k11_11_10UNorm ||
+                                          format==Prospero::BufferFormat::k2_10_10_10UNorm;
+        }
+    }
+    const auto classes_for=[&](uint32_t i) {
+        return std::max(1,std::popcount(static_cast<unsigned>(sampler_classes[i])));
+    };
+    uint32_t sampler_budget=0;
+    for(uint32_t i=0;i<sampler_classes.size();++i)sampler_budget+=classes_for(i);
+    uint32_t producer_buffer_count=0;
+    std::vector<uint8_t> producer_uses_requiring_read(producer_uses.size(),0);
+    for(uint32_t i=0;i<producer_uses.size();++i) {
+        auto& use=producer_uses[i];
+        if(use.descriptors.empty())continue;
+        const auto extra=(use.descriptors.size()-1u)*classes_for(i);
+        const bool native_capacity=sampler_budget<=runtime.producer_sampler_limit &&
+            extra<=runtime.producer_sampler_limit-sampler_budget;
+        if(!native_capacity || (packed_sampler[i] && use.descriptors.size()>1u)) {
+            producer_uses_requiring_read[i]=1;
+            use.descriptors.clear();
+            continue;
+        }
+        sampler_budget+=static_cast<uint32_t>(extra);
+        ++producer_buffer_count;
+    }
+	 snapshot.samplers.resize(program.info.samplers.size());
+	 specialization.samplers.assign(program.info.samplers.size(), {});
+    snapshot.buffers.reserve(snapshot.buffers.size()+producer_buffer_count);
+    specialization.buffers.reserve(specialization.buffers.size()+producer_buffer_count);
 	for (uint32_t i = 0; i < snapshot.samplers.size(); ++i) {
 		const auto base_index =
 		    i < program.info.samplers.size() ? i : specialization.samplers[i].indirect_root;
@@ -2096,6 +2143,15 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 			auto source = program.info.samplers[i].source;
 			const auto* descriptor = Source(program, source);
 			if (descriptor == nullptr) return false;
+            if(i<producer_uses_requiring_read.size() && producer_uses_requiring_read[i]) {
+                // The only refusal here is an existing Vulkan/backend resource
+                // limit, not a speculative arithmetic test. Restore exactly
+                // the deferred slots using the ordinary authoritative reader.
+                if(!evaluate(source,snapshot.samplers[i]))return false;
+                for(uint32_t w=0;w<4;++w)
+                    snapshot.flattened_srt.at(program.producer_sampler_slots[i][w])=snapshot.samplers[i].dwords[w];
+                continue;
+            }
             if(i<producer_uses.size() && !producer_uses[i].descriptors.empty()) {
                 const auto& use=producer_uses[i];
                 const auto& candidates=use.descriptors;

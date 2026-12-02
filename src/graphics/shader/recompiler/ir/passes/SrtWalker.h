@@ -96,6 +96,8 @@ struct SrtRuntime {
     // Direct native source binding, not a clean-only speculative walk.
     bool (*get_producer_sampler_mirror)(uint64_t,ProducerSamplerDomain::Samplers&) = nullptr;
     std::vector<ProducerSamplerUse>* producer_sampler_uses = nullptr;
+    // Limit of the actual enabled native descriptor set; zero means unavailable.
+    uint32_t producer_sampler_limit = 0;
 };
 
 // Every input one resource materialization took from outside its plan, in order: guest memory

@@ -337,7 +337,8 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	// Linked call sources read their code through source_reads, outside the log.
 	// F needs the actual address-to-value read log for this draw; rebasing a
 	// previous snapshot would preserve values but make its addresses stale.
-	if (!Enabled() || !plan.source_reads.empty() || DemonsCausalMatrix::Mode()==DemonsCausalMatrix::Trace) {
+	if (!Enabled() || !plan.source_reads.empty() || runtime.get_producer_sampler_mirror ||
+	    DemonsCausalMatrix::Mode()==DemonsCausalMatrix::Trace) {
 		Bump(g_uncached);
 		return MaterializeResources(plan, runtime, snapshot, specialization);
 	}

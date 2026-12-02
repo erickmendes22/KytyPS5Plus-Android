@@ -57,6 +57,10 @@ int main() {
             for(size_t i=0;i<src.size();++i)src[i]=pattern==0?uint32_t(i*17+1):pattern==1?0x12345678u:uint32_t(i%4);
             assert(table.Arm(shape,src,params,{1,2},5,1));
             auto* rec=table.Find(shape.destination.address+160,4);assert(rec);
+            const auto* mirror=table.FindSamplerMirror(shape.destination.address+160);assert(mirror==rec);
+            const auto expected_domain=Libs::Graphics::ProducerSamplerDomain::Mirror(src,
+                Libs::Graphics::ProducerSamplerDomain::Get(p,40));
+            assert(!expected_domain.empty() && std::ranges::equal(mirror->SamplerMirror(shape.destination.address+160),expected_domain));
             for(uint32_t index:{40u,41u,42u,43u,48u,49u,50u,51u}){
                 const auto qlo=M::High(proof.low,index),qhi=M::High(proof.high,index);
                 bool agree=true,first=true;uint32_t expected=0;
@@ -79,6 +83,7 @@ int main() {
             assert(!table.Read(*rec,Lighting,shape.destination.address+160,out));
             table.Invalidate(shape.destination.address+160,4);
             assert(!table.Active()&&!table.Find(shape.destination.address+160,4));
+            assert(!table.FindSamplerMirror(shape.destination.address+160));
         }
     }
     params[1]=180;src.fill(7);

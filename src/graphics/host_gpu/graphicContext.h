@@ -41,6 +41,8 @@ struct OptionalDeviceFeatures {
 	bool null_descriptor = false;
 	// Vulkan 1.2 shaderStorageImageArrayNonUniformIndexing (see ShaderDeviceFeatures).
 	bool storage_image_array_non_uniform_indexing = false;
+	// Finite per-stage sampler arrays do not need update-after-bind or bindless heaps.
+	bool sampled_image_array_non_uniform_indexing = false;
 	// VK_EXT_robustness2 robustBufferAccess2 with robustStorageBufferAccessSizeAlignment <= 4:
 	// every out-of-range 32-bit storage buffer read returns zero.
 	bool robust_buffer_access2_dword = false;

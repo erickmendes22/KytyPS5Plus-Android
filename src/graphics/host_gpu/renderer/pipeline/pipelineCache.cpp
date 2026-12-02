@@ -560,7 +560,8 @@ struct PipelineCache::ProgramCache {
 				auto execution=runtime;
                 // Direct S# consumers use a single materialization: the producer
                 // mirror is consulted in the actual scalar walk, not in a trial.
-                const bool producer_sampler_path=!resource_plan.producer_sampler_slots.empty() &&
+                const bool producer_sampler_path=DemonsMixedPixel::Consumer(resource_plan.shader_hash) &&
+                    !resource_plan.producer_sampler_slots.empty() && runtime.producer_sampler_limit &&
                     runtime.read_clean_memory && GuestGpu::IsGpuThread() &&
                     !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled();
                 if(producer_sampler_path) {
@@ -1273,6 +1274,11 @@ struct PipelineCache::ProgramCache {
 		    .mapped                     = Libs::LibKernel::Memory::IsMappedRange,
 		    .read_branch_memory         = ReadShaderGuestMemoryNoSync,
 		};
+		const auto& native_limits = graphics.GetPhysicalDeviceProperties().limits;
+		if (graphics.optional_features.sampled_image_array_non_uniform_indexing) {
+			runtime.producer_sampler_limit = std::min({native_limits.maxPerStageDescriptorSamplers,
+			    native_limits.maxDescriptorSetSamplers, ShaderRecompiler::IR::ShaderInfo::MaxSamplers});
+		}
 		static const bool exact_memo = [] {
 			const char* value = std::getenv("KYTY_DS_SRT_EXACT");
 			return value != nullptr && value[0] == '1' && value[1] == '\0';
