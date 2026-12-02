@@ -1247,18 +1247,20 @@ static bool ProveSrtCleanPage(Graphics::RenderContext& renderer, uint64_t addres
     const auto page = address & ~(Page-1);
     auto& buffers = renderer.GetBufferCache();
     auto& images = renderer.GetTextureCache();
-    const auto be = buffers.DirtyTopologyEpoch();
+    static const bool local_epochs = Graphics::BufferCache::LocalDirtyProofEnabled();
+    const auto buffer_epoch = [&] { return local_epochs ? buffers.DirtyProofEpoch(page) : buffers.DirtyTopologyEpoch(); };
+    const auto be = buffer_epoch();
     const auto ie = images.ImageRegistrationEpoch();
     static thread_local Graphics::SrtCleanPageProof proof;
     if (!proof.Prove(page, be, ie, [&] {
         return IsGpuAddressRange(page, Page) && !buffers.HasGpuDirtyBytes(page, Page) &&
             !images.HasCachedImageOverlap(page, Page) &&
-            be == buffers.DirtyTopologyEpoch() && ie == images.ImageRegistrationEpoch();
+            be == buffer_epoch() && ie == images.ImageRegistrationEpoch();
     })) return false;
     // No queued publication may masquerade as clean backing. Keep the
     // original mapping proof and don't reuse a proof across a topology change.
     if (buffers.HasPendingBackingPublication(address, size) ||
-        be != buffers.DirtyTopologyEpoch() || ie != images.ImageRegistrationEpoch()) return false;
+        be != buffer_epoch() || ie != images.ImageRegistrationEpoch()) return false;
     return true;
 }
 
