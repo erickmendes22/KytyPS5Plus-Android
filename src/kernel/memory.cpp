@@ -1429,6 +1429,36 @@ bool TryReadCleanShaderResourceRunBacking(uint64_t vaddr, void* data, uint64_t s
     return unchanged()?result:Result::Refused;
 }
 
+bool ReadDirectShaderResourceBatch(const ::Common::DirectSrtBatch::Plan& plan,
+                                   std::span<uint32_t> output) {
+    const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::CoherentRead);
+    if (!plan.Worthwhile() || plan.words > ::Common::DirectSrtBatch::MaxWords ||
+        plan.group_count > plan.words || output.size() != plan.words || !g_gpu_resources ||
+        !g_guest_address_space || !g_virtual_ranges || !Graphics::GuestGpu::IsGpuThread() ||
+        Graphics::GpuPipeline::Enabled() || Graphics::GpuPipeline::BackIfCreated()!=nullptr) return false;
+    auto& renderer=GetGpuResources();auto& buffers=renderer.GetBufferCache();
+    auto& images=renderer.GetTextureCache();
+    const auto generation=buffers.GpuDirtyGeneration();
+    const auto image_epoch=images.ImageRegistrationEpoch();
+    const auto mapping_epoch=g_virtual_ranges->MappingGeneration();
+    for (size_t i=0; i<plan.group_count; ++i) {
+        const auto& group=plan.groups[i];
+        uint64_t address=0;
+        if (!group.bytes || group.bytes>4096u ||
+            !Kernel::AddressFold::FoldSpan(group.address,group.bytes,&address) ||
+            !IsGpuAddressRange(address,group.bytes) || (address&4095u)+group.bytes>4096u ||
+            !IsMappedRange(group.address,group.bytes)) return false;
+        if (!ProveSrtCleanPage(renderer,address,group.bytes) &&
+            (buffers.HasGpuDirtyBytes(address,group.bytes) ||
+             buffers.HasPendingBackingPublication(address,group.bytes) ||
+             images.HasCachedImageOverlap(address,group.bytes))) return false;
+    }
+    const auto unchanged=[&]{return generation==buffers.GpuDirtyGeneration() &&
+        image_epoch==images.ImageRegistrationEpoch() && mapping_epoch==g_virtual_ranges->MappingGeneration();};
+    if (!unchanged()) return false;
+    return g_guest_address_space->ReadDirectSrtBacking(plan,output) && unchanged();
+}
+
 bool TryReadCompletedShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::CoherentRead);
 	uint64_t folded = 0;
