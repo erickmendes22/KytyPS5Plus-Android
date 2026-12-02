@@ -1130,7 +1130,9 @@ bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
        owner.Offset(address)!=bound.offset+adjustment)return false;
     {
         const std::shared_lock lock(m_gpu_modified_mutex);
-        if(!m_gpu_modified_ranges.Contains(address,bytes) || WriterTick(address,address+bytes)!=tick)return false;
+        if(!m_gpu_modified_ranges.Contains(address,bytes))return false;
+        for(uint64_t word=0;word<bytes;word+=4)
+            if(WriterTick(address+word,address+word+4)!=tick)return false;
     }
     ExactSmallProducer::MappingStamp current{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(current.backing,current.virtual_mapping) ||
@@ -1170,8 +1172,13 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
         return refuse("ownership_or_writer");
     {
         const std::shared_lock lock(m_gpu_modified_mutex);
-        if(!m_gpu_modified_ranges.Contains(address,bytes) || WriterTick(address,address+bytes)!=record->writer)
+        if(!m_gpu_modified_ranges.Contains(address,bytes))
             return refuse("ownership_or_writer");
+        // A maximum tick for a range is not proof that every DWORD belongs
+        // to that writer. Require the same provenance as the GPU sampler mirror.
+        for(uint64_t word=0;word<bytes;word+=4)
+            if(WriterTick(address+word,address+word+4)!=record->writer)
+                return refuse("ownership_or_writer");
     }
     const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
     if(!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(address,bytes))
