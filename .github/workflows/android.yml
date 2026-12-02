@@ -459,7 +459,8 @@ jobs:
           /tmp/yotei-spv-compact /tmp/yotei-synthetic-
           spirv-val --target-env vulkan1.3 /tmp/yotei-synthetic-before.spv
           spirv-val --target-env vulkan1.3 /tmp/yotei-synthetic-after.spv
-          glslangValidator -V --target-env vulkan1.3 -o /tmp/yotei-large-before.spv tests/manual/yotei_large_compute.comp
+          spirv-as --target-env vulkan1.3 tests/manual/yotei_large_compute.spvasm -o /tmp/yotei-large-before.spv
+          spirv-val --target-env vulkan1.3 /tmp/yotei-large-before.spv
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Isrc tests/manual/yotei_large_compute_test.cpp -o /tmp/yotei-large-test
           /tmp/yotei-large-test /tmp/yotei-large-before.spv /tmp/yotei-large-hinted.spv
           spirv-val --target-env vulkan1.3 /tmp/yotei-large-hinted.spv
