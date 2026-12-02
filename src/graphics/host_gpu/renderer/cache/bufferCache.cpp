@@ -540,6 +540,7 @@ bool BufferCache::ConsumeReadbackLead() {
 }
 
 void BufferCache::MarkWritten(uint64_t vaddr, uint64_t size) {
+    if (m_exact_producer_reads.Active()) m_exact_producer_reads.Invalidate(vaddr,size);
 	PipelineProbe::OnGpuWrite(vaddr, size);
 	if (!m_targeted_readback && !Common::PerfStats::Enabled() &&
 	    !ShaderWriteRetickEnabled()) {
@@ -1038,6 +1039,113 @@ uint64_t BufferCache::PrepareGuestRead(uint64_t vaddr, uint64_t size) {
 	return writer;
 }
 
+bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
+        const vk::DescriptorBufferInfo& bound,uint32_t adjustment,std::span<uint32_t> output) {
+    if (output.size_bytes()!=bytes || !bytes || !bound.buffer || bound.range==VK_WHOLE_SIZE ||
+        adjustment>bound.range || bytes>bound.range-adjustment || bound.offset>UINT64_MAX-adjustment ||
+        !GuestRange{address,bytes}.Valid() || !LibKernel::Memory::IsMappedRange(address,bytes) ||
+        !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr)
+        return false;
+    const auto offset=bound.offset+adjustment;
+    // A stream binding is an immutable host-upload snapshot for this command,
+    // not a read of guest RAM after binding.
+    for (auto* stream : {&m_stream_buffer, m_stream_buffer_cached.get()}) {
+        if(!stream || stream->Handle()!=bound.buffer) continue;
+        const auto view=stream->Mapped();
+        if(offset>view.size() || bytes>view.size()-offset) return false;
+        std::memcpy(output.data(),view.data()+offset,bytes);
+        return true;
+    }
+    // Cached native binding: use backing only when the existing page
+    // tracker proves the current upload is authoritative and protected.
+    const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
+    if(!id || !*id || IsBufferInvalid(*id))return false;
+    auto& owner=m_slot_buffers[*id];
+    if(owner.Handle()!=bound.buffer || !owner.IsInBounds(address,bytes) ||
+       owner.Offset(address)!=offset)return false;
+    const auto clean=[&] {
+        return !m_scheduler.HasOutstandingPriorityOperations() && !IsRegionCpuModified(address,bytes) && !IsRegionGpuModified(address,bytes) &&
+               !HasGpuDirtyBytes(address,bytes) && !HasPendingBackingPublication(address,bytes) &&
+               !m_texture_cache.HasCachedImageOverlap(address,bytes);
+    };
+    return clean() && LibKernel::Memory::TryReadBacking(address,output.data(),bytes) && clean();
+}
+
+bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
+        std::span<const uint32_t> source,std::span<const uint32_t> params,
+        ExactSmallProducer::MappingStamp mapping,const vk::DescriptorBufferInfo& bound,
+        uint32_t adjustment) {
+    const auto address=shape.destination.address,bytes=shape.destination.bytes;
+    if(!shape.Valid() || !mapping.Valid() || !GuestGpu::IsGpuThread() ||
+       GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr ||
+       !m_targeted_readback || !ShaderWriteRetickEnabled() || !m_scheduler.Active() ||
+       m_scheduler.Current().IsInvalid() || !bound.buffer || bound.range==VK_WHOLE_SIZE ||
+       adjustment>bound.range || bytes>bound.range-adjustment || bound.offset>UINT64_MAX-adjustment ||
+       !LibKernel::Memory::IsMappedRange(address,bytes) || HasPendingBackingPublication(address,bytes) ||
+       IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes) ||
+       m_texture_cache.HasCachedImageOverlap(address,bytes)) return false;
+    const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
+    if(!id || !*id || IsBufferInvalid(*id))return false;
+    auto& owner=m_slot_buffers[*id];
+    const auto tick=m_scheduler.CurrentTick();
+    if(owner.Handle()!=bound.buffer || !owner.IsInBounds(address,bytes) ||
+       owner.Offset(address)!=bound.offset+adjustment)return false;
+    {
+        const std::shared_lock lock(m_gpu_modified_mutex);
+        if(!m_gpu_modified_ranges.Contains(address,bytes) || WriterTick(address,address+bytes)!=tick)return false;
+    }
+    ExactSmallProducer::MappingStamp current{};
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(current.backing,current.virtual_mapping) ||
+       !(current==mapping))return false;
+    return m_exact_producer_reads.Arm(shape,source,params,mapping,tick,UnregisterEpoch());
+}
+
+bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t bytes,uint64_t shader) {
+    if(!m_exact_producer_reads.Active() || !data || !ExactSmallProducer::Consumer(shader) ||
+       bytes==0 || bytes>16 || ((address|bytes)&3u) || !GuestGpu::IsGpuThread() ||
+       GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
+       m_scheduler.Current().IsInvalid())return false;
+    const auto opcode=Common::PerfStats::CurrentPm4Opcode();
+    if(opcode!=0x2du && opcode!=0x35u)return false;
+    auto* record=m_exact_producer_reads.Find(address,4);
+    if(!record || !ExactSmallProducer::SamplerSpan(shader,address-record->destination.address,bytes))
+        return false;
+    const auto refuse=[&](const char* reason) {
+        static thread_local uint64_t count=0;
+        const auto n=++count;
+        if(n<=8||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_EXACT_PRODUCER_READ] admitted=0 shader={:016x} count={} reason={}\n",shader,n,reason));
+        return false;
+    };
+    ExactSmallProducer::MappingStamp mapping{};
+    if(record->unregister_epoch!=UnregisterEpoch() ||
+       !LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
+       !(record->mapping==mapping) || !LibKernel::Memory::IsMappedRange(address,bytes))
+        return refuse("mapping_or_owner_epoch");
+    if(m_scheduler.HasOutstandingPriorityOperations() || HasPendingBackingPublication(address,bytes) ||
+       IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes) ||
+       m_texture_cache.HasCachedImageOverlap(address,bytes))
+        return refuse("ownership_or_writer");
+    {
+        const std::shared_lock lock(m_gpu_modified_mutex);
+        if(!m_gpu_modified_ranges.Contains(address,bytes) || WriterTick(address,address+bytes)!=record->writer)
+            return refuse("ownership_or_writer");
+    }
+    const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
+    if(!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(address,bytes))
+        return refuse("native_owner");
+    std::array<uint32_t,4> values{};
+    if(!m_exact_producer_reads.Read(*record,shader,address,std::span(values).first(bytes/4)))
+        return refuse("arithmetic");
+    std::memcpy(data,values.data(),bytes);
+    static thread_local uint64_t count=0;
+    const auto n=++count;
+    if(n<=8||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+        "[DS_EXACT_PRODUCER_READ] admitted=1 shader={:016x} count={} offset={} bytes={} period={}\n",
+        shader,n,address-record->destination.address,bytes,record->proof.period));
+    return true;
+}
+
 bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* data, uint64_t size,
                                                         bool allow_wait, bool mixed_trial) {
 	static const bool enabled = [] {
@@ -1352,6 +1460,7 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 		if (is_write && !IsRegionRegistered(vaddr, size)) {
 			return;
 		}
+		if(is_write && m_exact_producer_reads.Active())m_exact_producer_reads.Invalidate(vaddr,size);
 		const UfcPerf::ScopedDownloadReader download_reader(reader);
 		m_readback_reader = reader;
 		auto& buffer = m_slot_buffers[FindBuffer(vaddr, size)];

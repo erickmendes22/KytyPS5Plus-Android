@@ -18,6 +18,7 @@
 #include "graphics/host_gpu/renderer/demonsIndirectWitnessPolicy.h"
 #include "graphics/host_gpu/renderer/demonsReadbackLead.h"
 #include "graphics/host_gpu/renderer/ExactWriterTickMap.h"
+#include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 #include "graphics/host_gpu/renderer/LocalDirtyProofEpoch.h"
 
 #include <atomic>
@@ -89,6 +90,13 @@ public:
 	[[nodiscard]] std::shared_ptr<const NativeSrtSnapshot> CaptureNativeShaderTable(uint64_t vaddr,
 	                                                                              uint64_t size);
 	[[nodiscard]] bool CanCaptureNativeShaderWord(uint64_t address);
+    [[nodiscard]] bool CopyExactProducerInput(uint64_t address, uint64_t bytes,
+        const vk::DescriptorBufferInfo& bound, uint32_t adjustment, std::span<uint32_t> output);
+    [[nodiscard]] bool ArmExactProducer(const ExactSmallProducer::Shape& shape,
+        std::span<const uint32_t> source,std::span<const uint32_t> params,
+        ExactSmallProducer::MappingStamp mapping,const vk::DescriptorBufferInfo& bound,
+        uint32_t adjustment);
+    [[nodiscard]] bool TryReadExactProducer(uint64_t address, void* data, uint64_t bytes,uint64_t shader);
 	// Proof only: an additional conservative writable binding preserves every byte.
 	[[nodiscard]] bool CanPreserveDeferredBuffer(uint64_t address,uint64_t size);
 	[[nodiscard]] std::shared_ptr<const NativeSrtSnapshot> CaptureNativeShaderWords(
@@ -333,6 +341,7 @@ private:
 	// KYTY_GPU_PIPELINE: the front's SRT walk queries these while the record thread adds to them;
 	// changes take the lock exclusively, the front's queries shared (record-thread reads need none).
 	RangeSet                                          m_gpu_modified_ranges;
+    ExactSmallProducer::ReadTable m_exact_producer_reads;
 	// Unique across BufferCache lifetimes and topology expansions. Guarded by
 	// m_gpu_modified_mutex; distinct from the existing write generation.
 	inline static std::atomic<uint64_t>                s_dirty_gap_epoch {1};

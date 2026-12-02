@@ -7,6 +7,7 @@
 #include "graphics/host_gpu/renderer/demonsP8Reference.h"
 #include "graphics/host_gpu/renderer/demonsIndirectWitness.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
+#include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
 #include "graphics/shader/demonsPcRenderParity.h"
 #include "graphics/host_gpu/renderer/demonsDominantGeometry.h"
@@ -6836,6 +6837,87 @@ static void LogHotSrtProducer(const ShaderComputeInputInfo& input,uint64_t tick,
         hash,tick,submit,args_address,counts_known,x,y,z,user,flat,descs));
 }
 
+static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindings& bindings,
+        const ShaderComputeInputInfo& input,uint32_t x,uint32_t y,uint32_t z) {
+    using namespace ExactSmallProducer;
+    const auto& program=*bindings.runtime->program;
+    const auto& snapshot=*bindings.runtime->resources;
+    if(program.shader_hash!=Shader || snapshot.user_data.size()!=12 ||
+       snapshot.user_data[2]!=180)return;
+    const auto report=[&](bool admitted,const char* reason,uint32_t period=0) {
+        static thread_local uint64_t accepted=0,rejected=0;
+        const auto n=admitted?++accepted:++rejected;
+        if(n<=16||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_EXACT_PRODUCER_ARM] admitted={} count={} reason={} words={} period={} tick={}\n",
+            admitted,n,reason,snapshot.user_data[2],period,context.GetCommandScheduler().CurrentTick()));
+    };
+    auto shape=Describe(snapshot.user_data,x);
+    if(!shape.Valid() || y!=1 || z!=1 || input.threads_num[0]!=64 ||
+       input.threads_num[1]!=1 || input.threads_num[2]!=1 ||
+       input.async_compute || input.dispatch_thread_dimensions || !input.group_id[0] ||
+       program.info.group_pack>1 || program.info.uses_dma || program.info.bda_writes || !program.info.images.empty() ||
+       program.info.buffers.size()!=3 || snapshot.buffers.size()!=3) {
+        report(false,"dispatch_shape");return;
+    }
+    for(auto* range:{&shape.source,&shape.destination,&shape.params}) {
+        uint64_t folded=0;
+        if(!Kernel::AddressFold::FoldSpan(range->address,range->bytes,&folded)) {
+            report(false,"fold");return;
+        }
+        range->address=folded;
+    }
+    if(!shape.Valid()){report(false,"alias");return;}
+    const std::array<Range,3> ranges{shape.source,shape.destination,shape.params};
+    std::array<uint32_t,3> slots{UINT32_MAX,UINT32_MAX,UINT32_MAX};
+    std::array<uint32_t,3> adjustments{};
+    const auto base=program.bindings.memory_offset_dword;
+    for(size_t i=0;i<program.info.buffers.size();++i) {
+        const auto& resource=program.info.buffers[i];
+        const auto slot=resource.descriptor_index;
+        if(slot>=bindings.buffer_sources.size() || slot>=bindings.buffers.size() ||
+           resource.chunk_bytes!=0 || base>=bindings.shader_data.size() ||
+           slot/4>=bindings.shader_data.size()-base) {
+            report(false,"binding_layout");return;
+        }
+        const auto& bound=bindings.buffer_sources[slot];
+        const auto& raw=snapshot.buffers[i];
+        bool matched=false;
+        for(size_t role=0;role<ranges.size();++role) {
+            if(bound.address!=ranges[role].address || bound.size!=ranges[role].bytes)continue;
+            if(slots[role]!=UINT32_MAX || resource.written!=(role==1) ||
+               raw.dword_count!=4 || !std::equal(raw.dwords.begin(),raw.dwords.begin()+4,
+                    snapshot.user_data.begin()+4*role)) {
+                report(false,"descriptor_identity");return;
+            }
+            slots[role]=slot;
+            adjustments[role]=(bindings.shader_data[base+slot/4]>>((slot%4)*8))&255u;
+            matched=true;break;
+        }
+        if(!matched){report(false,"bound_range");return;}
+    }
+    if(std::ranges::find(slots,UINT32_MAX)!=slots.end()){
+        report(false,"missing_binding");return;
+    }
+    MappingStamp mapping{};
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping)){
+        report(false,"mapping");return;
+    }
+    auto& cache=context.GetBufferCache();
+    std::array<uint32_t,MaxWords> source{};
+    std::array<uint32_t,4> params{};
+    if(!cache.CopyExactProducerInput(shape.source.address,shape.source.bytes,
+        bindings.buffers[slots[0]],adjustments[0],std::span(source).first(shape.words))){
+        report(false,"source_not_authoritative");return;
+    }
+    if(!cache.CopyExactProducerInput(shape.params.address,shape.params.bytes,
+        bindings.buffers[slots[2]],adjustments[2],params)){
+        report(false,"params_not_authoritative");return;
+    }
+    const bool admitted=cache.ArmExactProducer(shape,std::span(source).first(shape.words),params,
+        mapping,bindings.buffers[slots[1]],adjustments[1]);
+    report(admitted,admitted?"exact_snapshot":"output_or_params_guard",params[1]);
+}
+
 void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
                                     uint32_t thread_group_x, uint32_t thread_group_y,
                                     uint32_t thread_group_z, uint32_t mode, bool async_compute) {
@@ -6891,6 +6973,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 
 	ShaderComputeInputInfo input_info {};
 	ShaderProgram          compute_program;
+    bool exact_small_producer=false;
 	if (auto* prepared = GpuPipeline::t_prepared_compute; prepared != nullptr) {
 		// KYTY_GPU_PIPELINE: the front walked this dispatch's SRT (PrefetchDispatchDirect).
 		input_info      = prepared->input_info;
@@ -6901,7 +6984,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 		                                     thread_group_z, mode, async_compute);
 		PipelineProbe::BeginItem();
 		compute_program =
-		    m_context.GetPipelineCache().GetComputeProgram(cs_regs, sh_regs, input_info);
+		    m_context.GetPipelineCache().GetComputeProgram(cs_regs, sh_regs, input_info,nullptr,&exact_small_producer);
 		NoteComputeItem(input_info);
 	}
 	const PipelineProbe::ScopedRecordPhase record_phase;
@@ -7126,6 +7209,8 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 	buffer.MarkGpu("cs", program.shader_hash);
 	RetagDsRecordedComputeWrites(m_context, bindings, ds_preparation_tick);
 	RememberDsBufferProducers(m_context, bindings, false, submit_id);
+    if(exact_small_producer && !use_thread_dimensions)
+        ArmDsExactSamplerProducer(m_context,bindings,input_info,thread_group_x,thread_group_y,thread_group_z);
 
 	// Record the shader barriers and diagnostics before the BDA settle submits the
 	// current command buffer; the Vulkan handle is no longer recordable after Wait.

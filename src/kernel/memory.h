@@ -142,6 +142,7 @@ bool                   TryReadCleanShaderResourceBacking(uint64_t vaddr, void* d
 // Exact validation of ordinary scalar reads. No waits, writes or publication.
 bool                   TryReadCompletedShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size);
 bool                   TryReadMixedShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size);
+bool GetShaderResourceMappingStamp(uint64_t& backing,uint64_t& virtual_mapping);
 std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderTable(uint64_t vaddr, uint64_t size);
 bool CanCaptureNativeShaderWord(uint64_t address);
 const char* DeferredDsCounterRefusal(const Graphics::ShaderRecompiler::IR::CompiledShaderInfo& program,

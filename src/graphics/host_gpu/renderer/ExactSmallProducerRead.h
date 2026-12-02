@@ -10,6 +10,18 @@
 namespace Libs::Graphics::ExactSmallProducer {
 inline constexpr uint64_t Shader = 0x22e0328668b00aa3ull;
 inline constexpr size_t MaxWords = 796;
+inline constexpr uint64_t Lighting = 0xd9a54cb7b549b1b9ull;
+inline constexpr uint64_t Composite = 0x3265b01ed00a5c01ull;
+constexpr bool Consumer(uint64_t hash) { return hash == Lighting || hash == Composite; }
+// Guest ISA: lighting loads a sampler at +0xc0; compositor loads samplers
+// at +0xa0 and +0xc0. They are NOT ordinary native SRT leaves.
+constexpr bool SamplerSpan(uint64_t hash, uint64_t offset, uint64_t bytes) {
+    if (!Consumer(hash) || !bytes || bytes > 16 || ((offset | bytes) & 3u)) return false;
+    const auto inside = [&](uint64_t base) {
+        return offset >= base && offset - base < 16 && bytes <= 16 - (offset - base);
+    };
+    return inside(192) || (hash == Composite && inside(160));
+}
 inline constexpr std::array<uint32_t, 44> Code {
     0xbfa00002u,0xd7460000u,0x04010c0cu,0xf4201a84u,0xfa000000u,0xbf8cc07fu,
     0x7da8006au,0xbf88001du,0xf4200204u,0xfa000004u,0xbf8cc07fu,0x7e020c08u,
@@ -75,9 +87,30 @@ struct ReadRecord {
     [[nodiscard]] bool Word(uint64_t address,uint32_t& value) const {
         if(!Covers(address,4))return false;
         const auto index=uint32_t((address-destination.address)/4);
-        if(!proof.Certifies(index))return false;
-        value=source[index%proof.period];
-        return true;
+        if(proof.Certifies(index)) {
+            value=source[index%proof.period];
+            return true;
+        }
+        // Even when the modulo identity is not certified, the actual
+        // source can prove a unique result across every possible quotient.
+        // Never guess the value of an out-of-bounds formatted load.
+        if (!proof.Valid()) return false;
+        const auto lo = ExactModuloCertificate::High(proof.low,index);
+        const auto hi = ExactModuloCertificate::High(proof.high,index);
+        if (hi < lo || hi-lo > 4) return false;
+        const auto count = destination.bytes/4;
+        bool first = true;
+        uint32_t result = 0;
+        for (uint64_t q = lo; q <= hi; ++q) {
+            auto i = index - proof.period*static_cast<uint32_t>(q);
+            if(i>=proof.period)i-=proof.period;
+            if(i>=proof.period)i-=proof.period;
+            if(i>=count)return false;
+            if(!first && source[i]!=result)return false;
+            result=source[i];first=false;
+        }
+        value=result;
+        return !first;
     }
 };
 class ReadTable {
@@ -103,6 +136,18 @@ public:
         r.destination=shape.destination;r.mapping=mapping;r.writer=writer;r.unregister_epoch=unregister_epoch;
         r.proof=proof;r.successful_reads=0;
         std::copy(source.begin(),source.end(),r.source.begin());
+        return true;
+    }
+    // Atomic result: a refused lane cannot leak a partial descriptor.
+    [[nodiscard]] bool Read(ReadRecord& record,uint64_t hash,uint64_t address,
+                            std::span<uint32_t> output) {
+        if(output.empty() || output.size()>4 || address<record.destination.address ||
+           !SamplerSpan(hash,address-record.destination.address,output.size_bytes()))return false;
+        std::array<uint32_t,4> values{};
+        for(size_t i=0;i<output.size();++i)
+            if(!record.Word(address+4*i,values[i]))return false;
+        std::copy_n(values.begin(),output.size(),output.begin());
+        ++record.successful_reads;
         return true;
     }
     [[nodiscard]] ReadRecord* Find(uint64_t address,uint64_t bytes) {

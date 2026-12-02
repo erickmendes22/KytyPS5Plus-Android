@@ -1,0 +1,97 @@
+#include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
+#include <cassert>
+#include <cstdio>
+#include <limits>
+using namespace Libs::Graphics::ExactSmallProducer;
+namespace M=Libs::Graphics::ExactModuloCertificate;
+
+int main() {
+    // Shape and identity copied from the #869 diagnostic, no assumed inputs.
+    constexpr std::array<uint32_t,12> sgprs{
+        0x003005e0,0x00040002,0xb4,0x00014004,
+        0x0ed7fcb0,0x00040002,0xb4,0x00014004,
+        0x16ffe810,0x00100002,1,0x0004dfac};
+    const auto shape=Describe(sgprs,3);
+    assert(shape.Valid() && shape.destination.address==0x20ed7fcb0ull && shape.destination.bytes==720);
+    assert(!Describe(sgprs,2).Valid());
+    auto alias=sgprs;alias[0]=alias[4];assert(!Describe(alias,3).Valid());
+    auto bad=sgprs;bad[3]^=1;assert(!Describe(bad,3).Valid());
+    assert(MatchesCode(Shader,Code));
+    assert(!MatchesCode(Lighting,Code));
+    auto code=Code;code[23]^=1;assert(!MatchesCode(Shader,code));
+    assert(MatchesCode(Shader,std::span(Code).first(38)));
+    assert(!MatchesCode(Shader,std::span(Code).first(37)));
+    assert(SamplerSpan(Lighting,192,16));
+    assert(!SamplerSpan(Lighting,160,4));
+    assert(SamplerSpan(Composite,160,16));
+    assert(SamplerSpan(Composite,192,16));
+    assert(!SamplerSpan(Composite,172,8));
+    assert(!SamplerSpan(Composite,160,0));
+    assert(!SamplerSpan(Composite,161,4));
+    assert(!SamplerSpan(Shader,192,4));
+    std::array<uint32_t,180> src{};
+    std::array<uint32_t,4> params{180,2,0,0};
+    ReadTable table;
+    assert(!table.Active());
+    assert(!table.Arm(shape,src,params,{0,2},5,1));
+    assert(!table.Arm(shape,src,params,{1,2},0,1));
+    params[1]=0;assert(!table.Arm(shape,src,params,{1,2},5,1));
+    params[1]=181;assert(!table.Arm(shape,src,params,{1,2},5,1));
+    uint64_t checked=0,accepted=0,refused=0,unique=0,uniform=0,seed_checks=0;
+    // Exhaust all possible corrected-quotient values, independent of the
+    // implementation of Word. Distinct and replicated source patterns.
+    for(uint32_t p=2;p<=180;++p){
+        params[1]=p;
+        const auto proof=M::Lookup(p);
+        const auto seeds=M::BoundSeeds(p);
+        assert(proof.Valid()&&seeds.valid);
+        for(uint64_t seed=seeds.low;seed<=seeds.high;++seed){
+            const uint64_t corr=M::High(uint32_t(0u-p)*uint32_t(seed),uint32_t(seed));
+            if(proof.low!=0 || proof.high!=UINT32_MAX){
+                assert(uint64_t(seeds.low)+corr>=proof.low);
+                assert(uint64_t(seeds.high)+corr<=proof.high);
+            }
+            ++seed_checks;
+        }
+        for(unsigned pattern=0;pattern<3;++pattern){
+            for(size_t i=0;i<src.size();++i)src[i]=pattern==0?uint32_t(i*17+1):pattern==1?0x12345678u:uint32_t(i%4);
+            assert(table.Arm(shape,src,params,{1,2},5,1));
+            auto* rec=table.Find(shape.destination.address+160,4);assert(rec);
+            for(uint32_t index:{40u,41u,42u,43u,48u,49u,50u,51u}){
+                const auto qlo=M::High(proof.low,index),qhi=M::High(proof.high,index);
+                bool agree=true,first=true;uint32_t expected=0;
+                for(uint64_t q=qlo;q<=qhi;++q){
+                    auto r=uint32_t(index-p*uint32_t(q));
+                    if(r>=p)r-=p;
+                    if(r>=p)r-=p;
+                    if(r>=src.size()){agree=false;break;}
+                    if(first){expected=src[r];first=false;}else if(src[r]!=expected){agree=false;break;}
+                }
+                uint32_t got=0xdeadbeefu;
+                const bool ok=rec->Word(shape.destination.address+index*4,got);
+                ++checked;
+                if(ok){assert(agree&&!first&&got==expected);++accepted;if(pattern==0)++unique;if(pattern==1)++uniform;}
+                else {assert(got==0xdeadbeefu);++refused;}
+            }
+            std::array<uint32_t,4> out{11,22,33,44};
+            const auto before=out;
+            if(!table.Read(*rec,Composite,shape.destination.address+160,out))assert(out==before);
+            assert(!table.Read(*rec,Lighting,shape.destination.address+160,out));
+            table.Invalidate(shape.destination.address+160,4);
+            assert(!table.Active()&&!table.Find(shape.destination.address+160,4));
+        }
+    }
+    params[1]=180;src.fill(7);
+    assert(table.Arm(shape,src,params,{1,2},5,1));
+    auto* rec=table.Find(shape.destination.address+192,4);assert(rec);
+    const uint64_t dest=shape.destination.address;
+    table.Invalidate(dest-16,16);assert(table.Active());
+    table.Invalidate(dest+720,4);assert(table.Active());
+    std::array<uint32_t,1> out{};
+    for(unsigned i=0;i<64;++i)assert(table.Read(*rec,Lighting,dest+192,out)&&out[0]==7);
+    assert(!table.Find(dest+192,4));
+    table.Invalidate(dest,720);assert(!table.Active());
+    std::printf("periods=179 word_cases=%llu accepted=%llu refused=%llu distinct=%llu uniform=%llu seed_checks=%llu\n",
+        (unsigned long long)checked,(unsigned long long)accepted,(unsigned long long)refused,
+        (unsigned long long)unique,(unsigned long long)uniform,(unsigned long long)seed_checks);
+}

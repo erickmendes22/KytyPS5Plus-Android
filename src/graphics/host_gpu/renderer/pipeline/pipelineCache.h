@@ -157,7 +157,8 @@ public:
 	                    const ShaderIndirectDrawInfo& indirect = {});
 	ShaderProgram GetComputeProgram(const HW::ComputeShaderInfo& regs,
 	                                const HW::ShaderRegisters&   sh,
-	                                ShaderComputeInputInfo&      input_info, bool* omitted_empty = nullptr);
+	                                ShaderComputeInputInfo&      input_info, bool* omitted_empty = nullptr,
+                                    bool* exact_small_producer = nullptr);
 
 	// Null while the pipeline is still being created on a worker (--async-shaders): the caller
 	// skips the draw and retries on the next draw with the same state.

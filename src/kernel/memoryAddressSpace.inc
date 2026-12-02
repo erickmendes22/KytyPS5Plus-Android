@@ -180,6 +180,14 @@ public:
 	}
 
 	[[nodiscard]] uint64_t GetBackingSize() const { return m_size; }
+    [[nodiscard]] uint64_t MappingEpoch() {
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
+        const std::shared_lock lock(m_mutex);
+        return m_mapping_epoch;
+#else
+        return 0;
+#endif
+    }
 
 
 
@@ -883,6 +891,7 @@ public:
 	[[nodiscard]] uint64_t GetGranularity() const { return m_granularity; }
 	[[nodiscard]] uint64_t GetBackingBase() const { return m_backing->GetBackingBase(); }
 	[[nodiscard]] uint64_t GetBackingSize() const { return m_backing->GetBackingSize(); }
+    [[nodiscard]] uint64_t BackingMappingEpoch() { return m_backing->MappingEpoch(); }
 
 
 

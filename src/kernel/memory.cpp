@@ -1271,6 +1271,13 @@ static bool TryReadSrtCleanPage(Graphics::RenderContext& renderer,uint64_t addre
     return read;
 }
 
+bool GetShaderResourceMappingStamp(uint64_t& backing,uint64_t& virtual_mapping) {
+    if(!g_guest_address_space || !g_virtual_ranges)return false;
+    virtual_mapping=g_virtual_ranges->MappingGeneration();
+    backing=g_guest_address_space->BackingMappingEpoch();
+    return backing && virtual_mapping && virtual_mapping==g_virtual_ranges->MappingGeneration();
+}
+
 bool TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,
                                   bool image_sync, ShaderResourceRead read_mode) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::CoherentRead);
@@ -1281,6 +1288,7 @@ bool TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,
 	if (image_sync && size != 0 && size <= 64u && g_gpu_resources != nullptr &&
 	    Graphics::GuestGpu::IsGpuThread() && IsGpuAddressRange(vaddr, size)) {
 		auto& renderer = GetGpuResources();
+        if (renderer.GetBufferCache().TryReadExactProducer(vaddr,data,size,Common::PerfStats::CurrentTraceShader())) return true;
 		if (TryReadSrtCleanPage(renderer, vaddr, data, size)) return true;
 		auto& buffers = renderer.GetBufferCache();
 		const auto dirty_generation = buffers.GpuDirtyGeneration();
@@ -1441,6 +1449,7 @@ static bool ReadCompletedShaderResourceBacking(uint64_t vaddr, void* data, uint6
 	// The ordinary reader may have to reconcile a native image. Only the
 	// buffer-only case is equivalent to a pure, non-publishing comparison.
 	if (renderer.GetTextureCache().HasCachedImageOverlap(folded, size)) return false;
+    if (renderer.GetBufferCache().TryReadExactProducer(folded,data,size,Common::PerfStats::CurrentTraceShader())) return true;
 	return renderer.GetBufferCache().TryReadShaderBytesBeforePagePublication(folded, data, size, false, mixed_trial);
 }
 

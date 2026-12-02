@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/renderer/gpuPipeline.h"
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
+#include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/host_gpu/renderer/demonsCounterGate.h"
@@ -2584,10 +2585,17 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 
 ShaderProgram PipelineCache::GetComputeProgram(const HW::ComputeShaderInfo& regs,
                                                const HW::ShaderRegisters&   sh,
-                                               ShaderComputeInputInfo&      input_info, bool* omitted_empty) {
+                                               ShaderComputeInputInfo&      input_info, bool* omitted_empty, bool* exact_small_producer) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Pipeline);
 	input_info.host_subgroup_size = m_graphics.SupportsComputeWave64() ? 64u : 32u;
 	const auto        params      = PrepareProgram(regs, sh, input_info);
+    if(exact_small_producer) {
+        *exact_small_producer=ExactSmallProducer::MatchesCode(params.hash,params.code) &&
+            DsCoherentSrtEnabled() && GuestGpu::IsGpuThread() && !input_info.async_compute &&
+            !GpuPipeline::Enabled() && !GpuPipeline::BackIfCreated() &&
+            DemonsCausalMatrix::Mode()==DemonsCausalMatrix::Control &&
+            !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled();
+    }
     if (omitted_empty) {
         *omitted_empty = false;
         static const bool omit_empty = DsOptionEnabled("KYTY_DS_OMIT_EMPTY_COMPUTE");
