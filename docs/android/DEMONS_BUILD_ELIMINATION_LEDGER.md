@@ -4,6 +4,21 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Validação após 69b72cc, sem APK
+
+- Base de gameplay `6a3609c`. A revisão `69b72cc` ainda excluía a forma de
+  796 DWORDs no armamento do produtor. O despacho agora usa os dois
+  tamanhos já certificados por `ExactSmallProducer::Describe`.
+- A prova de identidade do escritor agora cobre todos os bytes com
+  intervalos. O teste intercalou cinco destinos de 180 e 796 DWORDs
+  em quatro slots e verificou que os quatro registros válidos sobrevivem.
+  Escritas sobrepostas e mudança de mapeamento permitem reaproveitar slots.
+- Nenhum ramo de espera foi eliminado em gameplay nesta validação.
+  O SPIR-V emitido para um sampler nativo e a referência de amostragem
+  concordaram em 12 casos no Lavapipe. A decisão de empacotar continua
+  condicionada à seleção correta no caminho Android e à eliminação
+  da espera de downloads.
+
 ## Build #810 — SRT nativa com cópia no lote aberto
 
 - Base `65d43ea`, com a sessão da #806 como referência agregada. O contrato

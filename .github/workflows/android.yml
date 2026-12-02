@@ -406,6 +406,7 @@ jobs:
             demons_mixed_pixel_policy_test
             exact_small_producer_read_test
             srt_batch_compare_test
+            exact_writer_coverage_test
             demons_counter_image_policy_test
             exact_memo_admission_test
             exact_memo_key_test

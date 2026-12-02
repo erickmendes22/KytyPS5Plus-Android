@@ -4,6 +4,8 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <span>
+#include <utility>
 
 namespace Libs::Graphics {
 // Replace precisely [begin,end). Merge only overlapping equal-tick intervals.
@@ -57,6 +59,38 @@ void OverlayExactWriterTick(Map& ranges, uint64_t begin, uint64_t end, uint64_t 
     if (anchor != ranges.end()) anchor->second.end = end;
     else ranges.emplace_hint(pos, begin, typename Map::mapped_type{end, tick});
 }
+// Prove coverage of every byte. The newest overlapping tick is sufficient
+// for a semaphore wait, but cannot certify which producer supplied the range.
+template<class Map>
+bool HasExactWriterCoverage(const Map& ranges,
+                            std::span<const std::pair<uint64_t, uint64_t>> pending,
+                            uint64_t current, uint64_t begin, uint64_t end, uint64_t writer) {
+    if (begin >= end || writer == 0 || writer > current) return false;
+    if (writer != current && std::ranges::any_of(pending, [&](const auto& range) {
+            return range.first < end && begin < range.second;
+        })) return false;
+
+    auto interval = ranges.upper_bound(begin);
+    if (interval != ranges.begin()) --interval;
+    while (begin < end) {
+        while (interval != ranges.end() && interval->second.end <= begin) ++interval;
+        if (interval != ranges.end() && interval->first <= begin && interval->second.tick == writer) {
+            begin = interval->second.end;
+            continue;
+        }
+        if (writer != current) return false;
+        // The open command buffer supersedes an older tick only on bytes it wrote.
+        auto covered = begin;
+        for (const auto& [lo, hi] : pending) {
+            if (lo <= begin) covered = std::max(covered, hi);
+            if (covered >= end) return true;
+        }
+        if (covered == begin) return false;
+        begin = covered;
+    }
+    return true;
+}
+
 // The first surviving tick is a lower bound on every retained entry.
 // Overwrites may raise the true minimum, but cannot lower it except through
 // NoteWrite. Skip pruning even on advancing GPU completion until a live

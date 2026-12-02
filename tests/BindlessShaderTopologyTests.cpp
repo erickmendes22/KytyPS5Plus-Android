@@ -10,6 +10,7 @@
 #include <spirv/unified1/spirv.hpp>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <memory>
 #include <string>
 using namespace Libs::Graphics;
@@ -145,7 +146,7 @@ void CheckBindlessImageTopology() {
 }
 
 
-void CheckProducerSamplerTopology() {
+void CheckProducerSamplerTopology(const char* output_path) {
   constexpr const char* name="ProducerSamplerTopology";
   using namespace ShaderRecompiler::IR;
   Program program{};
@@ -161,7 +162,7 @@ void CheckProducerSamplerTopology() {
   auto& sampler=block->AppendNewInst(ValueOpcode::GetSamplerResource,
       {Value(0u),Value(0u),Value(0u),Value(0u)});
   auto& address=block->AppendNewInst(ValueOpcode::MakeImageAddress,
-      {Value(0u),Value(0u),Value(0u),Value(0u),Value(0u),Value(0u),Value(0u),
+      {Value(0x3fa00000u),Value(0x3f000000u),Value(0u),Value(0u),Value(0u),Value(0u),Value(0u),
        Value(0u),Value(0u),Value(0u),Value(0u),Value(0u),Value(0u)});
   MemoryInfo memory{};
   memory.kind=ResourceKind::Image;
@@ -176,8 +177,13 @@ void CheckProducerSamplerTopology() {
       {Value(&image),Value(&sampler),Value(&address),Value(true)});
   sample.SetFlags(MemoryFlags{.index=0,.pc=0x10f0});
   auto& x=block->AppendNewInst(ValueOpcode::CompositeExtractU32x4,{Value(&sample),Value(0u)});
-  block->AppendNewInst(ValueOpcode::ReferenceU32,{Value(&x)});
-  program.descriptor_sources.resize(2);
+  auto& output=block->AppendNewInst(ValueOpcode::GetBufferResource,
+      {Value(0u),Value(0u),Value(0u),Value(0u)});
+  auto& store=block->AppendNewInst(ValueOpcode::StoreBufferU32,
+      {Value(&output),Value(0u),Value(0u),Value(0u),Value(&x),Value(true)});
+  store.SetFlags(MemoryFlags{.index=1,.pc=0x10f4});
+  program.memory_info.push_back({.kind=ResourceKind::Buffer,.resource=1});
+  program.descriptor_sources.resize(3);
   program.descriptor_sources[0].dword_count=8;
   program.descriptor_sources[1].dword_count=4;
   ImageResource texture{};
@@ -195,6 +201,11 @@ void CheckProducerSamplerTopology() {
   native.packed_stride=4;
   native.producer_sampler_words=true;
   program.info.buffers.push_back(native);
+  BufferResource result{};
+  result.source=2;
+  result.written=true;
+  result.packed_stride=4;
+  program.info.buffers.push_back(result);
   SamplerResource root{};
   root.source=1;
   root.snapshot_index=0;
@@ -232,10 +243,21 @@ void CheckProducerSamplerTopology() {
   Require(name,"GPU-selected sampler",sampled!=0 &&
       std::ranges::find(nonuniform,sampled)!=nonuniform.end(),
       "GPU sampler index lost its nonuniform decoration");
+  if (output_path) {
+    std::ofstream file(output_path, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(spirv.data()), spirv.size() * sizeof(uint32_t));
+    Require(name, "Vulkan fixture export", file.good(), "could not write native SPIR-V");
+    using Kind = DescriptorBindingKind;
+    std::printf("bindings buffers=%u producer=%u output=%u table=%u samplers=%u image=%u\n",
+        NativeBinding(program.stage, Kind::Buffers), program.info.buffers[0].descriptor_index,
+        program.info.buffers[1].descriptor_index, NativeBinding(program.stage, Kind::FlattenedSrt),
+        NativeBinding(program.stage, Kind::Samplers),
+        NativeBinding(program.stage, *DescriptorBindingForImage(program.info.images[0])));
+  }
   std::printf("[host]    %-32s ok\n",name);
 }
 
-int main() {
+int main(int argc, char** argv) {
   Common::InitializeThreads();
   Common::Subsystems subsystems;
   subsystems.Initialize<Config::Lifecycle>();
@@ -246,5 +268,5 @@ int main() {
   subsystems.Initialize<Libs::LibKernel::Memory::Lifecycle>();
   ShaderInit();
   CheckBindlessImageTopology();
-  CheckProducerSamplerTopology();
+  CheckProducerSamplerTopology(argc == 2 ? argv[1] : nullptr);
 }

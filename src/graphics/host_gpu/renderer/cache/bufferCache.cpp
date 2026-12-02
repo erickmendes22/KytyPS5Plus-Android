@@ -1050,6 +1050,13 @@ uint64_t BufferCache::PrepareGuestRead(uint64_t vaddr, uint64_t size) {
 	return writer;
 }
 
+bool BufferCache::HasExactProducerWriter(uint64_t address, uint64_t bytes, uint64_t writer) const {
+    const std::shared_lock lock(m_gpu_modified_mutex);
+    return m_gpu_modified_ranges.Contains(address, bytes) &&
+        HasExactWriterCoverage(m_write_ticks, m_pending_writes, m_scheduler.CurrentTick(),
+                               address, address + bytes, writer);
+}
+
 bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
         const vk::DescriptorBufferInfo& bound,uint32_t adjustment,std::span<uint32_t> output) {
     if (output.size_bytes()!=bytes || !bytes || !bound.buffer || bound.range==VK_WHOLE_SIZE ||
@@ -1092,12 +1099,7 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
     ExactSmallProducer::MappingStamp mapping{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
        !(record->mapping==mapping))return false;
-    {
-        const std::shared_lock lock(m_gpu_modified_mutex);
-        if(!m_gpu_modified_ranges.Contains(address,bytes))return false;
-        for(uint64_t offset=0;offset<bytes;offset+=4)
-            if(WriterTick(address+offset,address+offset+4)!=record->writer)return false;
-    }
+    if (!HasExactProducerWriter(address, bytes, record->writer)) return false;
     std::array<uint32_t,ExactSmallProducer::MaxWords> exact{};
     for(size_t i=0;i<output.size();++i)
         if(!record->Word(address+i*4,exact[i]))return false;
@@ -1128,12 +1130,7 @@ bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
     const auto tick=m_scheduler.CurrentTick();
     if(owner.Handle()!=bound.buffer || !owner.IsInBounds(address,bytes) ||
        owner.Offset(address)!=bound.offset+adjustment)return false;
-    {
-        const std::shared_lock lock(m_gpu_modified_mutex);
-        if(!m_gpu_modified_ranges.Contains(address,bytes))return false;
-        for(uint64_t word=0;word<bytes;word+=4)
-            if(WriterTick(address+word,address+word+4)!=tick)return false;
-    }
+    if (!HasExactProducerWriter(address, bytes, tick)) return false;
     ExactSmallProducer::MappingStamp current{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(current.backing,current.virtual_mapping) ||
        !(current==mapping))return false;
@@ -1170,16 +1167,8 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
        IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes) ||
        m_texture_cache.HasCachedImageOverlap(address,bytes))
         return refuse("ownership_or_writer");
-    {
-        const std::shared_lock lock(m_gpu_modified_mutex);
-        if(!m_gpu_modified_ranges.Contains(address,bytes))
-            return refuse("ownership_or_writer");
-        // A maximum tick for a range is not proof that every DWORD belongs
-        // to that writer. Require the same provenance as the GPU sampler mirror.
-        for(uint64_t word=0;word<bytes;word+=4)
-            if(WriterTick(address+word,address+word+4)!=record->writer)
-                return refuse("ownership_or_writer");
-    }
+    if (!HasExactProducerWriter(address, bytes, record->writer))
+        return refuse("ownership_or_writer");
     const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
     if(!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(address,bytes))
         return refuse("native_owner");
@@ -1214,12 +1203,7 @@ bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDoma
        m_texture_cache.HasCachedImageOverlap(address,bytes))return false;
     const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
     if(!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(address,bytes))return false;
-    {
-        const std::shared_lock lock(m_gpu_modified_mutex);
-        if(!m_gpu_modified_ranges.Contains(address,bytes))return false;
-        for(uint64_t word=0;word<bytes;word+=4)
-            if(WriterTick(address+word,address+word+4)!=record->writer)return false;
-    }
+    if (!HasExactProducerWriter(address, bytes, record->writer)) return false;
     const auto mirror=record->SamplerMirror(address);
     output.assign(mirror.begin(),mirror.end());
     if(output.empty())return false;

@@ -150,8 +150,17 @@ public:
         auto proof=ExactModuloCertificate::Lookup(params[1]);
         if(!proof.Valid())return false;
         Invalidate(shape.destination.address,shape.destination.bytes);
-        auto& r=m_entries[m_next++%m_entries.size()];
-        if(!r.writer)++m_active;
+        // Reclaim only records already invalidated by a write or mapping change.
+        for (auto& entry : m_entries) {
+            if (entry.writer && entry.mapping != mapping) {
+                entry.writer = 0;
+                --m_active;
+            }
+        }
+        auto slot = std::ranges::find(m_entries, uint64_t{0}, &ReadRecord::writer);
+        if (slot == m_entries.end()) return false;
+        auto& r = *slot;
+        ++m_active;
         r.destination=shape.destination;r.mapping=mapping;r.writer=writer;r.unregister_epoch=unregister_epoch;
         r.proof=proof;r.successful_reads=0;
         std::copy(source.begin(),source.end(),r.source.begin());
@@ -190,6 +199,6 @@ public:
     }
 private:
     std::array<ReadRecord,4> m_entries{};
-    size_t m_next=0,m_active=0;
+    size_t m_active=0;
 };
 } // namespace Libs::Graphics::ExactSmallProducer

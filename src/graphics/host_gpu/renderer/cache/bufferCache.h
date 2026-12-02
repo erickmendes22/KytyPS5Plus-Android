@@ -301,6 +301,7 @@ private:
 	// Newest tick that wrote any byte of [begin, end): 0 when complete or unknown-but-complete,
 	// CurrentTick() when a pending write overlaps (it is in the open command buffer).
 	[[nodiscard]] uint64_t WriterTick(uint64_t begin, uint64_t end) const;
+	[[nodiscard]] bool HasExactProducerWriter(uint64_t address, uint64_t bytes, uint64_t writer) const;
 	// GPU thread, for a guest read fault: the tick of the command buffer that must complete
 	// before the fault's download can copy without waiting (submitting it if it is the open one),
 	// or 0 when nothing needs waiting for.

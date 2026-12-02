@@ -4,6 +4,19 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Contrato ativo de desempenho após 69b72cc
+
+Despacho de `22e03286` → autoria completa dos bytes → entrega nativa
+de escalar ou seleção nativa do sampler → consumidor. A autoria foi
+comparada localmente com um registro independente por byte. O
+contraexemplo em que o tick novo cobre só um byte de um DWORD foi
+corrigido. O intervalo +0x2a8 do consumidor `87f8e2ab` ficou identificado
+como entrada dos cálculos de posição. Segue aberta a eliminação dos
+downloads residuais, em especial o load de `7cbb6b7bf8165d80` no 0x15.
+Nos 12 casos Vulkan sintéticos, o sampler selecionado pelo shader
+devolveu o mesmo texel esperado para o descritor completo. Segue
+pendente o elo dos 16 bytes reais ao resultado no driver Android.
+
 ## Build #807 — operação testemunha da integração serial
 
 Entrada: o mesmo plano, userdata, contexto de avaliação e bytes atuais. Saída:

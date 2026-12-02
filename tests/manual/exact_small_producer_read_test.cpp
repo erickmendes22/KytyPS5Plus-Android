@@ -5,6 +5,36 @@
 using namespace Libs::Graphics::ExactSmallProducer;
 namespace M=Libs::Graphics::ExactModuloCertificate;
 
+void CheckInterleavedProducers(std::array<uint32_t,12> sgprs) {
+    ReadTable table;
+    std::array<uint32_t, MaxWords> input;
+    input.fill(9);
+    std::array<Shape, 5> shapes;
+    for (size_t i = 0; i < shapes.size(); ++i) {
+        const auto words = i % 2 == 0 ? 180u : 796u;
+        sgprs[4] += 0x1000;
+        sgprs[2] = sgprs[6] = words;
+        shapes[i] = Describe(sgprs, (words + 63) / 64);
+        assert(shapes[i].Valid());
+        assert(table.Arm(shapes[i], std::span(input).first(words), std::array{words, words, 0u, 0u},
+                         {1, 2}, 10 + i, 1) == (i < 4));
+    }
+    for (size_t i = 0; i < 4; ++i) {
+        const auto address = shapes[i].destination.address + 192;
+        const auto* record = table.FindSamplerMirror(address);
+        assert(record && record->writer == 10 + i);
+    }
+    const auto& new_shape = shapes.back();
+    const auto params = std::array{new_shape.words, new_shape.words, 0u, 0u};
+    const auto source = std::span(input).first(new_shape.words);
+    table.Invalidate(shapes[1].destination.address, 4);
+    assert(table.Arm(new_shape, source, params, {1, 2}, 14, 1));
+    assert(!table.FindSamplerMirror(shapes[1].destination.address + 192));
+    assert(table.FindSamplerMirror(new_shape.destination.address + 192)->writer == 14);
+    assert(table.Arm(new_shape, source, params, {1, 3}, 15, 1));
+    assert(!table.FindSamplerMirror(shapes[0].destination.address + 192));
+}
+
 int main() {
     // Shape and identity copied from the #869 diagnostic, no assumed inputs.
     constexpr std::array<uint32_t,12> sgprs{
@@ -12,6 +42,7 @@ int main() {
         0x0ed7fcb0,0x00040002,0xb4,0x00014004,
         0x16ffe810,0x00100002,1,0x0004dfac};
     const auto shape=Describe(sgprs,3);
+    CheckInterleavedProducers(sgprs);
     assert(shape.Valid() && shape.destination.address==0x20ed7fcb0ull && shape.destination.bytes==720);
     assert(!Describe(sgprs,2).Valid());
     auto alias=sgprs;alias[0]=alias[4];assert(!Describe(alias,3).Valid());

@@ -4,6 +4,22 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Autoria e seleção do sampler após a captura de 6a3609c
+
+| Operação | Referência | Resultado |
+|---|---|---|
+| `22e03286` → leitura de 4 ou 16 bytes | Último escritor de cada byte | Rejeição de DWORD parcialmente sobrescrito e de lacunas, mais 880.000 comparações locais sem divergência. |
+| `22e03286` → `d9a54cb7` / `3265b01e` | Descritor de quatro DWORDs carregado pela ISA guest | `d9a54cb7` carrega +0xc0 e amostra nos PCs 0x74 e 0x174. `3265b01e` usa +0xa0 e +0xc0. O emissor de produção passou em 12 amostragens Vulkan sintéticas no Lavapipe, com três samplers e alteração de um DWORD por vez. As decisões da revisão nova no driver Android ainda precisam de captura. |
+| `22e03286` → `87f8e2ab`, 796 DWORDs | ISA guest do mesmo shader na captura | O load de s[10:11]+0x2a8 no PC 0x64 fornece o DWORD 170 e o seguinte às multiplicações em 0x90 e 0x8c. A revisão capturada registrou admissão de dois escalares nativos. |
+
+Na captura de 6a3609c, os últimos 30 relatórios de espera abrangem 30,455 s
+e somam 3,512 s de download. O 0x15 responde por 1,797 s e o 0x2d por
+0,572 s. O maior leitor atribuído no 0x15 é `7cbb6b7bf8165d80`, em
+`0x20ed7ff50`, com 1,632 s atribuídos nesse intervalo. Falta o destino
+SSA desse load para decidir se pode usar entrega nativa ou exige
+especialização. A captura não inclui a revisão que habilita os dois
+tamanhos no ponto real de despacho.
+
 ## Dependência CPU da SRT gráfica
 
 | Operação | Referência independente | Evidência |
