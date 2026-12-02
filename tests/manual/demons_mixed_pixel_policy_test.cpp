@@ -1,4 +1,5 @@
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
+#include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include <cassert>
 #include <initializer_list>
 using namespace Libs::Graphics::DemonsMixedPixel;
@@ -18,4 +19,23 @@ int main() {
     assert(!CanRetryNative(4,false));
     assert(!CanRetryNative(8,true));
     assert(!CanRetryNative(0,true));
+    namespace Hot = Libs::Graphics::DemonsSrtHot;
+    constexpr auto late = uint64_t{0x87f8e2ab12345678ull};
+    static_assert(Hot::LateScalarConsumer(late));
+    static_assert(Hot::ScalarConsumer(late));
+    static_assert(!Hot::LateScalarConsumer(late ^ (uint64_t{1} << 32)));
+    static_assert(!Hot::ScalarConsumer(Hot::Consumers[0]));
+    assert(Hot::Hint(late) == 0); // never trust a guessed address
+    assert(Hot::Observe(late,0x2080002a8ull,16) == nullptr);
+    assert(Hot::Hint(late) == 0);
+    assert(Hot::Observe(late,0x2080002a8ull,4) != nullptr);
+    assert(Hot::Hint(late) == 0x2080002a8ull);
+    Hot::Claim(0x22e0328668b00aa3ull,0x208000000ull,4096,100);
+    assert(Hot::Lookup(late)->writer == 0x22e0328668b00aa3ull);
+    assert(Hot::Lookup(late)->tick == 100);
+    assert(Hot::WantCode(late));
+    assert(Hot::Observe(late,0x2080012a8ull,4) != nullptr);
+    assert(Hot::Hint(late) == 0x2080012a8ull);
+    assert(Hot::Lookup(late)->writer == 0); // address changes invalidate provenance
+    assert(!OrderedWriter(late,99,100)); // no prior-tick relaxation for this shader
 }

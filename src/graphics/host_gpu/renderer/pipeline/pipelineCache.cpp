@@ -676,22 +676,23 @@ struct PipelineCache::ProgramCache {
 			// A pixel sampler still needs authoritative CPU-visible bytes. Only retry
 			// a failed walk after its first missing range becomes readable.
 			const bool hot_pixel = DemonsMixedPixel::Consumer(resource_plan.shader_hash);
-			if(!hot_pixel && resource_plan.shader_hash!=0x1114dd977f3d0adbull&&resource_plan.shader_hash!=0xaff9c7ef505c6253ull)return false;
+			const bool late_scalar = DemonsSrtHot::LateScalarConsumer(resource_plan.shader_hash);
+			if(!hot_pixel && !late_scalar && resource_plan.shader_hash!=0x1114dd977f3d0adbull&&resource_plan.shader_hash!=0xaff9c7ef505c6253ull)return false;
 			if(!enabled || !runtime.read_clean_memory || resource_plan.srt_native_leaf_slots.empty() ||
 			   !DemonsSrtHot::Enabled() || ShaderDump::DsLightingCapture() || DemonsPrelightTrace::Enabled())return false;
 			const auto op=Common::PerfStats::CurrentPm4Opcode();
 			if(op!=0x2du && op!=0x35u)return false;
 			const auto hint=DemonsSrtHot::Hint(resource_plan.shader_hash);
 			if(!hint||!mixed_retry.Ready()||!Libs::LibKernel::Memory::CanCaptureNativeShaderWord(hint))return false;
-            if (hot_pixel && mixed_missing_bytes) {
+            if ((hot_pixel || late_scalar) && mixed_missing_bytes) {
                 std::array<uint32_t,16> current{};
                 const bool native_retry = DemonsMixedPixel::CanRetryNative(mixed_missing_bytes,
                     mixed_missing_bytes == 4 &&
                     Libs::LibKernel::Memory::CanCaptureNativeShaderWord(mixed_missing_address));
                 if (!native_retry && !Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(
                         mixed_missing_address,current.data(),mixed_missing_bytes) &&
-                    !Libs::LibKernel::Memory::TryReadMixedShaderResourceBacking(
-                        mixed_missing_address,current.data(),mixed_missing_bytes)) {
+                    !(hot_pixel && Libs::LibKernel::Memory::TryReadMixedShaderResourceBacking(
+                        mixed_missing_address,current.data(),mixed_missing_bytes))) {
                     mixed_missing_bytes=0;
                     mixed_retry.Failure();
                     return false;
@@ -730,7 +731,11 @@ struct PipelineCache::ProgramCache {
 			trial.native_words=&words;trial.can_native_word=Libs::LibKernel::Memory::CanCaptureNativeShaderWord;
 			ResourceSnapshot candidate;ResourceSpecialization candidate_spec;
 			const bool walked=MaterializeResources(resource_plan,mixed_scratch,trial,candidate,candidate_spec);
-			if(walked&&!state.refused&&!words.empty()&&candidate.bindless_heaps.empty()&&
+			// For the newly observed shader, a native snapshot is useful only if the
+			// actual expensive address was proved to be a GPU-only leaf. If it is
+			// a sampler/control operand, keep the authoritative serial path.
+			const bool hot_word_native = std::ranges::any_of(words,[&](const auto& w){return w.address==hint;});
+			if(walked&&!state.refused&&!words.empty()&&(!late_scalar||hot_word_native)&&candidate.bindless_heaps.empty()&&
 			   candidate.flattened_srt.size()==resource_plan.srt_reads.size()) {
 				auto native=Libs::LibKernel::Memory::CaptureNativeShaderWords(candidate.flattened_srt,words);
 				if(native){
@@ -748,7 +753,7 @@ struct PipelineCache::ProgramCache {
 			if(mixed_reports++<8)Log::WriteToConsoleAndLog(fmt::format(
 			    "[DS_SRT_MIXED] shader={:016x} words={} admitted=0 walked={} refused={} first_addr=0x{:x} bytes={} site={}\n",
 			    resource_plan.shader_hash,words.size(),walked,state.refused,state.address,state.bytes,state.site?state.site:"none"));
-			if(hot_pixel && state.refused && state.bytes && state.bytes<=64){
+			if((hot_pixel || late_scalar) && state.refused && state.bytes && state.bytes<=64){
                 mixed_missing_address=state.address;
                 mixed_missing_bytes=state.bytes;
             }
