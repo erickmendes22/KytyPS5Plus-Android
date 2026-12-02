@@ -6,6 +6,8 @@
 // until normal publication. This fixture does not measure that net runtime cost
 // and does not relax any clean-read or strict coherence rule.
 #include "graphics/host_gpu/memoryTracker.h"
+#include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
+namespace DemonsMixedPixel = Libs::Graphics::DemonsMixedPixel;
 #include "graphics/host_gpu/rangeSet.h"
 #include "graphics/host_gpu/renderer/cache/multiLevelPageTable.h"
 #include "kernel/addressFold.h"
@@ -173,7 +175,7 @@ struct Harness {
  uint64_t WriterTick(uint64_t,uint64_t)const;
  Common::PerfStats::ReadbackMode ReadBackInPlace(Buffer&,const std::vector<std::pair<uint64_t,uint64_t>>&,uint64_t);
  std::vector<vk::BufferCopy> CollectPage(uint64_t,uint64_t);
- bool TryReadShaderBytesBeforePagePublication(uint64_t,void*,uint64_t,bool=true);
+ bool TryReadShaderBytesBeforePagePublication(uint64_t,void*,uint64_t,bool=true,bool=false);
  std::shared_ptr<const NativeSrtSnapshot> CaptureNativeShaderTable(uint64_t,uint64_t);
  void Write(uint64_t offset,uint32_t value,uint64_t tick){
   const auto addr=Buffer::Base+offset;

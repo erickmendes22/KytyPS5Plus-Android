@@ -48,9 +48,7 @@ data class GameSettings(
     val readbackLead: Boolean = false,
     val deferCounterGate: Boolean = true,
     val omitEmptyCompute: Boolean = false,
-    val omitPixel: Boolean = false,
     val srtBatchCompare: Boolean = true,
-    val srtDirectBatch: Boolean = false,
     val srtExactBufferRebase: Boolean = false,
     val srtRootReplay: Boolean = false,
     val srtObservedUserData: Boolean = false,
@@ -85,9 +83,7 @@ data class GameSettings(
         .put("readbackLead", readbackLead)
         .put("deferCounterGate", deferCounterGate)
         .put("omitEmptyCompute", omitEmptyCompute)
-        .put("omitPixel", omitPixel)
         .put("srtBatchCompare", srtBatchCompare)
-        .put("srtDirectBatch", srtDirectBatch)
         .put("srtExactBufferRebase", srtExactBufferRebase)
         .put("srtRootReplay", srtRootReplay)
         .put("srtObservedUserData", srtObservedUserData)
@@ -139,9 +135,7 @@ data class GameSettings(
                     readbackLead = obj.optBoolean("readbackLead", false),
                     deferCounterGate = obj.optBoolean("deferCounterGate", true),
                     omitEmptyCompute = obj.optBoolean("omitEmptyCompute", false),
-                    omitPixel = obj.optBoolean("omitPixel", false),
                     srtBatchCompare = obj.optBoolean("srtBatchCompare", true),
-                    srtDirectBatch = obj.optBoolean("srtDirectBatch", false),
                     srtExactBufferRebase = obj.optBoolean("srtExactBufferRebase", false),
                     srtRootReplay = obj.optBoolean("srtRootReplay", false),
                     srtObservedUserData = obj.optBoolean("srtObservedUserData", false),

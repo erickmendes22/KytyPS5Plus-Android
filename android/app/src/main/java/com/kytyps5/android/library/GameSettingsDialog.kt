@@ -112,17 +112,9 @@ class GameSettingsDialog(
             text = "0x16 · Omitir compute com contador zero confirmado (experimental)"
             isChecked = current.omitEmptyCompute
         }
-        val omitPixel = Switch(activity).apply {
-            text = "0x2D · Omitir d9a54cb7 após primeiro draw concluído (experimental; pode alterar efeitos visuais)"
-            isChecked = current.omitPixel
-        }
         val srtBatchCompare = Switch(activity).apply {
             text = "Validar SRT em lotes (experimental)"
             isChecked = current.srtBatchCompare
-        }
-        val srtDirectBatch = Switch(activity).apply {
-            text = "SRT · Leitura direta em lote (experimental)"
-            isChecked = current.srtDirectBatch
         }
         val srtExactBufferRebase = Switch(activity).apply {
             text = "SRT · Rebase exato de buffers (experimental)"
@@ -281,13 +273,11 @@ class GameSettingsDialog(
                 addView(label("Aprende leituras lentas de DISPATCH_INDIRECT e envia o produtor mais cedo; conserva as esperas necessárias. Desligue para comparar.", secondary = true))
                 addView(deferCounterGate)
                 addView(omitEmptyCompute)
-                addView(omitPixel)
                 addView(label("Evita a espera CPU do contador quando os recursos e a propriedade da memória são comprovados. Desligue para comparar.", secondary = true))
                 addView(srtBatchCompare)
                 addView(label("Compara os bytes atuais em lotes, sem reutilizar dados antigos. Desligue para comparar.", secondary = true))
                 addView(label("Otimizações PM4/SRT independentes", bold = true))
                 addView(label("Desligadas por padrão. Replay de raiz, rebase e SGPRs observados ativam projeção de SGPRs; replay de raiz também ativa comparação em lotes. Teste uma opção por vez.", secondary = true))
-                addView(srtDirectBatch)
                 addView(srtExactBufferRebase)
                 addView(srtRootReplay)
                 addView(srtObservedUserData)
@@ -363,9 +353,7 @@ class GameSettingsDialog(
                         readbackLead = readbackLead.isChecked,
                         deferCounterGate = deferCounterGate.isChecked,
                         omitEmptyCompute = omitEmptyCompute.isChecked,
-                        omitPixel = omitPixel.isChecked,
                         srtBatchCompare = srtBatchCompare.isChecked,
-                        srtDirectBatch = srtDirectBatch.isChecked,
                         srtExactBufferRebase = srtExactBufferRebase.isChecked,
                         srtRootReplay = srtRootReplay.isChecked,
                         srtObservedUserData = srtObservedUserData.isChecked,

@@ -5,7 +5,6 @@
 #include "common/assert.h"
 #include "common/common.h"
 #include "graphics/host_gpu/renderer/pipeline/shaderWorkerPool.h"
-#include "graphics/host_gpu/renderer/demonsPixelWarmupGate.h"
 #include "graphics/host_gpu/renderer/renderTarget.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/shader/shader.h"
@@ -155,8 +154,7 @@ public:
 	                    std::span<const Prospero::ColorComponentMapping, 8> target_export_mapping,
 	                    bool pixel_active, std::array<ShaderVertexInputInfo, 3>& vertex_info,
 	                    ShaderPixelInputInfo& pixel_info,
-	                    const ShaderIndirectDrawInfo& indirect = {}, CommandScheduler* scheduler = nullptr);
-	void NoteDsPixelDrawRecorded(uint64_t hash, uint64_t tick);
+	                    const ShaderIndirectDrawInfo& indirect = {});
 	ShaderProgram GetComputeProgram(const HW::ComputeShaderInfo& regs,
 	                                const HW::ShaderRegisters&   sh,
 	                                ShaderComputeInputInfo&      input_info, bool* omitted_empty = nullptr);
@@ -212,7 +210,6 @@ private:
 	uint64_t                          m_pipeline_use_clock = 0;
 	void ReclaimGraphicsPipelines();
 	GraphicContext&                   m_graphics;
-	DemonsPixelWarmup::Gate m_ds_pixel_warmup;
 	std::unique_ptr<ShaderWorkerPool> m_workers;
 	std::unique_ptr<ProgramCache>     m_program_cache;
 	vk::PipelineCache             m_driver_cache = nullptr;

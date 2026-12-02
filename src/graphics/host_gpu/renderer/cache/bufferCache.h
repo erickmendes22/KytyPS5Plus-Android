@@ -85,7 +85,7 @@ public:
 	// and page ownership. Opt-ins allow atom-aligned invalidation and an earlier
 	// submitted writer wait when the rest of the page needs a newer tick.
 	[[nodiscard]] bool TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* data, uint64_t size,
-	                                                          bool allow_wait = true);
+	                                                          bool allow_wait = true, bool mixed_trial = false);
 	[[nodiscard]] std::shared_ptr<const NativeSrtSnapshot> CaptureNativeShaderTable(uint64_t vaddr,
 	                                                                              uint64_t size);
 	[[nodiscard]] bool CanCaptureNativeShaderWord(uint64_t address);

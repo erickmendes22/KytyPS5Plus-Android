@@ -1,3 +1,4 @@
+#include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
 #include "graphics/shader/demonsV4LightTrace.h"
 #include "graphics/shader/demonsPcRenderParity.h"
 #include "graphics/host_gpu/renderer/demonsPrelightTrace.h"
@@ -1038,7 +1039,7 @@ uint64_t BufferCache::PrepareGuestRead(uint64_t vaddr, uint64_t size) {
 }
 
 bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* data, uint64_t size,
-                                                        bool allow_wait) {
+                                                        bool allow_wait, bool mixed_trial) {
 	static const bool enabled = [] {
 		const char* option = std::getenv("KYTY_DS_SRT_COMPLETED_READ");
 		if (option != nullptr) return option[0] == '1' && option[1] == '\0';
@@ -1123,8 +1124,8 @@ bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* 
 	});
 	// Do not leave a fully ready page dirty: publish it normally, avoiding
 	// repeated SRT memo refusals seen with the broader #811 shortcut.
-	if (page_writer <= required_tick) return false;
-	UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCompletedPageWait);
+	if (!DemonsMixedPixel::MayReadCompletedPage(allow_wait, mixed_trial, page_writer, required_tick)) return false;
+	if (page_writer > required_tick) UfcPerf::NoteFastPath(UfcPerf::FastPath::SrtCompletedPageWait);
 
 	const auto view = buffer.ReadbackView();
 	if (offset > view.size() || size > view.size() - offset) return false;
@@ -1206,7 +1207,8 @@ Buffer* BufferCache::NativeSrtWordSource(uint64_t guest,uint64_t& address) {
     if(!id||!*id||IsBufferInvalid(*id))return nullptr;
     auto& source=m_slot_buffers[*id];
     if(!source.IsInBounds(address,4)||!m_gpu_modified_ranges.Contains(address,4)||
-       WriterTick(address,address+4)!=m_scheduler.CurrentTick()||
+       !DemonsMixedPixel::OrderedWriter(Common::PerfStats::CurrentTraceShader(),
+           WriterTick(address,address+4),m_scheduler.CurrentTick())||
        m_texture_cache.HasCachedImageOverlap(address,4))return nullptr;
     return &source;
 }

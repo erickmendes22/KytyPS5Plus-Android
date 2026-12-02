@@ -2504,7 +2504,7 @@ static void RefreshShaders(CommandBuffer& buffer, const DrawCallInfo& draw,
 	state.programs = pipeline_cache.GetGraphicsPrograms(
 	    vertex_shader_info, pixel_shader_info, shader_regs, ctx, buffer.GetUserConfig(),
 	    target_export_mapping, state.ps_active, state.vertex_info, state.ps_input_info,
-	    state.indirect, &buffer.GetContext().GetCommandScheduler());
+	    state.indirect);
 	if (state.programs.ready && Common::PerfStats::Enabled()) {
 		bool   dma   = false;
 		size_t bytes = 0;
@@ -5177,12 +5177,6 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 			geometry.last_tick = m_context.GetCommandScheduler().CurrentTick();
 		}
 	}
-    // Only a real, nonempty direct draw can arm the experimental omission.
-    if (label_ps && label_ps->shader_hash == DemonsPixelWarmup::Target &&
-        !indirect && draw.index_count && draw.instance_count) {
-        m_context.GetPipelineCache().NoteDsPixelDrawRecorded(
-            label_ps->shader_hash, m_context.GetCommandScheduler().CurrentTick());
-    }
 
 	if(root_draw&&(root_color.image_id||root_background_depth||
         (root_depth&&state.depth_info.depth_write_enable))){

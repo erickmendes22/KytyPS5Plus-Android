@@ -1,5 +1,5 @@
 #include "graphics/host_gpu/renderer/gpuPipeline.h"
-#include "graphics/host_gpu/renderer/commandScheduler.h"
+#include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/host_gpu/renderer/demonsCounterGate.h"
@@ -196,13 +196,6 @@ bool DsCoherentSrtEnabled() {
 bool DsOptionEnabled(const char* name) {
     const auto* v = std::getenv(name);
     return v && std::strcmp(v, "1") == 0;
-}
-
-bool DsPixelWarmupEnabled() {
-    static const bool enabled = DsOptionEnabled("KYTY_DS_OMIT_PIXEL");
-    return enabled && GuestGpu::IsGpuThread() && !GpuPipeline::Enabled() &&
-           !GpuPipeline::BackIfCreated() && !WalkFan::t_walk_sink && !WalkFan::t_prewalk &&
-           DsCoherentSrtEnabled();
 }
 
 void ReportShaderTrial(const char* stage, bool omitted, uint64_t& count) {
@@ -632,7 +625,7 @@ struct PipelineCache::ProgramCache {
 			trial.read_memory=State::Read;trial.read_specialization_memory=State::Read;
 			trial.read_clean_memory=State::Read;trial.read_branch_memory=State::Branch;
 			trial.current_resource_branch=&state.current_branch;
-			trial.read_clean_run=nullptr;trial.read_scalar_run=nullptr;trial.compare_clean_batch=nullptr;trial.read_direct_batch=nullptr;
+			trial.read_clean_run=nullptr;trial.read_scalar_run=nullptr;trial.compare_clean_batch=nullptr;
 			trial.read_completed_ordinary=nullptr;trial.capture_native_srt=nullptr;
 			trial.native_words=nullptr;trial.can_native_word=nullptr;
 			trial.elide_invariant_guards=false;
@@ -681,7 +674,7 @@ struct PipelineCache::ProgramCache {
 			static const bool enabled=[] {const char* v=std::getenv("KYTY_DS_SRT_MIXED_NATIVE");return !v||std::strcmp(v,"0")!=0;}();
 			// A pixel sampler still needs authoritative CPU-visible bytes. Only retry
 			// a failed walk after its first missing range becomes readable.
-			const bool hot_pixel = resource_plan.shader_hash == 0xd9a54cb7b549b1b9ull;
+			const bool hot_pixel = DemonsMixedPixel::Consumer(resource_plan.shader_hash);
 			if(!hot_pixel && resource_plan.shader_hash!=0x1114dd977f3d0adbull&&resource_plan.shader_hash!=0xaff9c7ef505c6253ull)return false;
 			if(!enabled || !runtime.read_clean_memory || resource_plan.srt_native_leaf_slots.empty() ||
 			   !DemonsSrtHot::Enabled() || ShaderDump::DsLightingCapture() || DemonsPrelightTrace::Enabled())return false;
@@ -691,9 +684,12 @@ struct PipelineCache::ProgramCache {
 			if(!hint||!mixed_retry.Ready()||!Libs::LibKernel::Memory::CanCaptureNativeShaderWord(hint))return false;
             if (hot_pixel && mixed_missing_bytes) {
                 std::array<uint32_t,16> current{};
-                if (!Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(
+                const bool native_retry = DemonsMixedPixel::CanRetryNative(mixed_missing_bytes,
+                    mixed_missing_bytes == 4 &&
+                    Libs::LibKernel::Memory::CanCaptureNativeShaderWord(mixed_missing_address));
+                if (!native_retry && !Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(
                         mixed_missing_address,current.data(),mixed_missing_bytes) &&
-                    !Libs::LibKernel::Memory::TryReadCompletedShaderResourceBacking(
+                    !Libs::LibKernel::Memory::TryReadMixedShaderResourceBacking(
                         mixed_missing_address,current.data(),mixed_missing_bytes)) {
                     mixed_missing_bytes=0;
                     mixed_retry.Failure();
@@ -706,17 +702,18 @@ struct PipelineCache::ProgramCache {
 			const auto read=+[](void* userdata,uint64_t addr,std::span<uint32_t> words) {
 				auto& s=*static_cast<State*>(userdata);
 				const bool ok=Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(addr,words.data(),words.size_bytes()) ||
-                    (s.completed && words.size_bytes()<=64 && Libs::LibKernel::Memory::TryReadCompletedShaderResourceBacking(addr,words.data(),words.size_bytes()));
+                    (s.completed && words.size_bytes()<=64 && Libs::LibKernel::Memory::TryReadMixedShaderResourceBacking(addr,words.data(),words.size_bytes()));
 				if(!ok&&!s.refused){
                     s.refused=true;s.address=addr;s.bytes=words.size_bytes();
                     s.site=SpecializationTraceSite();
                 }
                 return ok;
 			};
-			// Specialization and control-flow consumers keep the clean-only rule.
+			// Specialization receives real authoritative CPU values, never placeholders.
             const auto strict=+[](void* userdata,uint64_t addr,std::span<uint32_t> words) {
                 auto& s=*static_cast<State*>(userdata);
-                const bool ok=Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(addr,words.data(),words.size_bytes());
+                const bool ok=Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(addr,words.data(),words.size_bytes()) ||
+                    (s.completed && words.size_bytes()<=64 && Libs::LibKernel::Memory::TryReadMixedShaderResourceBacking(addr,words.data(),words.size_bytes()));
                 if(!ok&&!s.refused){
                     s.refused=true;s.address=addr;s.bytes=words.size_bytes();s.site=SpecializationTraceSite();
                 }
@@ -725,7 +722,7 @@ struct PipelineCache::ProgramCache {
             auto trial=runtime;trial.userdata=&state;
 			trial.read_memory=read;trial.read_specialization_memory=strict;
 			trial.read_branch_memory=strict;trial.read_clean_memory=strict;
-			trial.read_clean_run=nullptr;trial.read_scalar_run=nullptr;trial.compare_clean_batch=nullptr;trial.read_direct_batch=nullptr;
+			trial.read_clean_run=nullptr;trial.read_scalar_run=nullptr;trial.compare_clean_batch=nullptr;
 			trial.capture_native_srt=nullptr;trial.read_completed_ordinary=nullptr;
 			trial.elide_invariant_guards=false;
 			std::vector<NativeSrtWord> words;
@@ -739,8 +736,11 @@ struct PipelineCache::ProgramCache {
 					candidate.native_srt=std::move(native);candidate.flattened_srt.clear();
 					memo.InvalidateOutput();resources=std::move(candidate);specialization=std::move(candidate_spec);
 					mixed_retry.Success();
-					if(mixed_success_reports++<8)Log::WriteToConsoleAndLog(fmt::format(
-					    "[DS_SRT_MIXED] shader={:016x} words={} admitted=1\n",resource_plan.shader_hash,words.size()));
+					const auto n = ++mixed_success_reports;
+                    if(n<=8||(n&(n-1u))==0)Log::WriteToConsoleAndLog(fmt::format(
+                        "[DS_SRT_MIXED] shader={:016x} words={} admitted=1 count={} hot_word={}\n",
+                        resource_plan.shader_hash,words.size(),n,
+                        std::ranges::any_of(words,[&](const auto& w){return w.address==hint;})));
 					return true;
 				}
 			}
@@ -1310,10 +1310,6 @@ struct PipelineCache::ProgramCache {
                 const char* v=std::getenv("KYTY_DS_SRT_BATCH_COMPARE");return !v||std::strcmp(v,"1")==0;
             }();
             if(batch_replay&&!diagnostic)runtime.compare_clean_batch=Libs::LibKernel::Memory::CompareCleanShaderResourceBatch;
-            static const bool direct_batch=[] {
-                const char* v=std::getenv("KYTY_DS_SRT_DIRECT_BATCH");return v&&std::strcmp(v,"1")==0;
-            }();
-            if(direct_batch&&!diagnostic)runtime.read_direct_batch=Libs::LibKernel::Memory::ReadDirectShaderResourceBatch;
             runtime.read_clean_run = +[](void*, uint64_t addr, std::span<uint32_t> words) {
                 return !words.empty() && Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(
                     addr, words.data(), words.size_bytes());
@@ -2323,18 +2319,12 @@ static void CheckMeshEmulationLimits(const GraphicContext& graphics, ShaderMeshI
 	}
 }
 
-void PipelineCache::NoteDsPixelDrawRecorded(uint64_t hash, uint64_t tick) {
-    if (hash == DemonsPixelWarmup::Target && DsPixelWarmupEnabled() && m_ds_pixel_warmup.Record(hash, tick)) {
-        PipelineCacheLog("[DS_SHADER_TRIAL] stage=ps_d9a54cb7 first_draw_tick={}", tick);
-    }
-}
-
 PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
     const HW::VertexShaderInfo& vertex_regs, const HW::PixelShaderInfo& pixel_regs,
     const HW::ShaderRegisters& sh, const HW::Context& context, const HW::UserConfig& user_config,
     std::span<const Prospero::ColorComponentMapping, 8> target_export_mapping, bool pixel_active,
     std::array<ShaderVertexInputInfo, 3>& vertex_info, ShaderPixelInputInfo& pixel_info,
-    const ShaderIndirectDrawInfo& indirect, CommandScheduler* scheduler) {
+    const ShaderIndirectDrawInfo& indirect) {
 	const bool tess_active = user_config.GetPrimType() == Prospero::PrimitiveType::kPatch;
 	std::array<ShaderParams, 3> vertex_params;
 	vertex_info[0].mesh.emulated = false;
@@ -2403,12 +2393,6 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 	ShaderParams pixel_params;
 	if (pixel_active) {
 		pixel_params      = PrepareProgram(pixel_regs, sh, target_export_mapping, pixel_info);
-        if (pixel_params.hash == DemonsPixelWarmup::Target && scheduler && DsPixelWarmupEnabled() &&
-            m_ds_pixel_warmup.CanOmit(pixel_params.hash, [&](uint64_t tick) { return scheduler->IsFree(tick); })) {
-            static thread_local uint64_t skipped = 0;
-            ReportShaderTrial("ps_d9a54cb7", true, skipped);
-            return GraphicsPrograms{.ready=false};
-        }
 		pixel_info.object_primitive_id = object_primitive_id;
 		for (uint32_t export_index = 0; export_index < 8u; export_index++) {
 			const auto slot = ShaderPixelExportTarget(pixel_info.target_shader_mask, export_index);

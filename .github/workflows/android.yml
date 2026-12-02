@@ -392,7 +392,7 @@ jobs:
             demons_srt_effect_proof_test
             demons_mixed_srt_copy_test
             demons_counter_gate_test
-            demons_pixel_warmup_gate_test
+            demons_mixed_pixel_policy_test
             srt_batch_compare_test
             demons_counter_image_policy_test
             exact_memo_admission_test

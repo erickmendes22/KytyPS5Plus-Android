@@ -9,11 +9,11 @@ import org.junit.Test
 class LaunchArgsTest {
     @Test
     fun dsPerformanceExperimentsAreOptInAndTitleScoped() {
-        val keys = listOf("KYTY_DS_SRT_DIRECT_BATCH", "KYTY_DS_SRT_EXACT_BUFFER_REBASE", "KYTY_DS_SRT_ROOT_REPLAY", "KYTY_DS_SRT_OBSERVED_USER_DATA", "KYTY_DS_PM4_EMPTY_OWNER", "KYTY_DS_PM4_EXACT_WRITER_TICKS", "KYTY_DS_SRT_LOCAL_DIRTY_EPOCH", "KYTY_DS_GUEST_WRITE_WAIT")
+        val keys = listOf("KYTY_DS_SRT_EXACT_BUFFER_REBASE", "KYTY_DS_SRT_ROOT_REPLAY", "KYTY_DS_SRT_OBSERVED_USER_DATA", "KYTY_DS_PM4_EMPTY_OWNER", "KYTY_DS_PM4_EXACT_WRITER_TICKS", "KYTY_DS_SRT_LOCAL_DIRTY_EPOCH", "KYTY_DS_GUEST_WRITE_WAIT")
         val baseline = LaunchArgs.forGame("/g", Resolution.HD_720, titleId = "PPSA01341")
         keys.forEach { key -> assertEquals(1, baseline.count { it == "$key=0" }) }
+        assertEquals(0, baseline.count { it.startsWith("KYTY_DS_SRT_DIRECT_BATCH=") || it.startsWith("KYTY_DS_OMIT_PIXEL=") })
         val enabled = LaunchArgs.forGame("/g", Resolution.HD_720, titleId = "PPSA01341",
-            srtDirectBatch = true,
             srtExactBufferRebase = true,
             srtRootReplay = true,
             srtObservedUserData = true,
@@ -26,7 +26,7 @@ class LaunchArgsTest {
         assertEquals(1, enabled.count { it == "KYTY_DS_SRT_BATCH_COMPARE=1" })
         val only = LaunchArgs.forGame("/g", Resolution.HD_720, titleId = "PPSA01341", pm4ExactWriterTicks = true)
         keys.forEach { key -> assertEquals(1, only.count { it == "$key=" + (if (key == "KYTY_DS_PM4_EXACT_WRITER_TICKS") "1" else "0") }) }
-        val other = LaunchArgs.forGame("/g", Resolution.HD_720, titleId = "PPSA21564", srtDirectBatch = true)
+        val other = LaunchArgs.forGame("/g", Resolution.HD_720, titleId = "PPSA21564", srtExactBufferRebase = true)
         keys.forEach { key -> assertEquals(0, other.count { it.startsWith("$key=") }) }
     }
 

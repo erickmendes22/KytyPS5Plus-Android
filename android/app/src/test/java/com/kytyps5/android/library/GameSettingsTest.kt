@@ -11,7 +11,6 @@ class GameSettingsTest {
     @Test
     fun dsPerformanceExperimentsRoundTripAndDefaultOff() {
         val defaults = GameSettings.fromJson("{}")
-        assertFalse(defaults.srtDirectBatch)
         assertFalse(defaults.srtExactBufferRebase)
         assertFalse(defaults.srtRootReplay)
         assertFalse(defaults.srtObservedUserData)
@@ -20,7 +19,6 @@ class GameSettingsTest {
         assertFalse(defaults.srtLocalDirtyEpoch)
         assertFalse(defaults.guestWriteWait)
         val enabled = GameSettings(
-            srtDirectBatch = true,
             srtExactBufferRebase = true,
             srtRootReplay = true,
             srtObservedUserData = true,
