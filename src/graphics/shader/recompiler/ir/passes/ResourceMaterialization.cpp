@@ -1676,7 +1676,8 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
     // A direct S# can remain in its producer's native buffer when every
     // retained host use is the complete sampler root. Match the actual SSA
     // leaves and address operands, not a hash prefix or a guessed slot.
-    if (DemonsMixedPixel::Consumer(plan.shader_hash) && plan.stage==ShaderType::Pixel &&
+    if ((DemonsMixedPixel::Consumer(plan.shader_hash) || DemonsSrtHot::Enabled()) &&
+        (plan.stage==ShaderType::Pixel || plan.stage==ShaderType::Compute) &&
         plan.resource_tracking_complete && plan.srt_plan_complete && !program.has_address_writes &&
         !plan.info.bda_writes && !plan.bindless_images && plan.source_reads.empty() &&
         plan.control_phi_predecessors.empty() &&

@@ -560,7 +560,7 @@ struct PipelineCache::ProgramCache {
 				auto execution=runtime;
                 // One authoritative walk for a GPU-owned S#. Preserve the proven
                 // legacy mixed path for plans where no direct sampler is eligible.
-                const bool producer_sampler_path=DemonsMixedPixel::Consumer(resource_plan.shader_hash) &&
+                const bool producer_sampler_path=(DemonsMixedPixel::Consumer(resource_plan.shader_hash) || DemonsSrtHot::Enabled()) &&
                     !resource_plan.producer_sampler_slots.empty() && runtime.producer_sampler_limit &&
                     runtime.read_clean_memory && GuestGpu::IsGpuThread() &&
                     !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled();

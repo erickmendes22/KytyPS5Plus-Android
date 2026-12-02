@@ -90,7 +90,14 @@ int main() {
     std::array<uint32_t,1> out{};
     for(unsigned i=0;i<64;++i)assert(table.Read(*rec,Lighting,dest+192,out)&&out[0]==7);
     assert(table.Find(dest+192,4)==rec);
-    for(unsigned i=0;i<256;++i)assert(table.ReadRange(*rec,dest+168*4,out)&&out[0]==7);
+    for(unsigned i=0;i<1024;++i)assert(table.ReadRange(*rec,dest+40*4,out)&&out[0]==7);
+    // Real #883 0x15 word 168: for the 180-DWORD dispatch and period 180,
+    // the independent domain permits both the source and a zero OOB load.
+    // Never turn this genuine ambiguity into a guessed CPU modulo result.
+    out[0]=0xfeedfaceu;
+    assert(!table.ReadRange(*rec,dest+168*4,out)&&out[0]==0xfeedfaceu);
+    const auto ambiguous=rec->SamplerMirror(dest+168*4);
+    assert(ambiguous.size()==2 && ambiguous[0][0]==0 && ambiguous[1][0]==7);
     auto mirror=rec->SamplerMirror(dest+160);assert(mirror.size()==1);
     assert(mirror[0]==Libs::Graphics::ProducerSamplerDomain::Descriptor({7,7,7,7}));
     table.Invalidate(dest+720,4);assert(table.FindSamplerMirror(dest+160)==rec);

@@ -144,6 +144,97 @@ void CheckBindlessImageTopology() {
   std::printf("[host]    %-32s ok\n", name);
 }
 
+
+void CheckProducerSamplerTopology() {
+  constexpr const char* name="ProducerSamplerTopology";
+  using namespace ShaderRecompiler::IR;
+  Program program{};
+  program.stage=ShaderType::Compute;
+  program.wave_size=32;
+  program.srt_plan_complete=true;
+  program.resource_tracking_complete=true;
+  program.block_storage.push_back(std::make_unique<Block>());
+  auto* block=program.block_storage.back().get();
+  program.blocks.push_back(block);
+  auto& image=block->AppendNewInst(ValueOpcode::GetImageResource,
+      {Value(0u),Value(0u),Value(0u),Value(0u),Value(0u),Value(0u),Value(0u),Value(0u)});
+  auto& sampler=block->AppendNewInst(ValueOpcode::GetSamplerResource,
+      {Value(0u),Value(0u),Value(0u),Value(0u)});
+  auto& address=block->AppendNewInst(ValueOpcode::MakeImageAddress,
+      {Value(0u),Value(0u),Value(0u),Value(0u),Value(0u),Value(0u),Value(0u),
+       Value(0u),Value(0u),Value(0u),Value(0u),Value(0u),Value(0u)});
+  MemoryInfo memory{};
+  memory.kind=ResourceKind::Image;
+  memory.resource=0;
+  memory.sampler=0;
+  memory.dmask=0xf;
+  memory.image_sample_flags=ShaderRecompiler::Decoder::ImageSampleFlagLod;
+  memory.image_dimension=ShaderRecompiler::Decoder::ImageDimension::Dim2D;
+  memory.image_address_components=3;
+  program.memory_info.push_back(memory);
+  auto& sample=block->AppendNewInst(ValueOpcode::ImageSampleRaw,
+      {Value(&image),Value(&sampler),Value(&address),Value(true)});
+  sample.SetFlags(MemoryFlags{.index=0,.pc=0x10f0});
+  auto& x=block->AppendNewInst(ValueOpcode::CompositeExtractU32x4,{Value(&sample),Value(0u)});
+  block->AppendNewInst(ValueOpcode::ReferenceU32,{Value(&x)});
+  program.descriptor_sources.resize(2);
+  program.descriptor_sources[0].dword_count=8;
+  program.descriptor_sources[1].dword_count=4;
+  ImageResource texture{};
+  texture.source=0;
+  texture.resource_class=ImageResourceClass::Sampled;
+  texture.numeric_class=Prospero::TextureNumericClass::Float;
+  texture.dimension=ShaderRecompiler::Decoder::ImageDimension::Dim2D;
+  texture.read=true;
+  program.info.images.push_back(texture);
+  BufferResource native{};
+  native.source=UINT32_MAX;
+  native.read=true;
+  native.vector_access=true;
+  native.max_byte_extent=16;
+  native.packed_stride=4;
+  native.producer_sampler_words=true;
+  program.info.buffers.push_back(native);
+  SamplerResource root{};
+  root.source=1;
+  root.snapshot_index=0;
+  root.indirect_root=0;
+  root.indirect_mapping_offset=0;
+  root.producer_buffer=0;
+  root.producer_slots={0,1,2,3};
+  root.indirect_resources={0,1,2};
+  program.info.samplers.push_back(root);
+  for(uint32_t i=1;i<3;++i) {
+    auto child=root;child.snapshot_index=i;child.indirect_resources.clear();
+    child.producer_buffer=UINT32_MAX;child.producer_slots.fill(UINT32_MAX);
+    program.info.samplers.push_back(child);
+  }
+  program.info.sampled_pairs.push_back({0u,0u,0x10f0u});
+  ShaderComputeInputInfo compute{};
+  CollectShaderInfo(program,{.compute=&compute});
+  const auto spirv=ShaderRecompiler::Spirv::EmitProgram(program,{.compute=&compute});
+  ValidateSpirv(name,spirv);
+  Require(name,"native producer resource",program.info.buffers[0].live &&
+      program.info.uses_flattened_srt,"GPU producer SSBO or comparison table lost during layout");
+  uint32_t compares=0,selects=0,sampled=0;
+  std::vector<uint32_t> nonuniform;
+  for(size_t offset=5;offset<spirv.size();) {
+    const auto words=std::span<const uint32_t>(spirv).subspan(offset,spirv[offset]>>16u);
+    const auto op=static_cast<spv::Op>(words[0]&0xffffu);
+    if(op==spv::OpIEqual)++compares;
+    if(op==spv::OpSelect)++selects;
+    if(op==spv::OpDecorate && words[2]==spv::DecorationNonUniform)nonuniform.push_back(words[1]);
+    if(op==spv::OpImageSampleExplicitLod)sampled=words[3];
+    offset+=words.size();
+  }
+  Require(name,"complete descriptor comparisons",compares>=8 && selects>=2,
+      "native shader did not compare all four DWORDs for each preceding candidate");
+  Require(name,"GPU-selected sampler",sampled!=0 &&
+      std::ranges::find(nonuniform,sampled)!=nonuniform.end(),
+      "GPU sampler index lost its nonuniform decoration");
+  std::printf("[host]    %-32s ok\n",name);
+}
+
 int main() {
   Common::InitializeThreads();
   Common::Subsystems subsystems;
@@ -155,4 +246,5 @@ int main() {
   subsystems.Initialize<Libs::LibKernel::Memory::Lifecycle>();
   ShaderInit();
   CheckBindlessImageTopology();
+  CheckProducerSamplerTopology();
 }

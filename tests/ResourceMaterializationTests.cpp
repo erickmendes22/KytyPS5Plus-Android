@@ -568,6 +568,110 @@ void TestNativeSrtSnapshot() {
   ResourceMemo::SetEnabled(false);
 }
 
+
+void TestProducerSamplerMaterialization() {
+  using namespace Libs::Graphics;
+  using namespace Libs::Graphics::ShaderRecompiler::IR;
+  constexpr uint64_t base = 0x20ed7fd70ull;
+  auto program = SrtProgram(base);
+  program.stage = ShaderType::Pixel;
+  program.shader_hash = 0xd9a54cb7b549b1b9ull;
+  program.descriptor_sources.clear();
+  auto& block = *program.blocks[0];
+  auto& first = *program.srt_reads.front().value.Instruction();
+  auto& handle = *first.Arg(0).Instruction();
+  DescriptorSource image_source{};
+  image_source.dword_count=8;
+  for(auto& word:image_source.dwords)word=Value(0u);
+  program.descriptor_sources.push_back(image_source);
+  DescriptorSource sampler_source{};
+  sampler_source.dword_count=4;
+  sampler_source.dwords[0]=Value(&first);
+  for(uint32_t w=1;w<4;++w) {
+    auto& read=block.AppendNewInst(ValueOpcode::LoadAddressU32,
+        {Value(&handle),Value(w*4u),Value(0u),Value(true)});
+    read.SetFlags(MemoryFlags{.index=0});
+    program.srt_reads.push_back({Value(&read),w});
+    sampler_source.dwords[w]=Value(&read);
+  }
+  program.descriptor_sources.push_back(sampler_source);
+  program.info.images.push_back({.source=0,.resource_class=ImageResourceClass::Sampled,
+      .numeric_class=Prospero::TextureNumericClass::Float,
+      .dimension=Libs::Graphics::ShaderRecompiler::Decoder::ImageDimension::Dim2D});
+  program.info.samplers.push_back({.source=1});
+  program.info.sampled_pairs.push_back({.image=0,.sampler=0});
+  auto& image=block.AppendNewInst(ValueOpcode::GetImageResource,
+      {Value(0u),Value(0u),Value(0u),Value(0u),Value(0u),Value(0u),Value(0u),Value(0u)});
+  auto& sampler=block.AppendNewInst(ValueOpcode::GetSamplerResource,
+      {Value(0u),Value(0u),Value(0u),Value(0u)});
+  auto& address=block.AppendNewInst(ValueOpcode::MakeImageAddress,
+      {Value(0u),Value(0u),Value(0u),Value(0u),Value(0u),Value(0u),Value(0u),
+       Value(0u),Value(0u),Value(0u),Value(0u),Value(0u),Value(0u)});
+  MemoryInfo sample_memory{};
+  sample_memory.kind=ResourceKind::Image;
+  sample_memory.resource=0;
+  sample_memory.sampler=0;
+  sample_memory.dmask=0xf;
+  sample_memory.image_sample_flags=Libs::Graphics::ShaderRecompiler::Decoder::ImageSampleFlagLod;
+  sample_memory.image_dimension=Libs::Graphics::ShaderRecompiler::Decoder::ImageDimension::Dim2D;
+  sample_memory.image_address_components=3;
+  program.memory_info.push_back(sample_memory);
+  auto& sample=block.AppendNewInst(ValueOpcode::ImageSampleRaw,
+      {Value(&image),Value(&sampler),Value(&address),Value(true)});
+  sample.SetFlags(MemoryFlags{.index=1,.pc=0x40});
+  const auto plan=ExtractResourcePlan(program);
+  Check(!plan.producer_sampler_slots.empty(),"GPU sampler plan omitted a direct complete S#");
+  struct State {
+    uint32_t reads=0,mirrors=0;
+    bool authoritative=true;
+    std::array<uint32_t,4> words{1,2,3,4};
+    ProducerSamplerDomain::Samplers candidates{{1,2,3,4},{5,6,7,8}};
+  } state;
+  static State* current;
+  current=&state;
+  const auto read=+[](void* user,uint64_t addr,std::span<uint32_t> words) {
+    auto& s=*static_cast<State*>(user);++s.reads;
+    Check(addr>=base && addr-base+words.size_bytes()<=16,"wrong sampler address");
+    std::memcpy(words.data(),reinterpret_cast<const uint8_t*>(s.words.data())+addr-base,words.size_bytes());return true;
+  };
+  SrtRuntime runtime{
+      .read_memory=read,.userdata=&state,.read_specialization_memory=read,
+      .mapped=+[](uint64_t addr,uint64_t bytes){return addr>=base&&addr-base+bytes<=16;},
+      .read_clean_memory=read};
+  runtime.get_producer_sampler_mirror=+[](uint64_t addr,ProducerSamplerDomain::Samplers& candidates) {
+    ++current->mirrors;
+    Check(addr==base,"wrong producer mirror address");
+    if(!current->authoritative)return false;
+    candidates=current->candidates;return true;
+  };
+  runtime.producer_sampler_limit=32;
+  ResourceSnapshot snapshot;
+  ResourceSpecialization spec;
+  Check(MaterializeResources(plan,runtime,snapshot,spec),"native sampler materialization failed");
+  Check(state.reads==0 && state.mirrors==1 && snapshot.samplers.size()==2 &&
+      snapshot.buffers.size()==1 && spec.buffers[0].producer_sampler_words &&
+      spec.samplers[0].producer_buffer==0 && spec.samplers[0].indirect_root==0 &&
+      spec.samplers[1].indirect_root==0,"host read back GPU-owned sampler or omitted its native binding");
+  Check(snapshot.flattened_srt.size()==12 &&
+      std::ranges::equal(std::span(snapshot.flattened_srt).subspan(4,4),state.candidates[0]) &&
+      std::ranges::equal(std::span(snapshot.flattened_srt).subspan(8,4),state.candidates[1]),
+      "full 128-bit candidate mapping not retained");
+  state.authoritative=false;
+  state.reads=0;
+  Check(MaterializeResources(plan,runtime,snapshot,spec) && state.reads>0 &&
+      snapshot.samplers.size()==1 && snapshot.buffers.empty() &&
+      spec.samplers[0].producer_buffer==UINT32_MAX &&
+      std::ranges::equal(std::span(snapshot.samplers[0].dwords).first(4),state.words),
+      "refused authority did not retain the authoritative scalar path");
+  state.authoritative=true;
+  state.reads=0;
+  runtime.producer_sampler_limit=1;
+  Check(MaterializeResources(plan,runtime,snapshot,spec) && state.reads>0 &&
+      snapshot.samplers.size()==1 && snapshot.buffers.empty() &&
+      std::ranges::equal(snapshot.flattened_srt,state.words),
+      "descriptor limit did not restore actual scalar slots atomically");
+}
+
 void TestMemoReplaysCompletedOrdinaryWrites() {
   using namespace Libs::Graphics::ShaderRecompiler::IR;
   constexpr uint64_t address = 0x30000u;
@@ -2717,6 +2821,7 @@ int main() {
   TestExactMemoProjectsResourceUserData(false);
   TestExactMemoProjectsResourceUserData(true);
   TestNativeSrtSnapshot();
+  TestProducerSamplerMaterialization();
   TestMemoReplaysCompletedOrdinaryWrites();
   TestExactMemoDispatchDependencies();
   TestExactMemoCapturesKeyBeforeReaders();

@@ -184,3 +184,8 @@ O índice 1 passou no modelo de leitura R32Sfloat de profundidade. Em gameplay, 
 ## Releitura SRT de 796 palavras — 2 de dezembro
 
 Contrato de desempenho da tabela de 796 palavras. Seguir produtor 22e0328668b00aa3 → palavra 170 → consumidor 87f8e2aba008556d em 0x2D, com controles nos índices 48 e 180 em 0x35. Após a prova aritmética local, a decisão no aparelho depende das entradas, da propriedade do recurso e do tempo por flip.
+
+
+## Contrato ativo de desempenho após #883
+
+V4 M3/M7, d9a54cb7b549b1b9 S# em 0x20ed7fd70, writer candidato 22e0328668b00aa3 tick 14325, base 0x20ed7fcb0/720 bytes. Saída observada: admissão mista de 16 palavras com hot_word=false e espera de leitura ainda presente. O comparador local de domínio cobre as duas dimensões do produtor, todos os períodos nos offsets exercitados, incluindo o limite wave32; não certifica a execução real desse draw. MATCH exige o descritor completo live em GPU escolher o mesmo VkSampler correspondente aos quatro DWORDs, sem leitura CPU do output; DIVERGENCE identifica primeiro candidato/word/binding diferente; INCOMPLETE exige reparar prova de autoridade ou emissão e não gerar APK. Não confundir 0x15/0x2d com o 0x16 já preservado. 0x15/7cbb6b7b em 0x20ed7ff50: autoria exata e uso SSA não arquivados no ZIP; não inventar vínculo ao produtor. O domínio de 180 palavras mostra que a palavra 168 pode ser ambígua; o valor deve permanecer GPU-owned quando a análise de usos permite. Os registros anteriores continuam válidos somente no seu escopo. Não há novo corte real neste checkpoint host-only.

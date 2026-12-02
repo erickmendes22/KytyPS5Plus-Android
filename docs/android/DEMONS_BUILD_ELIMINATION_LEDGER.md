@@ -186,3 +186,8 @@ Dois controles por jogo iniciam desligados. O compute indireto só é omitido pa
 ## Releitura SRT de 796 palavras — 2 de dezembro
 
 Base cb3877d, correção testada localmente em 3b38371. A restrição antecipada a 180 palavras foi removida. O replay sintético dos casos aceitos teve 1.069.152 pares de sementes sem divergência. Nenhum ramo de desempenho em gameplay foi eliminado nesta etapa. A próxima captura deve medir admissões, recusas, espera por opcode e tempo por flip no mesmo trecho.
+
+
+## #883 — revisão 6a3609c, decisão de não publicar outro APK
+
+ZIP 20261202-144138. Nenhum ramo completo de espera eliminado pela #883: o sampler caro de d9a54cb7 continua CPU-visible, e a espera 0x15 de 7cbb6b7b aparece em escritores anteriores. Nas oito janelas finais: 183 flips/40,58 s, aproximadamente 221,73 ms/flip, 27,76 ms/flip de espera de downloads; 0x16 praticamente eliminado no recorte, preservar. Não somar os custos sobrepostos. Próximo candidato host-only preserva a autoridade real, invalida certificados por sobreposição do range nativo e não por remoção global de um buffer alheio, admite faixas exatas limpas e encadeamento de produtor certificado, mantém a decisão do S# na GPU. Adiciona controles de igualdade/divergência/recusa e testes de materialização/emissão. Certificados locais aritméticos: 6.281 domínios, 858.663.696 comparações, zero divergências; 5.844 espelhos, 3.710 leituras atômicas admitidas e 2.134 recusadas, GCC/Clang. Não registrar corte real nem desempenho previsto como resultado. Bloqueios explícitos do usuário: nenhuma compilação de APK até comprovar remoção das esperas de download e seleção efetiva de samplers na GPU, além das demais intervenções; testes host-only não são entrega de APK.
