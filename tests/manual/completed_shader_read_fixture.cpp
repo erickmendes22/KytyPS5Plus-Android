@@ -7,6 +7,7 @@
 // and does not relax any clean-read or strict coherence rule.
 #include "graphics/host_gpu/memoryTracker.h"
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
+#include "graphics/host_gpu/renderer/ExactWriterTickMap.h"
 namespace DemonsMixedPixel = Libs::Graphics::DemonsMixedPixel;
 #include "graphics/host_gpu/rangeSet.h"
 #include "graphics/host_gpu/renderer/cache/multiLevelPageTable.h"
@@ -15,6 +16,10 @@ namespace DemonsMixedPixel = Libs::Graphics::DemonsMixedPixel;
 #include "common/virtualMemory.h"
 #include <array>
 #include <cstring>
+#include <cstdlib>
+#include <mutex>
+#include <memory>
+#include <string_view>
 #include <functional>
 #include <map>
 #include <shared_mutex>
@@ -28,6 +33,8 @@ using Libs::Graphics::MemoryTracker;
 using Libs::Graphics::PageManager;
 using Libs::Graphics::RangeSet;
 using Libs::Graphics::GuestRange;
+using Libs::Graphics::OverlayExactWriterTick;
+using Libs::Graphics::CompletedWriterPrune;
 using Mode=Common::VirtualMemory::Mode;
 static std::map<uint64_t,Mode> protection;
 static uint64_t protection_calls=0;
@@ -137,6 +144,7 @@ struct Harness {
  std::shared_mutex m_gpu_modified_mutex;
  struct WriteTick{uint64_t end,tick;};
  std::map<uint64_t,WriteTick> m_write_ticks;
+ CompletedWriterPrune m_writer_prune;
  std::vector<std::pair<uint64_t,uint64_t>> m_pending_writes;
  Scheduler m_scheduler;
  struct Graphics {

@@ -87,6 +87,8 @@ def run(args, output):
     if reader.count(scalar_policy) != 1 or pipeline_source.count(scalar_policy) != 1:
         raise ValueError("Only the ordinary scalar reader should opt in")
     boundaries = {
+        # Use the production policy and implementation in both writer modes.
+        "ExactWriterTicksEnabled": ("bool ExactWriterTicksEnabled()", "\n} // namespace"),
         "SetWriteTick": ("void BufferCache::SetWriteTick", "\nuint64_t BufferCache::WriterTick"),
         "WriterTick": ("uint64_t BufferCache::WriterTick", "\nnamespace {\n\n// VK_EXT_device_fault"),
         "ReadBackInPlace": (
@@ -157,7 +159,9 @@ def run(args, output):
             compiled = subprocess.run(command + ["-o", str(binary)], stdout=log,
                                       stderr=subprocess.STDOUT, timeout=120)
         if compiled.returncode:
-            raise RuntimeError(f"Compile failed: {output / (name + '-compile.log')}")
+            compile_log = output / (name + "-compile.log")
+            print(compile_log.read_text(encoding="utf-8", errors="replace"), flush=True)
+            raise RuntimeError(f"Compile failed: {compile_log}")
         if name == "production":
             argv_cases = [[], ["--disabled"], ["--other-title"], ["--submitted-writer"], ["--noncoherent"], ["--native-srt"], ["--scalar-consumer"]]
         elif name == "skip_exact_wait":
@@ -170,31 +174,36 @@ def run(args, output):
             argv_cases = [[]]
         rows = []
         (output / (name + "-results.log")).write_text("", encoding="utf-8")
-        for argv in argv_cases:
-            completed = subprocess.run([str(binary), *argv], capture_output=True,
-                                       text=True, timeout=60)
-            rows.append({"argv": argv, "returncode": completed.returncode})
-            with (output / (name + "-results.log")).open("a") as log:
-                log.write(completed.stdout + completed.stderr)
-            if (name == "production") != (completed.returncode == 0):
-                raise RuntimeError(f"Unexpected result for {name}: {completed.stdout}{completed.stderr}")
-            if name == "production":
-                for line in completed.stdout.splitlines():
-                    if not line.startswith('{"case":'):
-                        continue
-                    if json.loads(line).get("status") != "pass":
-                        raise RuntimeError("A production control did not pass")
-                    controls += 1
+        for exact_writer_ticks in ("0", "1"):
+            env = dict(os.environ, KYTY_DS_PM4_EXACT_WRITER_TICKS=exact_writer_ticks)
+            for argv in argv_cases:
+                completed = subprocess.run([str(binary), *argv], capture_output=True,
+                                           text=True, timeout=60, env=env)
+                rows.append({"argv": argv, "exact_writer_ticks": exact_writer_ticks,
+                             "returncode": completed.returncode})
+                with (output / (name + "-results.log")).open("a") as log:
+                    log.write(f"writer_ticks={exact_writer_ticks} argv={argv}\n")
+                    log.write(completed.stdout + completed.stderr)
+                if (name == "production") != (completed.returncode == 0):
+                    raise RuntimeError(f"Unexpected result for {name}, writer_ticks={exact_writer_ticks}: {completed.stdout}{completed.stderr}")
+                if name == "production":
+                    for line in completed.stdout.splitlines():
+                        if not line.startswith('{"case":'):
+                            continue
+                        if json.loads(line).get("status") != "pass":
+                            raise RuntimeError("A production control did not pass")
+                        controls += 1
         results[name] = rows
         print(name + ": " + ("PASS" if name == "production" else "rejected as required"), flush=True)
     # Leave the exact production body available when an output directory is kept.
     (output / "production-extract.inc").write_text(extracted, encoding="utf-8")
-    if controls != 64:
-        raise RuntimeError(f"Expected 64 production controls, observed {controls}")
+    if controls != 128:
+        raise RuntimeError(f"Expected 64 production controls per writer mode (128 total), observed {controls}")
     sources = [cpp, memory, memory_header, pipeline, fixture, Path(__file__).resolve(), *units, repo / "src/graphics/host_gpu/memoryTracker.h",
                repo / "src/graphics/host_gpu/pageManager.h", repo / "src/graphics/host_gpu/regionManager.h",
                repo / "src/graphics/host_gpu/rangeSet.h", repo / "src/kernel/addressFold.h",
-               repo / "src/graphics/host_gpu/renderer/cache/multiLevelPageTable.h"]
+               repo / "src/graphics/host_gpu/renderer/cache/multiLevelPageTable.h",
+               repo / "src/graphics/host_gpu/renderer/ExactWriterTickMap.h"]
     manifest = {
         "status": "pass", "command": command, "passed_controls": controls,
         "source_sha256": {str(path.relative_to(repo)): hashlib.sha256(path.read_bytes()).hexdigest()
@@ -205,7 +214,7 @@ def run(args, output):
         "scope": "Production host control flow with real tracker/index/folding. GPU, scheduler, native/backing/protection modeled. No device timing or gameplay coverage.",
     }
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(f"{controls} controls passed; {len(variants) - 1} unsafe mutations rejected.")
+    print(f"{controls} controls passed; {2 * (len(variants) - 1)} unsafe mutation/mode cases rejected.")
 
 
 def main():

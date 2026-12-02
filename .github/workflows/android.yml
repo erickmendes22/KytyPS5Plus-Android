@@ -702,4 +702,6 @@ jobs:
             _Build/regressions/Testing/Temporary/LastTest.log
             _Build/completed-srt-read-proof/manifest.json
             _Build/completed-srt-read-proof/*-results.log
+            _Build/completed-srt-read-proof/*-compile.log
+            _Build/completed-srt-read-proof/production-extract.inc
           if-no-files-found: ignore
