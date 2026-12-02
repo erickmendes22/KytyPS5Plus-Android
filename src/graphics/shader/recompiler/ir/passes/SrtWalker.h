@@ -3,6 +3,7 @@
 
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
 #include "common/srtBatchCompare.h"
+#include "common/directSrtBatch.h"
 
 #include <algorithm>
 #include <array>
@@ -86,6 +87,8 @@ struct SrtRuntime {
 	// Pure mixed-native trial; no placeholders in normal materialization.
 	bool (*can_native_word)(uint64_t) = nullptr;
 	std::vector<NativeSrtWord>* native_words = nullptr;
+	// Ordinary direct-only flat reads; no capture or strict reader may inherit it.
+	bool (*read_direct_batch)(const ::Common::DirectSrtBatch::Plan&,std::span<uint32_t>) = nullptr;
 };
 
 // Every input one resource materialization took from outside its plan, in order: guest memory
@@ -282,6 +285,7 @@ private:
 	bool EvaluateSlot(uint32_t index, uint64_t& result, Compute&& compute);
 	bool EvaluateDirectAddress(const ResourcePlan::DirectAddressRead& direct, uint64_t& result);
 	bool CurrentDirectBase(const ResourcePlan::DirectAddressRead& direct, uint64_t& base) const;
+	bool RefreshDirectBatch(std::vector<uint32_t>& flat);
 	size_t RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot, size_t count, size_t& attempted);
 	bool ReadRawAddress(uint64_t base, uint64_t address, bool vector, uint64_t& result);
 	bool Arg(const Inst& inst, size_t index, uint64_t& result);
