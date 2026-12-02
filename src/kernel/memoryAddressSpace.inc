@@ -248,11 +248,17 @@ public:
 		using namespace ::Common::SrtBatchCompare;
 		if(!IsAvailable())return Result::Refused;
 		const std::shared_lock lock(m_mutex);
+		// The shared map lock pins the mapping for this batch only.
+		// Neighboring SRT groups frequently belong to the same mapping.
+		MapEntry entry{};
 		return Compare(plan,expected,[&](uint64_t guest,uint32_t bytes)->const uint8_t*{
 			uint64_t address=0;
 			if(!Kernel::AddressFold::FoldSpan(guest,bytes,&address))return nullptr;
-			MapEntry entry{};
-			if(!FindContainingUnlocked(address,bytes,&entry))return nullptr;
+			if (!entry.size || address < entry.vaddr ||
+			    address - entry.vaddr > entry.size ||
+			    bytes > entry.size - (address - entry.vaddr)) {
+				if(!FindContainingUnlocked(address,bytes,&entry))return nullptr;
+			}
 			const auto offset=entry.backing_offset+address-entry.vaddr;
 			if(!RangeOk(offset,bytes))return nullptr;
 			return reinterpret_cast<const uint8_t*>(m_backing_base)+offset;
