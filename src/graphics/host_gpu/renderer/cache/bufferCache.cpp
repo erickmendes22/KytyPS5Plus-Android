@@ -649,6 +649,16 @@ BufferCache::ProbeRayWrite BufferCache::LastGeometryInputWrite(uint64_t address)
 	return m_geometry_input_writes[(address-DemonsDominantGeometry::CountInputAddress)/4];
 }
 
+namespace {
+bool ExactWriterTicksEnabled() {
+    static const bool enabled = [] {
+        const char* v = std::getenv("KYTY_DS_PM4_EXACT_WRITER_TICKS");
+        return v && v[0] == '1' && v[1] == '\0';
+    }();
+    return enabled;
+}
+} // namespace
+
 void BufferCache::StampPendingWritesSlow() {
 	const auto tick = m_scheduler.CurrentTick();
 	for (const auto& [begin, end]: m_pending_writes) {
@@ -659,11 +669,17 @@ void BufferCache::StampPendingWritesSlow() {
 	constexpr size_t PruneThreshold = 4096;
 	if (m_write_ticks.size() > PruneThreshold) {
 		const auto known = m_scheduler.GetMasterSemaphore().KnownGpuTick();
-		std::erase_if(m_write_ticks, [known](const auto& entry) { return entry.second.tick <= known; });
+		if (ExactWriterTicksEnabled()) m_writer_prune.Prune(m_write_ticks, known);
+		else std::erase_if(m_write_ticks, [known](const auto& entry) { return entry.second.tick <= known; });
 	}
 }
 
 void BufferCache::SetWriteTick(uint64_t begin, uint64_t end, uint64_t tick) {
+	if (ExactWriterTicksEnabled()) {
+		m_writer_prune.NoteWrite(tick);
+		OverlayExactWriterTick(m_write_ticks, begin, end, tick);
+		return;
+	}
 	if (const auto exact = m_write_ticks.find(begin);
 	    exact != m_write_ticks.end() && exact->second.end == end) {
 		exact->second.tick = tick;
