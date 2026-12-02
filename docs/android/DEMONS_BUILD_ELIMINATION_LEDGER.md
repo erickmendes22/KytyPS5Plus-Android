@@ -4,6 +4,20 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## APK corretivo após 69a844e
+
+- A captura `164616` registrou mais de 16,7 milhões de recusas de prova
+  exata. Em GCC e Clang, 16.777.216 leituras limpas por caminho passaram
+  sem sondagens no leitor normal e no leitor de dados concluídos. Os casos
+  sujos verificaram prova válida, recusa e tratamento de leitura mista.
+- A materialização do sampler único preservou o binding nativo e reutilizou
+  o memo sem expulsões no replay. Em Vulkan, 36 resultados e 48 canários
+  passaram para os produtores de 180 e 796 DWORDs.
+- Aguardando captura Android. Na mesma cena e configuração, a queda das
+  recusas acompanhada de menor tempo por flip confirma a correção de custo.
+  Se as recusas caírem sem reduzir o tempo por flip, seguir a espera ou o
+  custo de PM4 ainda registrado na janela comparável.
+
 ## #891 / 86d1709, resultado no Android
 
 - Captura `164616`, SHA-256 `d43d3f3b86a544105a4f83003100fb604f217ed2b92c34703e987a6b3069eda0`.
