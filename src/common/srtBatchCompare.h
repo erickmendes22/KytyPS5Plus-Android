@@ -54,6 +54,17 @@ struct Plan {
         valid=source_parts>=8&&groups.size()<=source_parts/2;
     }
 };
+// Most exact SRT parts are DWORDs. Avoid a dynamically sized libc memcmp
+// for those fields; memcpy keeps unaligned addresses and strict aliasing safe.
+inline bool EqualPart(const uint8_t* a,const uint8_t* b,uint32_t bytes){
+    switch(bytes){
+        case 4: { uint32_t x,y; std::memcpy(&x,a,4); std::memcpy(&y,b,4); return x==y; }
+        case 8: { uint64_t x,y; std::memcpy(&x,a,8); std::memcpy(&y,b,8); return x==y; }
+        case 16: { uint64_t x[2],y[2]; std::memcpy(x,a,16); std::memcpy(y,b,16);
+                   return ((x[0]^y[0])|(x[1]^y[1]))==0; }
+        default: return std::memcmp(a,b,bytes)==0;
+    }
+}
 // Called with the backing-map lock held for the whole batch. resolve returns
 // a current byte pointer to a fully mapped group, never a persistent pointer.
 // Ownership and virtual mapping proofs are performed by the caller first.
@@ -72,7 +83,7 @@ Result Compare(const Plan& plan,std::span<const uint8_t> expected,Resolve&& reso
             if(!p.bytes||p.address<g.address||p.address-g.address>=g.bytes||
                p.bytes>g.bytes-(p.address-g.address)||p.value_offset>expected.size()||
                p.bytes>expected.size()-p.value_offset)return Result::Refused;
-            if(std::memcmp(current+(p.address-g.address),expected.data()+p.value_offset,p.bytes)!=0)
+            if(!EqualPart(current+(p.address-g.address),expected.data()+p.value_offset,p.bytes))
                 return Result::Different;
         }
         next+=g.count;
