@@ -67,12 +67,14 @@ struct Range {
 inline bool Disjoint(Range a, Range b) {
     return a.Valid() && b.Valid() && (a.address + a.bytes <= b.address || b.address + b.bytes <= a.address);
 }
+constexpr bool SupportedWords(uint32_t words) { return words == 180 || words == MaxWords; }
+
 struct Shape {
     // SGPR order: source V#, destination V#, scalar parameter V#.
     Range source, destination, params;
     uint32_t words = 0, groups = 0;
     [[nodiscard]] bool Valid() const {
-        return (words == 180 || words == 796) && groups == (words + 63u) / 64u &&
+        return SupportedWords(words) && groups == (words + 63u) / 64u &&
                source.bytes == uint64_t{words} * 4 && destination.bytes == source.bytes &&
                params.bytes == 16 && Disjoint(source, destination) &&
                Disjoint(params, destination) && Disjoint(source, params);
@@ -101,10 +103,11 @@ struct ReadRecord {
     uint64_t writer=0, unregister_epoch=0;
     ExactModuloCertificate::Proof proof{};
     std::array<uint32_t,MaxWords> source{};
+    static constexpr uint32_t MaxReads = 64;
     uint32_t successful_reads=0;
     [[nodiscard]] bool Covers(uint64_t address, uint64_t bytes) const {
         return writer && bytes==4 && !(address&3u) && address>=destination.address &&
-            address-destination.address<=destination.bytes-4 && successful_reads<64;
+            address-destination.address<=destination.bytes-4 && successful_reads<MaxReads;
     }
     [[nodiscard]] bool Word(uint64_t address,uint32_t& value) const {
         if(!Covers(address,4))return false;
@@ -153,7 +156,14 @@ public:
         auto proof=ExactModuloCertificate::Lookup(params[1]);
         if(!proof.Valid())return false;
         Invalidate(shape.destination.address,shape.destination.bytes);
-        auto& r=m_entries[m_next++%m_entries.size()];
+        // Reserve two records for each shape. Overlapping writes were invalidated
+        // above across both banks. Never replace a disjoint readable snapshot.
+        auto bank = std::span(m_entries).subspan(shape.words == 180 ? 0 : 2, 2);
+        auto available = std::find_if(bank.begin(), bank.end(), [](const auto& entry) {
+            return !entry.writer || entry.successful_reads >= ReadRecord::MaxReads;
+        });
+        if (available == bank.end()) return false;
+        auto& r = *available;
         if(!r.writer)++m_active;
         r.destination=shape.destination;r.mapping=mapping;r.writer=writer;r.unregister_epoch=unregister_epoch;
         r.proof=proof;r.successful_reads=0;
@@ -179,6 +189,6 @@ public:
     }
 private:
     std::array<ReadRecord,4> m_entries{};
-    size_t m_next=0,m_active=0;
+    size_t m_active=0;
 };
 } // namespace Libs::Graphics::ExactSmallProducer

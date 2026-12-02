@@ -394,6 +394,8 @@ jobs:
             demons_counter_gate_test
             demons_mixed_pixel_policy_test
             exact_small_producer_read_test
+            exact_producer_796_test
+            exact_producer_retention_test
             srt_batch_compare_test
             demons_counter_image_policy_test
             exact_memo_admission_test
