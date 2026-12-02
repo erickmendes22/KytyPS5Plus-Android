@@ -1,6 +1,8 @@
 #ifndef EMULATOR_SRC_COMMON_BITARRAY_H_
 #define EMULATOR_SRC_COMMON_BITARRAY_H_
 
+#include "common/BoundedBitRange.h"
+
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -154,6 +156,15 @@ public:
 	}
 
 	[[nodiscard]] constexpr bool Any() const { return !None(); }
+
+	[[nodiscard]] constexpr bool AnyRange(size_t start, size_t end) const {
+		return BoundedBitRange::Any(m_data, start, end);
+	}
+
+	template <bool set>
+	[[nodiscard]] constexpr bool AssignRangeIfChanged(size_t start, size_t end) {
+		return BoundedBitRange::Assign<set>(m_data, start, end);
+	}
 
 	[[nodiscard]] constexpr Range FirstRangeFrom(size_t start) const {
 		if (start >= N) {
