@@ -4,6 +4,7 @@
 #include "graphics/shader/recompiler/ir/passes/ResourceMaterialization.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMemoRebase.h"
 #include "graphics/shader/recompiler/ir/passes/ExactMemoAdmission.h"
+#include "graphics/shader/recompiler/ir/passes/ExactBufferBaseReplay.h"
 #include "graphics/shader/recompiler/ir/passes/SrtCleanReplay.h"
 
 #include <cstdint>
@@ -103,6 +104,7 @@ private:
 	bool                   m_exact      = false;
 	uint32_t m_exact_attempts = 0, m_exact_hits = 0, m_exact_cooldown = 0;
 	ExactMemoAdmission m_exact_admission;
+	ExactBufferBaseReplay m_exact_buffer_bases;
 	std::vector<DescriptorValue> m_current;
 	// KYTY_SRT_MEMO_TRACE only: read-content hash -> result hash, and result hashes seen.
 	std::unordered_map<uint64_t, uint64_t> m_trace_content;
