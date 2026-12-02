@@ -44,6 +44,7 @@
 #include "graphics/host_gpu/renderer/pipeline/shaderDump.h"
 #include "graphics/host_gpu/renderer/pipeline/yoteiComputeCompilerPolicy.h"
 #include "graphics/host_gpu/renderer/pipeline/yoteiSpirvCompact.h"
+#include "graphics/host_gpu/renderer/pipeline/yoteiCompileWatch.h"
 #include "graphics/host_gpu/renderer/demonsPrelightTrace.h"
 #include "graphics/host_gpu/renderer/pipeline/walkFan.h"
 #include "graphics/host_gpu/renderer/render.h"
@@ -72,6 +73,7 @@
 #include <optional>
 #include <span>
 #include <spirv-tools/libspirv.hpp>
+#include <spirv-tools/optimizer.hpp>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -384,6 +386,77 @@ bool ValidateShaderSpirv(const char* label, uint64_t shader_hash,
 	return false;
 }
 
+// The new witness is dominated by main, not the indirect-buffer helpers.
+// Apply only semantics-preserving, non-inlining/non-unrolling passes from
+// the pinned SPIRV-Tools library; retain all bindings, specialization
+// constants and the static side-effect inventory. Keep the separately
+// validated loop-hint-only version if the optimizer fails or expands CFG.
+void PrepareYoteiLargeCompute(std::vector<uint32_t>& code,const ShaderRecompiler::CompileOptions& options) {
+    using namespace YoteiLargeCompute;
+    const auto original=XXH3_64bits(code.data(),code.size()*sizeof(uint32_t));
+    if(original!=Original) {
+        Log::WriteToConsoleAndLog(fmt::format(
+            "[YOTEI_LARGE_SPIRV] different permutation={:016x}; unchanged\n",original));
+        return;
+    }
+    Stats before{};
+    if(!Inspect(code,before) || before.instructions!=84215u || before.phis!=10872u ||
+       before.blocks!=5281u || before.loops!=61u || before.unroll_none!=61u) {
+        Log::WriteToConsoleAndLog("[YOTEI_LARGE_SPIRV] witness structure mismatch; unchanged\n");
+        return;
+    }
+    auto hinted=code;
+    if(!MarkDontUnroll(hinted,61u) ||
+       !ValidateShaderSpirv(options.dump_label,options.shader_hash,hinted,
+                            options.maintenance8_enabled,true)) return;
+    Stats hint_stats{};
+    if(!Inspect(hinted,hint_stats)) return;
+    Log::WriteToConsoleAndLog(fmt::format(
+        "[YOTEI_LARGE_SPIRV] original={:016x} loops={} DontUnroll={} instructions={} phi={} blocks={}\n",
+        original,hint_stats.loops,hint_stats.dont_unroll,hint_stats.instructions,hint_stats.phis,hint_stats.blocks));
+    auto reduced=std::vector<uint32_t>{};
+    std::string messages;
+    bool ok=false;
+    {
+        CompileWatch monitor("spirv_preopt");
+        spvtools::Optimizer opt(SPV_ENV_VULKAN_1_3);
+        opt.SetMessageConsumer([&](spv_message_level_t,const char*,const spv_position_t&,const char* msg) {
+            if(messages.size()<2048) messages+=msg;
+        });
+        opt.RegisterPass(spvtools::CreateSimplificationPass());
+        opt.RegisterPass(spvtools::CreateLocalRedundancyEliminationPass());
+        opt.RegisterPass(spvtools::CreateRedundancyEliminationPass());
+        opt.RegisterPass(spvtools::CreateIfConversionPass());
+        opt.RegisterPass(spvtools::CreateDeadBranchElimPass());
+        opt.RegisterPass(spvtools::CreateBlockMergePass());
+        opt.RegisterPass(spvtools::CreateAggressiveDCEPass(true));
+        opt.RegisterPass(spvtools::CreateCompactIdsPass());
+        spvtools::ValidatorOptions validator;
+        validator.SetAllowOffsetTextureOperand(options.maintenance8_enabled);
+        spvtools::OptimizerOptions flags;
+        flags.set_validator_options(validator);
+        flags.set_preserve_bindings(true);
+        flags.set_preserve_spec_constants(true);
+        ok=opt.Run(hinted.data(),hinted.size(),&reduced,flags);
+    }
+    Stats after{};
+    const bool inspected=ok && Inspect(reduced,after);
+    const bool accept=inspected && AcceptOptimization(hint_stats,after) &&
+        ValidateShaderSpirv(options.dump_label,options.shader_hash,reduced,
+                            options.maintenance8_enabled,true);
+    Log::WriteToConsoleAndLog(fmt::format(
+        "[YOTEI_LARGE_SPIRV] preopt_ok={} accepted={} instructions={}->{} phi={}->{} blocks={}->{} "
+        "bitcasts={}->{} bytes={}->{} message={}\n",
+        ok,accept,before.instructions,after.instructions,before.phis,after.phis,
+        before.blocks,after.blocks,before.bitcasts,after.bitcasts,
+        code.size()*4u,reduced.size()*4u,messages.substr(0,2048)));
+    code=accept?std::move(reduced):std::move(hinted);
+    Log::WriteToConsoleAndLog(fmt::format(
+        "[YOTEI_LARGE_SPIRV] selected={:016x} mode={}\n",
+        XXH3_64bits(code.data(),code.size()*sizeof(uint32_t)),accept?"preopt":"loop-hints"));
+}
+
+
 } // namespace
 
 std::size_t PipelineCache::GraphicsPipelineKeyHash::operator()(const GraphicsPipelineKey& key) const {
@@ -639,6 +712,20 @@ struct PipelineCache::ProgramCache {
 			}
 		}
 		auto program = std::move(result.program).TakeCompiledInfo();
+        // The very large compiler witness has already been translated and
+        // validated. Release its guest SSA storage before host preoptimization.
+        if(ShaderDump::YoteiPipelineCapture() && options.stage==ShaderType::Compute &&
+           options.shader_hash==YoteiLargeCompute::Guest && graphics.IsMesaTurnip()) {
+            const auto& props=graphics.GetPhysicalDeviceProperties();
+            const char* opt=std::getenv("KYTY_YOTEI_COMPUTE_SAFE");
+            if(YoteiComputeCompilerPolicy::GameHubStall(true,true,props.deviceID,props.driverVersion,
+                VulkanDriver::DriverCacheIdentity(),options.shader_hash,!opt || std::strcmp(opt,"0")!=0)) {
+                result.program=ShaderRecompiler::IR::Program{};
+                std::string{}.swap(result.decoded_dump);
+                std::string{}.swap(result.ir_dump);
+                PrepareYoteiLargeCompute(result.spirv,options);
+            }
+        }
 		// Pair every captured compute/vertex permutation with the executable
 		// that existed before diagnostic stores were inserted. The producer
 		// witness uses the bound handle to recover this exact original.

@@ -459,6 +459,12 @@ jobs:
           /tmp/yotei-spv-compact /tmp/yotei-synthetic-
           spirv-val --target-env vulkan1.3 /tmp/yotei-synthetic-before.spv
           spirv-val --target-env vulkan1.3 /tmp/yotei-synthetic-after.spv
+          glslangValidator -V --target-env vulkan1.3 -o /tmp/yotei-large-before.spv tests/manual/yotei_large_compute.comp
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Isrc tests/manual/yotei_large_compute_test.cpp -o /tmp/yotei-large-test
+          /tmp/yotei-large-test /tmp/yotei-large-before.spv /tmp/yotei-large-hinted.spv
+          spirv-val --target-env vulkan1.3 /tmp/yotei-large-hinted.spv
+          spirv-opt --target-env=vulkan1.3 --preserve-bindings --preserve-spec-constants --simplify-instructions --eliminate-local-redundancy --redundancy-elimination --if-conversion --eliminate-dead-branches --merge-blocks --eliminate-dead-code-aggressive --compact-ids /tmp/yotei-large-hinted.spv -o /tmp/yotei-large-optimized.spv
+          spirv-val --target-env vulkan1.3 /tmp/yotei-large-optimized.spv
       - name: Validate launch policies, Vulkan batch and GPU-side dispatch evidence
         run: |
           python3 scripts/android/check_descriptor_pool_contract.py
