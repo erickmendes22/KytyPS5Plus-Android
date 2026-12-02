@@ -1671,6 +1671,74 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 			for (const auto source: block.sources) plan.sources_outside_blocks.at(source) = 0u;
 	}
 	CompileSrtWalker(plan);
+    // A direct S# can remain in its producer's native buffer when every
+    // retained host use is the complete sampler root. Match the actual SSA
+    // leaves and address operands, not a hash prefix or a guessed slot.
+    if (plan.stage==ShaderType::Pixel && plan.resource_tracking_complete &&
+        plan.srt_plan_complete && !program.has_address_writes &&
+        !plan.info.bda_writes && !plan.bindless_images &&
+        plan.srt_direct_reads.size()==plan.srt_reads.size()) {
+        constexpr std::array<uint32_t,4> absent{UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX};
+        plan.producer_sampler_slots.resize(plan.info.samplers.size(),absent);
+        plan.producer_sampler_slot_owner.assign(plan.srt_reads.size(),UINT32_MAX);
+        for(uint32_t sampler=0;sampler<plan.info.samplers.size();++sampler) {
+            const auto source=plan.info.samplers[sampler].source;
+            if(source>=plan.descriptor_sources.size() ||
+               std::ranges::any_of(plan.info.buffers,[&](const auto& b){return b.source==source;}) ||
+               std::ranges::any_of(plan.info.images,[&](const auto& b){return b.source==source;}))continue;
+            const auto& desc=plan.descriptor_sources[source];
+            if(desc.dword_count!=4 || desc.indirect_descriptor)continue;
+            // The existing backend's finite sampler dispatch supports ordinary
+            // samples. Do not reinterpret query/gather or sample-adjust semantics.
+            bool used=false, supported=true;
+            for(const auto* block:program.blocks)for(const auto& inst:*block) {
+                if(!ImageOpcodeInfoOf(inst.GetOpcode()).needs_sampler)continue;
+                const auto flags=inst.Flags<MemoryFlags>();
+                if(flags.index>=program.memory_info.size()){supported=false;continue;}
+                const auto& mem=program.memory_info[flags.index];
+                if(mem.sampler!=sampler)continue;
+                used=true;
+                if(inst.GetOpcode()!=ValueOpcode::ImageSampleRaw ||
+                   (mem.image_sample_flags&Decoder::ImageSampleFlagAdjust))supported=false;
+            }
+            if(!used || !supported)continue;
+            auto slots=absent;
+            bool valid=true;
+            for(uint32_t w=0;w<4 && valid;++w) {
+                const auto* leaf=desc.dwords[w].Resolve().TryInstruction();
+                if(!leaf || leaf->HasUses() ||
+                   std::ranges::any_of(plan.descriptor_sources,[&](const auto& other){
+                       return &other!=&desc && std::ranges::any_of(other.dwords,[&](Value v){
+                           return v.Resolve().TryInstruction()==leaf;});}) ||
+                   std::ranges::any_of(plan.control_flow,[&](const auto& block){
+                       return block.condition.Resolve().TryInstruction()==leaf;}) ||
+                   plan.uniform_fill.pattern_size.Resolve().TryInstruction()==leaf ||
+                   plan.uniform_fill.element_count.Resolve().TryInstruction()==leaf ||
+                   std::ranges::any_of(plan.uniform_fill.values,[&](Value v){
+                       return v.Resolve().TryInstruction()==leaf;})) {valid=false;break;}
+                const auto direct=std::ranges::find_if(plan.srt_direct_reads,[&](const auto& d){return d.inst==leaf;});
+                if(direct==plan.srt_direct_reads.end()){valid=false;break;}
+                const auto slot=static_cast<uint32_t>(direct-plan.srt_direct_reads.begin());
+                if(plan.srt_clean_slots[slot] || plan.srt_reads[slot].flat_offset!=slot ||
+                   plan.producer_sampler_slot_owner[slot]!=UINT32_MAX ||
+                   std::ranges::count_if(plan.srt_reads,[&](const auto& r){
+                       return r.value.Resolve().TryInstruction()==leaf;})!=1) {valid=false;break;}
+                if(w) {
+                    const auto& first=plan.srt_direct_reads[slots[0]];
+                    valid=direct->relative==first.relative+4*w &&
+                        EquivalentValue(plan,direct->low,first.low) &&
+                        EquivalentValue(plan,direct->high,first.high);
+                }
+                slots[w]=slot;
+            }
+            if(!valid)continue;
+            plan.producer_sampler_slots[sampler]=slots;
+            for(auto slot:slots)plan.producer_sampler_slot_owner[slot]=sampler;
+        }
+        if(std::ranges::none_of(plan.producer_sampler_slot_owner,[](auto x){return x!=UINT32_MAX;})) {
+            plan.producer_sampler_slots.clear();plan.producer_sampler_slot_owner.clear();
+        }
+    }
 	// Keep host descriptor and control consumers on the scalar path. A
 	// direct dword root has no SSA user, so check those roots explicitly too.
 	if ((plan.stage == ShaderType::Vertex || plan.stage == ShaderType::Pixel) &&
@@ -1763,7 +1831,15 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 		diagnostic_log.max_value_bytes = 256u * 1024u;
 		diagnostic_scope.emplace(diagnostic_log, incoming_runtime, true);
 	}
-	const auto runtime = diagnostic ? diagnostic_scope->Runtime() : incoming_runtime;
+	auto runtime = diagnostic ? diagnostic_scope->Runtime() : incoming_runtime;
+    std::vector<ProducerSamplerUse> producer_uses;
+    if(!diagnostic && runtime.get_producer_sampler_mirror && !program.producer_sampler_slots.empty()) {
+        producer_uses.resize(program.info.samplers.size());
+        runtime.producer_sampler_uses=&producer_uses;
+        // No CPU replay may consume placeholders. The four live words are
+        // read from the native storage binding by the generated shader.
+        runtime.capture_native_srt=nullptr;
+    }
 	snapshot.diagnostic_scalar_reads.clear();
 	snapshot.diagnostic_scalar_complete = false;
 	snapshot.diagnostic_user_data_base = program.user_data_base;
@@ -2020,6 +2096,46 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 			auto source = program.info.samplers[i].source;
 			const auto* descriptor = Source(program, source);
 			if (descriptor == nullptr) return false;
+            if(i<producer_uses.size() && !producer_uses[i].descriptors.empty()) {
+                const auto& use=producer_uses[i];
+                const auto& candidates=use.descriptors;
+                const auto address=use.address;
+                // Use the guest's original native buffer, not a GPU->CPU->GPU
+                // copy. The standard read-only SSBO binding owns its barriers.
+                DescriptorValue native{.dword_count=4};
+                native.dwords[0]=uint32_t(address);
+                native.dwords[1]=uint32_t(address>>32u)|(4u<<16u);
+                native.dwords[2]=4u;
+                native.dwords[3]=0x00014004u;
+                const auto buffer=static_cast<uint32_t>(snapshot.buffers.size());
+                snapshot.buffers.push_back(native);
+                ResourceSpecialization::Buffer native_spec;
+                native_spec.packed_stride=4;
+                native_spec.producer_sampler_words=true;
+                specialization.buffers.push_back(native_spec);
+                snapshot.specialization_reads.emplace_back(address,16);
+                auto& root=specialization.samplers[i];
+                root.producer_buffer=buffer;
+                root.producer_slots=program.producer_sampler_slots[i];
+                if(candidates.size()>1) {
+                    root.indirect_root=i;
+                    root.indirect_mapping_offset=static_cast<uint32_t>(snapshot.flattened_srt.size());
+                    for(const auto& raw:candidates)
+                        snapshot.flattened_srt.insert(snapshot.flattened_srt.end(),raw.begin(),raw.end());
+                }
+                for(uint32_t c=0;c<candidates.size();++c) {
+                    DescriptorValue value{.dword_count=4};
+                    std::copy_n(candidates[c].begin(),4,value.dwords.begin());
+                    if(c==0)snapshot.samplers[i]=value;
+                    else {
+                        snapshot.samplers.push_back(value);
+                        ResourceSpecialization::Sampler child;
+                        child.indirect_root=i;
+                        specialization.samplers.push_back(child);
+                    }
+                }
+                continue;
+            }
 			const auto* indirect = descriptor->indirect_descriptor ? &*descriptor->indirect_descriptor : nullptr;
 			if (indirect != nullptr && indirect->sources.empty()) {
 				snapshot.samplers[i] = {.dword_count = 4u};
@@ -2062,8 +2178,18 @@ void ApplyResourceSpecialization(Program& program, const ResourceSpecialization&
 	for (uint32_t index = 0; index < specialization.buffers.size(); ++index) {
 		const auto& source = specialization.buffers[index];
 		if (index >= buffers.size()) {
-			EXIT_IF(source.indirect_root >= original_buffer_count);
-			buffers.push_back(buffers[source.indirect_root]);
+            if(source.producer_sampler_words) {
+                BufferResource native;
+                native.source=UINT32_MAX;
+                native.read=true;
+                native.vector_access=true;
+                native.max_byte_extent=16u;
+                native.producer_sampler_words=true;
+                buffers.push_back(native);
+            } else {
+			    EXIT_IF(source.indirect_root >= original_buffer_count);
+			    buffers.push_back(buffers[source.indirect_root]);
+            }
 		}
 		auto& buffer                      = buffers[index];
 		buffer.chunk_bytes = source.chunk_bytes;
@@ -2128,6 +2254,8 @@ void ApplyResourceSpecialization(Program& program, const ResourceSpecialization&
 		samplers[index].indirect_root = source.indirect_root;
 		samplers[index].indirect_mapping_offset = source.indirect_mapping_offset;
 		samplers[index].indirect_search_iterations = source.indirect_search_iterations;
+        samplers[index].producer_buffer=source.producer_buffer;
+        samplers[index].producer_slots=source.producer_slots;
 	}
 	for (uint32_t index = 0; index < samplers.size(); ++index) {
 		const auto root = samplers[index].indirect_root;

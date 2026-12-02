@@ -21,6 +21,7 @@ struct ResourceSpecialization {
 		uint32_t               indirect_root                   = BufferResource::NoIndirectBuffer;
 		uint32_t               indirect_mapping_offset         = 0;
 		uint32_t               indirect_search_iterations      = 0;
+		bool                   producer_sampler_words = false;
 		bool                   operator==(const Buffer&) const = default;
 	};
 
@@ -43,6 +44,8 @@ struct ResourceSpecialization {
 		uint32_t indirect_root = SamplerResource::NoIndirectSampler;
 		uint32_t indirect_mapping_offset = 0;
 		uint32_t indirect_search_iterations = 0;
+		uint32_t producer_buffer = UINT32_MAX;
+		std::array<uint32_t,4> producer_slots{UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX};
 		bool operator==(const Sampler&) const = default;
 	};
 

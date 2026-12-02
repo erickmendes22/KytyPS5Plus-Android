@@ -1146,6 +1146,36 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
     return true;
 }
 
+// The host creates the possible Vulkan sampler objects from a mirror of the
+// producer's actual bound inputs, as the PC heap path does. This query never
+// reads guest/GPU output bytes, submits work, or waits for a writer.
+bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDomain::Samplers& output) {
+    constexpr uint64_t bytes=16;
+    if(!m_exact_producer_reads.Active() || !GuestGpu::IsGpuThread() ||
+       GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
+       m_scheduler.Current().IsInvalid() || (address&3u))return false;
+    const auto* record=m_exact_producer_reads.FindSamplerMirror(address);
+    if(!record)return false;
+    ExactSmallProducer::MappingStamp mapping{};
+    if(record->unregister_epoch!=UnregisterEpoch() ||
+       !LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
+       !(record->mapping==mapping) || !LibKernel::Memory::IsMappedRange(address,bytes) ||
+       m_scheduler.HasOutstandingPriorityOperations() || HasPendingBackingPublication(address,bytes) ||
+       IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes) ||
+       m_texture_cache.HasCachedImageOverlap(address,bytes))return false;
+    const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
+    if(!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(address,bytes))return false;
+    {
+        const std::shared_lock lock(m_gpu_modified_mutex);
+        if(!m_gpu_modified_ranges.Contains(address,bytes))return false;
+        for(uint64_t word=0;word<bytes;word+=4)
+            if(WriterTick(address+word,address+word+4)!=record->writer)return false;
+    }
+    const auto mirror=record->SamplerMirror(address);
+    output.assign(mirror.begin(),mirror.end());
+    return !output.empty();
+}
+
 bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* data, uint64_t size,
                                                         bool allow_wait, bool mixed_trial) {
 	static const bool enabled = [] {

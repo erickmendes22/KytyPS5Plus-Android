@@ -97,6 +97,7 @@ public:
         ExactSmallProducer::MappingStamp mapping,const vk::DescriptorBufferInfo& bound,
         uint32_t adjustment);
     [[nodiscard]] bool TryReadExactProducer(uint64_t address, void* data, uint64_t bytes,uint64_t shader);
+    [[nodiscard]] bool GetProducerSamplerMirror(uint64_t address, ProducerSamplerDomain::Samplers& output);
 	// Proof only: an additional conservative writable binding preserves every byte.
 	[[nodiscard]] bool CanPreserveDeferredBuffer(uint64_t address,uint64_t size);
 	[[nodiscard]] std::shared_ptr<const NativeSrtSnapshot> CaptureNativeShaderWords(

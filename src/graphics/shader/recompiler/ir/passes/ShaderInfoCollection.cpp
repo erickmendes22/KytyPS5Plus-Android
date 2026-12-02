@@ -798,7 +798,7 @@ void CollectShaderInfo(Program& program, ShaderStageInputInfo input_info,
 	info.inputs.clear();
 	info.outputs.clear();
 	info.user_data_registers.clear();
-	for (auto& buffer: info.buffers) buffer.live = false;
+	for (auto& buffer: info.buffers) buffer.live = buffer.producer_sampler_words;
 	info.has_bitwise_xor = info.uses_lds = info.uses_gds = info.uses_flattened_srt =
 	    info.uses_dispatch_threads = info.uses_swizzle = false;
 	info.bvh = info.subgroup_ballot = info.subgroup_vote = info.subgroup_barrier =
@@ -821,7 +821,7 @@ void CollectShaderInfo(Program& program, ShaderStageInputInfo input_info,
 		return resource.indirect_root != UINT32_MAX;
 	};
 	info.uses_flattened_srt |= std::ranges::any_of(info.buffers, uses_mapping) ||
-	                           std::ranges::any_of(info.images, uses_mapping);
+	                           std::ranges::any_of(info.images, uses_mapping) || std::ranges::any_of(info.samplers, uses_mapping);
 	switch (program.stage) {
 		case ShaderType::Vertex:
 		case ShaderType::Local: CollectVertexInputs(input_info.vertex, info, inputs.components); break;

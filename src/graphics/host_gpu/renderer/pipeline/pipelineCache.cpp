@@ -557,7 +557,16 @@ struct PipelineCache::ProgramCache {
 				    resource_plan, runtime, resources, specialization));
 			} else {
 				if(auto* deferred=TryDeferredCounter(runtime,push_data_cursor))return deferred;
-				if(TryMixedNative(runtime))return MatchPermutation<HasCalls>(push_data_cursor);
+				auto execution=runtime;
+                // Direct S# consumers use a single materialization: the producer
+                // mirror is consulted in the actual scalar walk, not in a trial.
+                const bool producer_sampler_path=!resource_plan.producer_sampler_slots.empty() &&
+                    runtime.read_clean_memory && GuestGpu::IsGpuThread() &&
+                    !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled();
+                if(producer_sampler_path) {
+                    execution.get_producer_sampler_mirror=Libs::LibKernel::Memory::GetProducerSamplerMirror;
+                    execution.read_completed_ordinary=nullptr;
+                } else if(TryMixedNative(runtime))return MatchPermutation<HasCalls>(push_data_cursor);
 				using Output = ShaderRecompiler::IR::ResourceMemo::Output;
 				static const bool retain_output = [] {
 					const char* value = std::getenv("KYTY_DS_SRT_RETAIN_OUTPUT");
@@ -566,7 +575,7 @@ struct PipelineCache::ProgramCache {
 				// This one shader's reconciliation mutates the current flattened SRT.
 				const bool retain = retain_output && runtime.read_clean_memory != nullptr &&
 				    resource_plan.shader_hash != DemonsMaterialScalarPolicy::Shader;
-				EXIT_IF(!memo.Materialize(resource_plan, runtime, resources, specialization,
+				EXIT_IF(!memo.Materialize(resource_plan, execution, resources, specialization,
 				                          retain ? Output::Retain : Output::Copy));
 				RememberCounterWitness();
 			}
