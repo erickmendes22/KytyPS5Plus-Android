@@ -343,8 +343,13 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	const bool exact = runtime.read_clean_memory != nullptr;
 	const bool retain = exact && output == Output::Retain;
 	const bool rebase = !exact && g_rebase.load(std::memory_order_relaxed);
+	static const bool exact_buffer_rebase = [] {
+		const char* v = std::getenv("KYTY_DS_SRT_EXACT_BUFFER_REBASE");
+		return v && v[0] == '1' && v[1] == '\0';
+	}();
 	if (!m_classified || rebase != m_rebase || exact != m_exact) {
 		m_classes    = rebase ? ClassifyUserData(plan) : UserDataClasses {};
+		if (exact && exact_buffer_rebase) m_exact_buffer_bases.Compile(plan);
 		m_classified = true;
 		m_rebase     = rebase;
 		m_exact      = exact;
@@ -387,11 +392,18 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		const auto used = plan.resource_user_data_mask & present;
 		if (used != present) user_data_mask = used;
 	}
+	const bool base_rebase = exact && exact_buffer_rebase && runtime.project_exact_user_data &&
+	    runtime.read_memory != nullptr && m_exact_buffer_bases.EnabledFor(runtime.user_data);
+	if (base_rebase) {
+		const auto present = (uint64_t{1} << runtime.user_data.size()) - 1u;
+		user_data_mask = (user_data_mask & present) & ~m_exact_buffer_bases.Mask();
+	}
 	// Don't replay a snapshot/validation log made with a different host-only
 	// fill or control-dependency policy (direct and indirect can share a shader).
 	const uint32_t materialize_policy =
 	    (runtime.elide_invariant_guards && !plan.control_flow.empty() ? 1u : 0u) |
-	    (runtime.skip_uniform_fill && plan.uniform_fill.fill.words ? 2u : 0u);
+	    (runtime.skip_uniform_fill && plan.uniform_fill.fill.words ? 2u : 0u) |
+	    (base_rebase ? 4u : 0u);
 	const ExactMemoKey exact_key {runtime.user_data, runtime.shader_base,
 	                             plan.resource_uses_dispatch_counts ? runtime.indirect_args_address : 0u,
 	                             plan.resource_uses_dispatch_counts ? runtime.workgroup_counts : std::span<const uint32_t>{},
@@ -423,8 +435,10 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		if (!memory_free && exact && runtime.read_clean_run != nullptr && !entry.clean_replay.compiled)
 			entry.clean_replay.Compile(entry.log);
 		bool refused = false;
-		if (memory_free || SrtReadLogMatches(entry.log, runtime, &entry.clean_replay,
-		                                    exact_key.IsProjected() ? &refused : nullptr)) {
+		const bool bases_valid = !base_rebase ||
+		    m_exact_buffer_bases.Validate(entry.snapshot, runtime.user_data);
+		if (bases_valid && (memory_free || SrtReadLogMatches(entry.log, runtime, &entry.clean_replay,
+		                                    exact_key.IsProjected() ? &refused : nullptr))) {
 			entry.clean_refusals = 0;
 			if (!matches_retained_key) {
 				snapshot       = entry.snapshot;
@@ -433,7 +447,9 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 			// The snapshot carries all user data, including words the walk did not read.
 			if (!exact || exact_key.IsProjected())
 				snapshot.user_data.assign(runtime.user_data.begin(), runtime.user_data.end());
-			const auto rebased = exact ? RebaseResult::Same : Rebase(plan, runtime, entry, snapshot);
+			const auto rebased = base_rebase
+			    ? (m_exact_buffer_bases.Apply(snapshot, runtime.user_data) ? RebaseResult::Patched : RebaseResult::Same)
+			    : exact ? RebaseResult::Same : Rebase(plan, runtime, entry, snapshot);
 			if (rebased != RebaseResult::Failed) {
 				if (retain) m_retained_slot = slot;
 				if (matches_retained_key) Bump(g_retained);
