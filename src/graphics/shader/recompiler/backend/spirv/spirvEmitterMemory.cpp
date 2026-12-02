@@ -1883,9 +1883,8 @@ void DefineIndirectBufferFormats(ValueEmitContext& ctx) {
            inst.GetOpcode()==IR::ValueOpcode::ReadConstBuffer) continue;
         const auto& memory=ctx.Memory(inst);
         if(memory.kind!=IR::ResourceKind::IndirectBuffer || !memory.formatted) continue;
-        needed |= memory.SupportsIndirectBufferLoad(inst.GetOpcode()) ||
-                  memory.SupportsIndirectFormattedLoad(inst.GetOpcode());
-        if(memory.SupportsIndirectFormattedWrite(inst.GetOpcode()))
+        needed |= memory.SupportsIndirectRead(inst.GetOpcode(),true);
+        if(memory.SupportsIndirectWrite(inst.GetOpcode(),true))
             stores[memory.data_bits==16u?1:0]=true;
     }
     for(uint32_t i=0;i<stores.size();++i)

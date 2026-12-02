@@ -97,6 +97,7 @@ object LaunchArgs {
         gpuTurbo: Boolean = false,
         titleId: String? = null,
         shadowScale: ShadowScale = ShadowScale.NATIVE,
+        yoteiSkipStalledShader: Boolean = false,
     ): Array<String> =
         arrayOf(
             FLAG_GAME, gamePath,
@@ -134,6 +135,8 @@ object LaunchArgs {
                     "--env", "KYTY_BINDLESS_IMAGES=1",
                     "--readback-linear-images", "true",
                     "--async-shaders", "0") else emptyArray()) +
+            (if (yoteiSkipStalledShader && titleId.equals("PPSA26344", ignoreCase = true))
+                arrayOf("--env", "KYTY_YOTEI_SKIP_STALLED_SHADER=1") else emptyArray()) +
             // UFC 6 (PPSA23566) uses persistent depth and stencil state across
             // dependent graphics passes. Asynchronous shader translation skips a
             // draw whenever a shader/pipeline is still being built; that draw is

@@ -223,16 +223,17 @@ static void CheckExtendedIndirectFormattedGeometry() {
         }
     }
     using namespace YoteiComputeCompilerPolicy;
+    static_assert(SkipStalledShader("PPSA26344", StalledShader, "1"));
+    static_assert(!SkipStalledShader("PPSA26344", StalledShader, ""));
+    static_assert(!SkipStalledShader("PPSA26344", StalledShader, "0"));
+    static_assert(!SkipStalledShader("PPSA26344", StalledShader, "10"));
+    static_assert(!SkipStalledShader("PPSA26344", StalledShader ^ 1, "1"));
+    static_assert(!SkipStalledShader("PPSA01341", StalledShader, "1"));
     constexpr auto binary="custom-fnv64:1d6856d878bbf55d:d9ce60";
     static_assert(GameHubWitness(true,true,0x44050a31,0x06802063,binary,0xa893be6e5bb32506ull,true));
     static_assert(!GameHubWitness(true,true,0x44050a31,0x06802063,binary,0x73b6a2fc1ccbbf27ull,true));
     static_assert(!GameHubWitness(true,true,0x44050a31,0x06802063,"other",0xa893be6e5bb32506ull,true));
     static_assert(!GameHubWitness(false,true,0x44050a31,0x06802063,binary,0xa893be6e5bb32506ull,true));
-    static_assert(GameHubCompilerStall(true,true,0x44050a31,0x06802063,binary,StallGuest,true));
-    static_assert(!GameHubCompilerStall(true,true,0x44050a31,0x06802063,binary,0xa893be6e5bb32506ull,true));
-    static_assert(!GameHubCompilerStall(true,true,0x44050a31,0x06802063,"other",StallGuest,true));
-    static_assert(!GameHubCompilerStall(false,true,0x44050a31,0x06802063,binary,StallGuest,true));
-    static_assert(!GameHubCompilerStall(true,true,0x44050a31,0x06802063,binary,StallGuest,false));
 }
 int main(){
     CheckExtendedIndirectFormattedGeometry();

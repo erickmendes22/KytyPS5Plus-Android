@@ -16,6 +16,7 @@ import android.widget.Switch
 import android.widget.TextView
 import com.kytyps5.android.GameEntry
 import com.kytyps5.android.LauncherSettings
+import com.kytyps5.android.R
 import com.kytyps5.android.hud.HudMode
 import com.kytyps5.android.RenderScale
 import com.kytyps5.android.ShadowScale
@@ -146,6 +147,12 @@ class GameSettingsDialog(
         }
         val errors = label("", secondary = true)
         val titleId = presets.titleIdFor(game)
+        val isYotei = game.titleId.equals("PPSA26344", ignoreCase = true)
+        val yoteiSkipShader = Switch(activity).apply {
+            setText(R.string.yotei_skip_stalled_shader)
+            textSize = 14f
+            isChecked = current.yoteiSkipStalledShader
+        }
         val presetSwitches = titleId?.let { presets.available(it) }.orEmpty().map { it to presetSwitch(it) }
         // Each title has only one active eboot rewrite. Avoid silently selecting
         // the alphabetically first resolution when several switches were enabled.
@@ -186,6 +193,10 @@ class GameSettingsDialog(
             addView(hudMode)
             addView(touch.first)
             addView(gpuTurbo.first)
+            if (isYotei) {
+                addView(yoteiSkipShader)
+                addView(label(activity.getString(R.string.yotei_skip_stalled_shader_help), secondary = true))
+            }
             if (titleId.equals("PPSA01341", ignoreCase = true)) {
                 addView(label("Demon\'s Souls: experimental game flow bypass", bold = true))
                 addView(label("Optional and reversible. Uses PackageCmdLineArgs.txt without changing eboot.bin or saves.", secondary = true))
@@ -248,6 +259,7 @@ class GameSettingsDialog(
                         hudMode = hudMode.selectedItemPosition.takeIf { it > 0 }?.let { HudMode.entries[it - 1] },
                         touchControls = touch.second(),
                         gpuTurbo = gpuTurbo.second(),
+                        yoteiSkipStalledShader = isYotei && yoteiSkipShader.isChecked,
                         demonsSoulsDemoFlow = titleId.equals("PPSA01341", ignoreCase = true) && demoFlow.isChecked && !nexusRoute.isChecked,
                         demonsSoulsNexusRoute = titleId.equals("PPSA01341", ignoreCase = true) && nexusRoute.isChecked,
                         demonsSoulsSkipPrompts = titleId.equals("PPSA01341", ignoreCase = true) && firstBoot.isChecked && !nexusRoute.isChecked,

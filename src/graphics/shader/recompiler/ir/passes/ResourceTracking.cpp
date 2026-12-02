@@ -4135,14 +4135,12 @@ private:
 				const bool indirect_write =
 				    memory.kind == ResourceKind::Buffer &&
 				    m_program.stage == ShaderType::Compute &&
-				    (memory.SupportsIndirectRawWrite(op) ||
-                         (yotei && memory.SupportsIndirectFormattedWrite(op))) &&
+				    memory.SupportsIndirectWrite(op,yotei) &&
 				    (bda_mode == nullptr || std::strcmp(bda_mode, "0") != 0);
 				if (!indirect_write &&
 				    (memory.kind != (op == ValueOpcode::ReadConstBuffer ? ResourceKind::ScalarBuffer
 				                                                           : ResourceKind::Buffer) ||
-				     !(memory.SupportsIndirectBufferLoad(op) ||
-                           (yotei && memory.SupportsIndirectFormattedLoad(op))))) {
+				     !memory.SupportsIndirectRead(op,yotei))) {
                     const auto native=std::ranges::lower_bound(m_decoded.instructions,flags.pc,{},
                                                               &Decoder::Instruction::pc);
                     const auto instruction=native!=m_decoded.instructions.end() && native->pc==flags.pc

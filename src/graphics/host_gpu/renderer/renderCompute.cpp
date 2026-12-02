@@ -54,6 +54,7 @@
 #include "graphics/host_gpu/renderer/pipeline/pipelineCache.h"
 #include "graphics/host_gpu/renderer/pipeline/shaderDump.h"
 #include "graphics/host_gpu/renderer/pipeline/shaderResourceBarrier.h"
+#include "graphics/host_gpu/renderer/pipeline/yoteiComputeCompilerPolicy.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/renderer/renderIndirect.h"
@@ -65,6 +66,7 @@
 #include "kernel/memory.h"
 #include "kernel/pthread.h"
 #include "libs/errno.h"
+#include "loader/systemContent.h"
 
 #include <algorithm>
 #include <bit>
@@ -88,6 +90,27 @@
 
 namespace Libs::Graphics {
 namespace {
+
+bool SkipYoteiStalledShader(uint64_t hash) {
+	using namespace YoteiComputeCompilerPolicy;
+	if (hash != StalledShader) {
+		return false;
+	}
+	static const bool enabled = [] {
+		const auto* option = std::getenv("KYTY_YOTEI_SKIP_STALLED_SHADER");
+		std::string title;
+		if (option == nullptr || std::strcmp(option, "1") != 0 ||
+		    !Loader::SystemContentParamSfoGetString("TITLE_ID", &title) ||
+		    !SkipStalledShader(title, StalledShader, option)) {
+			return false;
+		}
+		Log::WriteToConsoleAndLog(fmt::format(
+		    "[YOTEI_SKIP_STALLED_SHADER] skipped guest={:016x} before Vulkan pipeline creation; shader writes omitted\n",
+		    StalledShader));
+		return true;
+	}();
+	return enabled;
+}
 
 struct DsBufferProducer {
 	uint64_t address = 0;
@@ -6888,7 +6911,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 
 	const auto& program   = *input_info.stage.program;
 	const auto& resources = *input_info.stage.resources;
-	if (LiveKnobs::SkipShader(program.shader_hash)) {
+	if (SkipYoteiStalledShader(program.shader_hash) || LiveKnobs::SkipShader(program.shader_hash)) {
 		ResetBindings();
 		return;
 	}
@@ -7272,7 +7295,8 @@ void RenderExecutor::DispatchIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	NoteComputeItem(input_info);
 	const PipelineProbe::ScopedRecordPhase record_phase;
 	if (input_info.stage.program != nullptr &&
-	    LiveKnobs::SkipShader(input_info.stage.program->shader_hash)) {
+	    (SkipYoteiStalledShader(input_info.stage.program->shader_hash) ||
+	     LiveKnobs::SkipShader(input_info.stage.program->shader_hash))) {
 		return;
 	}
 	buffer.EndRendering(PassEnd::Compute);
@@ -7690,7 +7714,8 @@ void RenderExecutor::DispatchRetracePass(CommandBuffer& buffer, const HW::Comput
 	input_info.rt_fill_live    = HalfRateTiles::kFillRetracePass;
 	const auto compute_program = m_context.GetPipelineCache().GetComputeProgram(
 	    cs_regs, buffer.GetRegisters().GetShaderRegisters(), input_info);
-	if (input_info.stage.program == nullptr) {
+	if (input_info.stage.program == nullptr ||
+	    SkipYoteiStalledShader(input_info.stage.program->shader_hash)) {
 		return;
 	}
 	auto& pipeline = m_context.GetPipelineCache().GetComputePipeline(input_info, compute_program);

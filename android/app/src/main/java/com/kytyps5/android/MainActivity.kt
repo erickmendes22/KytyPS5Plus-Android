@@ -690,6 +690,7 @@ class MainActivity : Activity() {
             game.path, options.resolution, drivers.driverDirFor(game.path), options.renderScale, options.gpuTurbo,
             titleId = game.titleId,
             shadowScale = options.shadowScale,
+            yoteiSkipStalledShader = perGame.yoteiSkipStalledShader,
         )
         if (game.titleId.equals("PPSA01341", ignoreCase = true)) {
             // Normal gameplay no longer inherits the old heavy capture setting.

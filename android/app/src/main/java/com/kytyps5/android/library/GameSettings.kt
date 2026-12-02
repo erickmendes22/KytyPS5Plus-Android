@@ -41,6 +41,7 @@ data class GameSettings(
     val demonsSoulsIsolateDepthOccluders: Boolean = false,
     val demonsSoulsMatrix: Int = 0, // A/B1/B2/C1/C2/D1/D2/E/F
     val demonsSoulsDepthEqualRelax: Int = 0, // 0=guest, 1=LE (optional), 2=GE (optional), 3=guest
+    val yoteiSkipStalledShader: Boolean = false,
 ) {
     fun toJson(): String = JSONObject()
         .put("resolution", resolution?.storageValue ?: JSONObject.NULL)
@@ -51,6 +52,7 @@ data class GameSettings(
         .put("hudMode", hudMode?.storageValue ?: JSONObject.NULL)
         .put("touchControls", touchControls ?: JSONObject.NULL)
         .put("gpuTurbo", gpuTurbo ?: JSONObject.NULL)
+        .put("yoteiSkipStalledShader", yoteiSkipStalledShader)
         .put("demonsSoulsDemoFlow", demonsSoulsDemoFlow)
         .put("demonsSoulsNexusRoute", demonsSoulsNexusRoute)
         .put("demonsSoulsSkipPrompts", demonsSoulsSkipPrompts)
@@ -85,6 +87,7 @@ data class GameSettings(
                     shadowScale = ShadowScale.entries.firstOrNull { it.storageValue == obj.stringOr("shadowScale") }
                         ?: if (obj.stringOr("shadowScale") == "0.5") ShadowScale.MATCH_RENDER else null,
                     gpuTurbo = obj.optionalBoolean("gpuTurbo"),
+                    yoteiSkipStalledShader = obj.optBoolean("yoteiSkipStalledShader", false),
                     demonsSoulsDemoFlow = obj.optBoolean("demonsSoulsDemoFlow", false),
                     demonsSoulsNexusRoute = obj.optBoolean("demonsSoulsNexusRoute", false),
                     demonsSoulsSkipPrompts = obj.optBoolean("demonsSoulsSkipPrompts", false),

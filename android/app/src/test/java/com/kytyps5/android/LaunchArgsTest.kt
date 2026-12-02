@@ -9,6 +9,23 @@ import org.junit.Test
 class LaunchArgsTest {
 
     @Test
+    fun yoteiShaderBypassRequiresExplicitOptInAndMatchingTitle() {
+        val flag = "KYTY_YOTEI_SKIP_STALLED_SHADER=1"
+        val enabled = GameSettings(yoteiSkipStalledShader = true)
+        assertEquals(enabled, GameSettings.fromJson(enabled.toJson()))
+        assertEquals(false, GameSettings.fromJson("{}").yoteiSkipStalledShader)
+        for (title in listOf("PPSA26344", "ppsa26344", "PPSA01341", null)) {
+            for (skip in listOf(false, true)) {
+                val args = LaunchArgs.forGame("/g", Resolution.HD_720, titleId = title,
+                    yoteiSkipStalledShader = skip)
+                val index = args.indexOf(flag)
+                assertEquals(skip && title.equals("PPSA26344", ignoreCase = true), index >= 0)
+                if (index >= 0) assertEquals("--env", args[index - 1])
+            }
+        }
+    }
+
+    @Test
     fun writtenImageCleanupIsScopedToConfirmedTitleMetadata() {
         val silentHill = LaunchArgs.forGame("/games/arbitrary", Resolution.HD_720, titleId = "PPSA10112")
         val index = silentHill.indexOf(LaunchArgs.FLAG_GPU_EVICT_WRITTEN)

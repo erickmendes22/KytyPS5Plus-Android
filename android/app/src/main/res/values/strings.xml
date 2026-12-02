@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">KytyPS5 Plus</string>
+    <string name="yotei_skip_stalled_shader">Skip stalled compute shader (experimental)</string>
+    <string name="yotei_skip_stalled_shader_help">Bypasses one Yōtei shader at launch. Missing shader output may cause visual errors or freezes.</string>
 </resources>

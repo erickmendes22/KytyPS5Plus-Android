@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="yotei_skip_stalled_shader">Pular shader que trava (experimental)</string>
+    <string name="yotei_skip_stalled_shader_help">Ignora um shader do Yōtei durante o jogo. A ausência dos dados desse shader pode causar erros visuais ou travamentos.</string>
+</resources>

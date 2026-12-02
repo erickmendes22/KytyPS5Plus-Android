@@ -35,7 +35,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <bit>
-#include <chrono>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -1446,7 +1445,6 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
 	LOGF("PipelineTrace: vkCreateComputePipelines begin layout=%p\n",
 	     static_cast<void*>(pipeline.pipeline_layout));
 	const auto guest_hash  = program.shader_hash;
-    bool trace_yotei_stall = false;
     if(ShaderDump::YoteiPipelineCapture() && graphics.IsMesaTurnip()) {
         const auto& properties=graphics.GetPhysicalDeviceProperties();
         const auto& binary=VulkanDriver::DriverCacheIdentity();
@@ -1456,8 +1454,6 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
             properties.driverVersion,XXH3_64bits(binary.data(),binary.size()),enabled);
         const bool witness=YoteiComputeCompilerPolicy::GameHubWitness(true,true,properties.deviceID,
             properties.driverVersion,binary,guest_hash,enabled);
-        trace_yotei_stall = YoteiComputeCompilerPolicy::GameHubCompilerStall(
-            true, true, properties.deviceID, properties.driverVersion, binary, guest_hash, enabled);
         if(v39 || witness) {
             // Legal compatibility request; Mesa may still perform mandatory
             // lowering and use its internal cache. Preserve all guest work.
@@ -1496,22 +1492,8 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
 		std::unique_lock<std::mutex> serialize(
 		    g_gt_native_pipeline_mutex, std::defer_lock);
 		if (gt_compute) serialize.lock();
-		std::chrono::steady_clock::time_point compile_start;
-		if (trace_yotei_stall) {
-			Log::WriteToConsoleAndLog(fmt::format(
-			    "[YOTEI_STALL_PIPELINE] begin module={} flags={} cache={}\n",
-			    ShaderDump::ModuleFile(compute_module), static_cast<uint32_t>(info.flags),
-			    driver_cache != nullptr));
-			compile_start = std::chrono::steady_clock::now();
-		}
 		result = graphics.device.createComputePipelines(driver_cache, 1, &info, nullptr,
 		                                                &pipeline.pipeline);
-		if (trace_yotei_stall) {
-			const auto elapsed = std::chrono::steady_clock::now() - compile_start;
-			Log::WriteToConsoleAndLog(fmt::format(
-			    "[YOTEI_STALL_PIPELINE] returned result={} ms={}\n", vk::to_string(result),
-			    std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()));
-		}
 	}
 	LOGF("PipelineTrace: vkCreateComputePipelines done result=%s pipeline=%p\n",
 	     vk::to_string(result).c_str(), static_cast<void*>(pipeline.pipeline));
