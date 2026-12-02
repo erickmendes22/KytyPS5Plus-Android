@@ -34,6 +34,13 @@ int main(int argc,char** argv) {
     assert(changed==1 && !MarkDontUnroll(data,1));
     reduced=hint;--reduced.instructions;assert(AcceptOptimization(hint,reduced));
     ++reduced.effects[62];assert(!AcceptOptimization(hint,reduced));
+    assert(!AcceptOptimization(hint,reduced,Hinted,DeadBranchesRemoved));
+    assert(!AcceptOptimization(hint,reduced,ValueNumbered,ValueNumbered));
+    assert(!AcceptOptimization(hint,reduced,Hinted,ValueNumbered ^ 1u));
+    assert(AcceptOptimization(hint,reduced,Hinted,ValueNumbered));
+    assert(AcceptOptimization(hint,reduced,ValueNumbered,DeadBranchesRemoved));
+    ++reduced.dont_unroll;
+    assert(!AcceptOptimization(hint,reduced,ValueNumbered,DeadBranchesRemoved));
     reduced=hint;--reduced.instructions;++reduced.blocks;assert(!AcceptOptimization(hint,reduced));
     auto bad=before;bad[5]&=65535u;assert(!MarkDontUnroll(bad,1));
     std::ofstream output(argv[2],std::ios::binary);

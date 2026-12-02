@@ -388,9 +388,8 @@ bool ValidateShaderSpirv(const char* label, uint64_t shader_hash,
 
 // The new witness is dominated by main, not the indirect-buffer helpers.
 // Apply only semantics-preserving, non-inlining/non-unrolling passes from
-// the pinned SPIRV-Tools library; retain all bindings, specialization
-// constants and the static side-effect inventory. Keep the separately
-// validated loop-hint-only version if the optimizer fails or expands CFG.
+// the pinned SPIRV-Tools library. Preserve bindings, specialization constants
+// and reachable effects. Keep the last validated stage if the next fails.
 void PrepareYoteiLargeCompute(std::vector<uint32_t>& code,const ShaderRecompiler::CompileOptions& options) {
     using namespace YoteiLargeCompute;
     const auto original=XXH3_64bits(code.data(),code.size()*sizeof(uint32_t));
@@ -414,11 +413,10 @@ void PrepareYoteiLargeCompute(std::vector<uint32_t>& code,const ShaderRecompiler
     Log::WriteToConsoleAndLog(fmt::format(
         "[YOTEI_LARGE_SPIRV] original={:016x} loops={} DontUnroll={} instructions={} phi={} blocks={}\n",
         original,hint_stats.loops,hint_stats.dont_unroll,hint_stats.instructions,hint_stats.phis,hint_stats.blocks));
-    // Keep the best independently validated result. Separate the value
-    // numbering stage from DCE: a legal removal of a dead read by DCE
-    // must not discard the earlier conservative reduction.
+    // Validate value numbering and CFG cleanup independently.
     auto best=std::move(hinted);
     auto best_stats=hint_stats;
+    auto best_hash=XXH3_64bits(best.data(),best.size()*sizeof(uint32_t));
     const auto run=[&](const char* phase,bool cleanup) {
         std::vector<uint32_t> reduced;
         std::string messages;
@@ -437,7 +435,6 @@ void PrepareYoteiLargeCompute(std::vector<uint32_t>& code,const ShaderRecompiler
             } else {
                 opt.RegisterPass(spvtools::CreateDeadBranchElimPass());
                 opt.RegisterPass(spvtools::CreateBlockMergePass());
-                opt.RegisterPass(spvtools::CreateAggressiveDCEPass(true));
             }
             opt.RegisterPass(spvtools::CreateCompactIdsPass());
             spvtools::ValidatorOptions validator;
@@ -450,18 +447,20 @@ void PrepareYoteiLargeCompute(std::vector<uint32_t>& code,const ShaderRecompiler
         }
         Stats after{};
         const bool inspected=ok && Inspect(reduced,after);
-        const bool accept=inspected && AcceptOptimization(best_stats,after) &&
+        const auto candidate_hash=inspected ? XXH3_64bits(reduced.data(),reduced.size()*sizeof(uint32_t)) : 0;
+        const bool accept=inspected && AcceptOptimization(best_stats,after,best_hash,candidate_hash) &&
             ValidateShaderSpirv(options.dump_label,options.shader_hash,reduced,
                                 options.maintenance8_enabled,true);
         Log::WriteToConsoleAndLog(fmt::format(
-            "[YOTEI_LARGE_SPIRV] phase={} preopt_ok={} accepted={} instructions={}->{} phi={}->{} blocks={}->{} "
+            "[YOTEI_LARGE_SPIRV] phase={} preopt_ok={} accepted={} input={:016x} output={:016x} instructions={}->{} phi={}->{} blocks={}->{} "
             "bitcasts={}->{} bytes={}->{} message={}\n",
-            phase,ok,accept,best_stats.instructions,after.instructions,best_stats.phis,after.phis,
+            phase,ok,accept,best_hash,candidate_hash,best_stats.instructions,after.instructions,best_stats.phis,after.phis,
             best_stats.blocks,after.blocks,best_stats.bitcasts,after.bitcasts,
             best.size()*4u,reduced.size()*4u,messages.substr(0,2048)));
         if(accept) {
             best=std::move(reduced);
             best_stats=after;
+            best_hash=candidate_hash;
         }
     };
     run("spirv_value_numbering",false);
@@ -470,7 +469,7 @@ void PrepareYoteiLargeCompute(std::vector<uint32_t>& code,const ShaderRecompiler
     code=std::move(best);
     Log::WriteToConsoleAndLog(fmt::format(
         "[YOTEI_LARGE_SPIRV] selected={:016x} mode={}\n",
-        XXH3_64bits(code.data(),code.size()*sizeof(uint32_t)),accept?"preopt":"loop-hints"));
+        best_hash,accept?"preopt":"loop-hints"));
 }
 
 

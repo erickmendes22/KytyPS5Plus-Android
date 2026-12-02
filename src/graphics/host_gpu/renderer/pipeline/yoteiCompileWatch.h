@@ -53,7 +53,8 @@ private:
         auto* self=static_cast<CompileWatch*>(userdata);
         std::unique_lock lock(self->m_mutex);
         for(uint32_t i=0;i<100;++i) {
-            if(self->m_cv.wait_for(lock,std::chrono::seconds(15),[self]{return self->m_done;})) return nullptr;
+            const auto interval=std::chrono::seconds(i==0 ? 1 : i==1 ? 4 : 15);
+            if(self->m_cv.wait_for(lock,interval,[self]{return self->m_done;})) return nullptr;
             lock.unlock();
             self->Report("pending");
             lock.lock();
