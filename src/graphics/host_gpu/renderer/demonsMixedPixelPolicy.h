@@ -9,6 +9,12 @@ constexpr bool Consumer(uint64_t hash) { return hash == Lighting || hash == Comp
 constexpr bool OrderedWriter(uint64_t hash, uint64_t writer, uint64_t current) {
     return writer != 0 && (writer == current || (Consumer(hash) && writer < current));
 }
+// Only called by NativeSrtWordSource after serial-queue, exact owner,
+// pending-publication, CPU-dirty and image-overlap checks. Queue ordering
+// plus the recorded GPU copy barrier covers prior submitted writer ticks.
+constexpr bool OrderedObservedNativeWord(bool observed,uint64_t writer,uint64_t current) {
+    return observed && writer!=0 && writer<=current;
+}
 // Pure trials never wait or publish. Ordinary reads retain their page policy.
 constexpr bool MayReadCompletedPage(bool allow_wait, bool mixed_trial, uint64_t page_writer, uint64_t required_tick) {
     return (!allow_wait && mixed_trial) || page_writer > required_tick;

@@ -1,4 +1,5 @@
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
+#include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/shader/demonsV4LightTrace.h"
 #include "graphics/shader/demonsPcRenderParity.h"
 #include "graphics/host_gpu/renderer/demonsPrelightTrace.h"
@@ -134,10 +135,20 @@ void BufferCache::WriteDataBuffer(Buffer& buffer, uint64_t address, const void* 
 }
 
 void BufferCache::Register(BufferId id) {
+    // A new native owner invalidates only overlapping producer certificates.
+    // No proof may outlive reuse of its actual destination range.
+    if(m_exact_producer_reads.Active()) {
+        const auto& buffer=m_slot_buffers[id];
+        m_exact_producer_reads.Invalidate(buffer.CpuAddress(),buffer.Size());
+    }
 	ChangeRegister<true>(id);
 }
 
 void BufferCache::Unregister(BufferId id) {
+    if(m_exact_producer_reads.Active()) {
+        const auto& buffer=m_slot_buffers[id];
+        m_exact_producer_reads.Invalidate(buffer.CpuAddress(),buffer.Size());
+    }
 	++m_unregister_epoch;
 	ChangeRegister<false>(id);
 }
@@ -1064,11 +1075,38 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
     if(owner.Handle()!=bound.buffer || !owner.IsInBounds(address,bytes) ||
        owner.Offset(address)!=offset)return false;
     const auto clean=[&] {
-        return !m_scheduler.HasOutstandingPriorityOperations() && !IsRegionCpuModified(address,bytes) && !IsRegionGpuModified(address,bytes) &&
+        return !m_scheduler.HasOutstandingPriorityOperations() && !IsRegionCpuModified(address,bytes) &&
                !HasGpuDirtyBytes(address,bytes) && !HasPendingBackingPublication(address,bytes) &&
                !m_texture_cache.HasCachedImageOverlap(address,bytes);
     };
-    return clean() && LibKernel::Memory::TryReadBacking(address,output.data(),bytes) && clean();
+    // Exact byte coverage, rather than a page-level false conflict, proves
+    // backing authority for this already-bound immutable native input.
+    if(clean() && LibKernel::Memory::TryReadBacking(address,output.data(),bytes) && clean())return true;
+    // A preceding certified producer may itself own the source. Reconstruct
+    // only if all its words have one provable value, without waiting/publishing.
+    auto* record=m_exact_producer_reads.Find(address,4);
+    if(!record || bytes>record->destination.bytes-(address-record->destination.address) ||
+       output.size()>ExactSmallProducer::MaxWords || m_scheduler.HasOutstandingPriorityOperations() ||
+       HasPendingBackingPublication(address,bytes) || IsRegionCpuModified(address,bytes) ||
+       !IsRegionGpuModified(address,bytes) || m_texture_cache.HasCachedImageOverlap(address,bytes))return false;
+    ExactSmallProducer::MappingStamp mapping{};
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
+       !(record->mapping==mapping))return false;
+    {
+        const std::shared_lock lock(m_gpu_modified_mutex);
+        if(!m_gpu_modified_ranges.Contains(address,bytes))return false;
+        for(uint64_t offset=0;offset<bytes;offset+=4)
+            if(WriterTick(address+offset,address+offset+4)!=record->writer)return false;
+    }
+    std::array<uint32_t,ExactSmallProducer::MaxWords> exact{};
+    for(size_t i=0;i<output.size();++i)
+        if(!record->Word(address+i*4,exact[i]))return false;
+    ExactSmallProducer::MappingStamp after{};
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) ||
+       !(after==mapping) || IsRegionCpuModified(address,bytes) ||
+       HasPendingBackingPublication(address,bytes) || m_texture_cache.HasCachedImageOverlap(address,bytes))return false;
+    std::copy_n(exact.begin(),output.size(),output.begin());
+    return true;
 }
 
 bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
@@ -1101,15 +1139,20 @@ bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
 }
 
 bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t bytes,uint64_t shader) {
-    if(!m_exact_producer_reads.Active() || !data || !ExactSmallProducer::Consumer(shader) ||
+    if(!m_exact_producer_reads.Active() || !data || !shader ||
        bytes==0 || bytes>16 || ((address|bytes)&3u) || !GuestGpu::IsGpuThread() ||
        GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
        m_scheduler.Current().IsInvalid())return false;
     const auto opcode=Common::PerfStats::CurrentPm4Opcode();
-    if(opcode!=0x2du && opcode!=0x35u)return false;
+    const bool legacy=ExactSmallProducer::Consumer(shader) && (opcode==0x2du || opcode==0x35u);
+    // These are the measured shader-resource consumers. Do not alter 0x16's
+    // already-proven dispatch path or arbitrary guest fault reads.
+    const bool generic=DemonsSrtHot::Enabled() &&
+        (opcode==0x15u || opcode==0x25u || opcode==0x2du || opcode==0x35u || opcode==0x38u);
+    if(!legacy&&!generic)return false;
     auto* record=m_exact_producer_reads.Find(address,4);
-    if(!record || !ExactSmallProducer::SamplerSpan(shader,address-record->destination.address,bytes))
-        return false;
+    if(!record || bytes>record->destination.bytes-(address-record->destination.address) ||
+       (!generic && !ExactSmallProducer::SamplerSpan(shader,address-record->destination.address,bytes)))return false;
     const auto refuse=[&](const char* reason) {
         static thread_local uint64_t count=0;
         const auto n=++count;
@@ -1118,8 +1161,7 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
         return false;
     };
     ExactSmallProducer::MappingStamp mapping{};
-    if(record->unregister_epoch!=UnregisterEpoch() ||
-       !LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
        !(record->mapping==mapping) || !LibKernel::Memory::IsMappedRange(address,bytes))
         return refuse("mapping_or_owner_epoch");
     if(m_scheduler.HasOutstandingPriorityOperations() || HasPendingBackingPublication(address,bytes) ||
@@ -1135,7 +1177,8 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
     if(!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(address,bytes))
         return refuse("native_owner");
     std::array<uint32_t,4> values{};
-    if(!m_exact_producer_reads.Read(*record,shader,address,std::span(values).first(bytes/4)))
+    if(!(generic ? m_exact_producer_reads.ReadRange(*record,address,std::span(values).first(bytes/4))
+                  : m_exact_producer_reads.Read(*record,shader,address,std::span(values).first(bytes/4))))
         return refuse("arithmetic");
     std::memcpy(data,values.data(),bytes);
     static thread_local uint64_t count=0;
@@ -1157,8 +1200,7 @@ bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDoma
     auto* record=m_exact_producer_reads.FindSamplerMirror(address);
     if(!record)return false;
     ExactSmallProducer::MappingStamp mapping{};
-    if(record->unregister_epoch!=UnregisterEpoch() ||
-       !LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
        !(record->mapping==mapping) || !LibKernel::Memory::IsMappedRange(address,bytes) ||
        m_scheduler.HasOutstandingPriorityOperations() || HasPendingBackingPublication(address,bytes) ||
        IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes) ||
@@ -1173,7 +1215,14 @@ bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDoma
     }
     const auto mirror=record->SamplerMirror(address);
     output.assign(mirror.begin(),mirror.end());
-    return !output.empty();
+    if(output.empty())return false;
+    static thread_local uint64_t admissions=0;
+    const auto n=++admissions;
+    if(n<=8||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+        "[DS_GPU_SAMPLER_MIRROR] shader={:016x} addr=0x{:x} candidates={} writer={} words={} count={}\n",
+        Common::PerfStats::CurrentTraceShader(),address,output.size(),record->writer,
+        record->destination.bytes/4,n));
+    return true;
 }
 
 bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* data, uint64_t size,
@@ -1344,10 +1393,14 @@ Buffer* BufferCache::NativeSrtWordSource(uint64_t guest,uint64_t& address) {
     const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
     if(!id||!*id||IsBufferInvalid(*id))return nullptr;
     auto& source=m_slot_buffers[*id];
+    const auto shader=Common::PerfStats::CurrentTraceShader();
+    const auto writer=WriterTick(address,address+4),current=m_scheduler.CurrentTick();
+    const bool ordered=DemonsMixedPixel::OrderedWriter(shader,writer,current) ||
+        DemonsMixedPixel::OrderedObservedNativeWord(
+            DemonsSrtHot::Enabled() && shader!=DemonsSrtHot::Consumers[0] &&
+            DemonsSrtHot::ObservedSlowScalar(shader),writer,current);
     if(!source.IsInBounds(address,4)||!m_gpu_modified_ranges.Contains(address,4)||
-       !DemonsMixedPixel::OrderedWriter(Common::PerfStats::CurrentTraceShader(),
-           WriterTick(address,address+4),m_scheduler.CurrentTick())||
-       m_texture_cache.HasCachedImageOverlap(address,4))return nullptr;
+       !ordered||m_texture_cache.HasCachedImageOverlap(address,4))return nullptr;
     return &source;
 }
 bool BufferCache::CanPreserveDeferredBuffer(uint64_t guest,uint64_t size) {
@@ -1377,7 +1430,7 @@ std::shared_ptr<const NativeSrtSnapshot> BufferCache::CaptureNativeShaderWords(
     if(!Build<Buffer>(std::span<const Word<Buffer>>(copies.data(),words.size()),flat.size(),plan))return {};
     // No command has been recorded before all sources and destinations pass.
     constexpr size_t Slots=1024;
-    const auto stride=Common::AlignUp(uint64_t{1024},m_graphics.StorageMinAlignment());
+    const auto stride=Common::AlignUp(uint64_t{MaxFlatWords*sizeof(uint32_t)},m_graphics.StorageMinAlignment());
     if(!m_native_srt_mixed_buffer){
         m_native_srt_mixed_buffer=std::make_shared<Buffer>(m_graphics,m_scheduler,MemoryUsage::DeviceLocal,
             0,vk::BufferUsageFlagBits::eStorageBuffer|vk::BufferUsageFlagBits::eTransferDst,Slots*stride);

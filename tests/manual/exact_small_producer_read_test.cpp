@@ -89,7 +89,14 @@ int main() {
     table.Invalidate(dest+720,4);assert(table.Active());
     std::array<uint32_t,1> out{};
     for(unsigned i=0;i<64;++i)assert(table.Read(*rec,Lighting,dest+192,out)&&out[0]==7);
-    assert(!table.Find(dest+192,4));
+    assert(table.Find(dest+192,4)==rec);
+    for(unsigned i=0;i<256;++i)assert(table.ReadRange(*rec,dest+168*4,out)&&out[0]==7);
+    auto mirror=rec->SamplerMirror(dest+160);assert(mirror.size()==1);
+    assert(mirror[0]==Libs::Graphics::ProducerSamplerDomain::Descriptor({7,7,7,7}));
+    table.Invalidate(dest+720,4);assert(table.FindSamplerMirror(dest+160)==rec);
+    table.Invalidate(dest+160,4);assert(!table.FindSamplerMirror(dest+160));
+    src.fill(9);assert(table.Arm(shape,src,params,{1,2},6,2));
+    rec=table.FindSamplerMirror(dest+160);assert(rec&&rec->SamplerMirror(dest+160)[0][0]==9);
     table.Invalidate(dest,720);assert(!table.Active());
     std::printf("periods=179 word_cases=%llu accepted=%llu refused=%llu distinct=%llu uniform=%llu seed_checks=%llu\n",
         (unsigned long long)checked,(unsigned long long)accepted,(unsigned long long)refused,

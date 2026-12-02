@@ -20,8 +20,9 @@ int main(){
   for(size_t j=0;j<p.count;++j){const auto& q=p.ranges[j];for(unsigned k=0;k<q.words;++k)actual[q.slot+k]=(*q.source)[q.offset/4+k];}
   assert(expect==actual);++cases;words+=n;
  }
- Plan<Source> p;std::array<Word<Source>,33> x{};for(unsigned i=0;i<x.size();++i)x[i]={&src[0],i*4,i};
+ Plan<Source> p;std::array<Word<Source>,MaxWords+1> x{};for(unsigned i=0;i<x.size();++i)x[i]={&src[0],i*4,i};
  assert(!Build<Source>(x,256,p)&&!p.count);
+ assert(Build<Source>(std::span{x}.first(MaxWords),MaxFlatWords,p)&&p.count==1&&p.ranges[0].words==MaxWords);
  assert(Build<Source>(std::span{x}.first(18),32,p)&&p.count==1&&p.ranges[0].words==18);
  assert(Build<Source>(std::span{x}.first(21),39,p)&&p.count==1&&p.ranges[0].words==21);
  x[1].slot=0;assert(!Build<Source>(std::span{x}.first(2),256,p)&&!p.count);x[1].slot=1;

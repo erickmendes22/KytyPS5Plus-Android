@@ -1,4 +1,5 @@
 #pragma once
+#include "graphics/host_gpu/renderer/demonsMixedSrtCopy.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -7,8 +8,8 @@
 namespace Libs::Graphics::DemonsNativeLeafCommit {
 // These limits are the existing native snapshot allocation's actual capacity.
 // They are not conditions on the shader's numeric values.
-inline constexpr size_t MaxWords = 32;
-inline constexpr size_t MaxFlatWords = 256;
+inline constexpr size_t MaxWords = DemonsMixedSrt::MaxWords;
+inline constexpr size_t MaxFlatWords = DemonsMixedSrt::MaxFlatWords;
 
 enum class Result { None, Native, Restored, Invalid };
 
@@ -22,14 +23,15 @@ template<class Word, class Capture, class Read>
 Result Finish(std::span<uint32_t> flat, std::span<const Word> words,
               Capture capture, Read read) {
     if(words.empty())return Result::None;
-    if(flat.empty() || flat.size()>MaxFlatWords || words.size()>MaxWords)return Result::Invalid;
-    std::array<bool,MaxFlatWords> used{};
-    for(const auto& w:words) {
-        if(w.slot>=flat.size() || used[w.slot] || (w.address&3u) || w.address>UINT64_MAX-4u)
-            return Result::Invalid;
-        used[w.slot]=true;
+    if(flat.empty() || words.size()>MaxWords)return Result::Invalid;
+    // A larger host flat table must not turn a recoverable capacity limit
+    // into a failed draw. Validate all slot identities before any read.
+    for(size_t i=0;i<words.size();++i) {
+        const auto& w=words[i];
+        if(w.slot>=flat.size() || (w.address&3u) || w.address>UINT64_MAX-4u)return Result::Invalid;
+        for(size_t j=0;j<i;++j)if(words[j].slot==w.slot)return Result::Invalid;
     }
-    if(capture(std::span<const uint32_t>(flat),words))return Result::Native;
+    if(flat.size()<=MaxFlatWords && capture(std::span<const uint32_t>(flat),words))return Result::Native;
     std::array<uint32_t,MaxWords> values{};
     for(size_t i=0;i<words.size();++i)
         if(!read(words[i].address,values[i]))return Result::Invalid;

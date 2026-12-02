@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <span>
 #include <cstring>
+#include <map>
+#include <limits>
 
 namespace Libs::Graphics::ExactSmallProducer {
 inline constexpr uint64_t Shader = 0x22e0328668b00aa3ull;
@@ -99,7 +101,7 @@ struct ReadRecord {
     }
     [[nodiscard]] bool Covers(uint64_t address, uint64_t bytes) const {
         return writer && bytes==4 && !(address&3u) && address>=destination.address &&
-            address-destination.address<=destination.bytes-4 && successful_reads<64;
+            destination.bytes>=4 && address-destination.address<=destination.bytes-4;
     }
     [[nodiscard]] bool Word(uint64_t address,uint32_t& value) const {
         if(!Covers(address,4))return false;
@@ -162,11 +164,18 @@ public:
                             std::span<uint32_t> output) {
         if(output.empty() || output.size()>4 || address<record.destination.address ||
            !SamplerSpan(hash,address-record.destination.address,output.size_bytes()))return false;
+        return ReadRange(record,address,output);
+    }
+    // Producer identity and ownership are checked by BufferCache. Here every
+    // requested DWORD must have one value for the complete reciprocal envelope.
+    [[nodiscard]] bool ReadRange(ReadRecord& record,uint64_t address,std::span<uint32_t> output) {
+        if(output.empty() || output.size()>4 || !record.Covers(address,4) ||
+           output.size_bytes()>record.destination.bytes-(address-record.destination.address))return false;
         std::array<uint32_t,4> values{};
         for(size_t i=0;i<output.size();++i)
             if(!record.Word(address+4*i,values[i]))return false;
         std::copy_n(values.begin(),output.size(),output.begin());
-        ++record.successful_reads;
+        if(record.successful_reads!=UINT32_MAX)++record.successful_reads;
         return true;
     }
     [[nodiscard]] ReadRecord* FindSamplerMirror(uint64_t address) {

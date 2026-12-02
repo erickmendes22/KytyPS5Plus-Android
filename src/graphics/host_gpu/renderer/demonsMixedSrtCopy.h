@@ -7,8 +7,10 @@
 #include <span>
 
 namespace Libs::Graphics::DemonsMixedSrt {
-inline constexpr size_t MaxWords = 32;
-inline constexpr size_t MaxFlatWords = 256;
+// 64 covers the measured 49-leaf plan; 384 covers a 256-DWORD base
+// plus four comparison DWORDs for each of the 32 supported sampler slots.
+inline constexpr size_t MaxWords = 64;
+inline constexpr size_t MaxFlatWords = 384;
 template<class Source> struct Word {
     Source* source = nullptr;
     uint64_t offset = 0;

@@ -49,5 +49,11 @@ int main() {
     assert(Finish(std::span<uint32_t>(flat),std::span<const Word>(words),refuse_capture,refuse_second)==Result::Invalid);
     assert(captures==0&&reads==0);
     assert(Finish(std::span<uint32_t>(flat),std::span<const Word>{},refuse_capture,refuse_second)==Result::None);
+    std::vector<uint32_t> large(MaxFlatWords+8,0);
+    const std::array<Word,1> extra{{{4,static_cast<uint32_t>(large.size()-1)}}};
+    captures=reads=0;
+    const auto read_extra=[&](uint64_t,uint32_t& value){++reads;value=123;return true;};
+    assert(Finish(std::span<uint32_t>(large),std::span<const Word>(extra),refuse_capture,read_extra)==Result::Restored);
+    assert(captures==0&&reads==1&&large.back()==123);
     std::printf("cases=%llu native=%llu restored=%llu restored_words=%llu\n",(unsigned long long)cases,(unsigned long long)native,(unsigned long long)restored,(unsigned long long)read_words);
 }

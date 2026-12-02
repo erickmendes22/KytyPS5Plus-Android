@@ -404,6 +404,11 @@ jobs:
             g++ -std=c++20 -Wall -Wextra -Werror -Isrc "tests/manual/${test}.cpp" -o "/tmp/${test}"
             "/tmp/${test}"
           done
+      - name: Exhaustively validate GPU sampler descriptor domain
+        shell: bash
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -Isrc tests/manual/producer_sampler_domain_test.cpp -o /tmp/producer_sampler_domain_test
+          /tmp/producer_sampler_domain_test
       - name: Verify scheduler readiness and stream waits from production source
         run: python3 tests/manual/scheduler_readiness_test.py --cxx g++
       - name: Verify empty image range proofs from production queries

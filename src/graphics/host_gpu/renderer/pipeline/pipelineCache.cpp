@@ -566,6 +566,9 @@ struct PipelineCache::ProgramCache {
                     !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled();
                 if(producer_sampler_path) {
                     execution.get_producer_sampler_mirror=Libs::LibKernel::Memory::GetProducerSamplerMirror;
+                    // Keep ordinary clean memo hits; never use a GPU-output CPU
+                    // replay to bypass the direct native sampler selector.
+                    execution.read_completed_ordinary=nullptr;
                 }
                 if(DemonsMixedPixel::Consumer(resource_plan.shader_hash) && !producer_sampler_path) {
                     if(TryMixedNative(runtime))return MatchPermutation<HasCalls>(push_data_cursor);

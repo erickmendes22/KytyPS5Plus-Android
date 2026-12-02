@@ -42,5 +42,10 @@ int main() {
     assert(Hot::Observe(late,0x2080012a8ull,4) != nullptr);
     assert(Hot::Hint(late) == 0x2080012a8ull);
     assert(Hot::Lookup(late)->writer == 0); // address changes invalidate provenance
-    assert(!OrderedWriter(late,99,100)); // no prior-tick relaxation for this shader
+    assert(!OrderedWriter(late,99,100)); // legacy predicate unchanged
+    assert(OrderedObservedNativeWord(true,99,100));
+    assert(OrderedObservedNativeWord(true,100,100));
+    assert(!OrderedObservedNativeWord(true,0,100));
+    assert(!OrderedObservedNativeWord(true,101,100));
+    assert(!OrderedObservedNativeWord(false,99,100));
 }
