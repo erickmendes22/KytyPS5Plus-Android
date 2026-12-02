@@ -116,34 +116,6 @@ class GameSettingsDialog(
             text = "Validar SRT em lotes (experimental)"
             isChecked = current.srtBatchCompare
         }
-        val srtExactBufferRebase = Switch(activity).apply {
-            text = "SRT · Rebase exato de buffers (experimental)"
-            isChecked = current.srtExactBufferRebase
-        }
-        val srtRootReplay = Switch(activity).apply {
-            text = "SRT · Replay exato da raiz (experimental)"
-            isChecked = current.srtRootReplay
-        }
-        val srtObservedUserData = Switch(activity).apply {
-            text = "SRT · Chave de SGPRs observados (experimental)"
-            isChecked = current.srtObservedUserData
-        }
-        val pm4EmptyOwner = Switch(activity).apply {
-            text = "PM4 · Cache de regiões sem imagem (experimental)"
-            isChecked = current.pm4EmptyOwner
-        }
-        val pm4ExactWriterTicks = Switch(activity).apply {
-            text = "PM4 · Ticks exatos de escrita (experimental)"
-            isChecked = current.pm4ExactWriterTicks
-        }
-        val srtLocalDirtyEpoch = Switch(activity).apply {
-            text = "SRT · Épocas locais de páginas sujas (experimental)"
-            isChecked = current.srtLocalDirtyEpoch
-        }
-        val guestWriteWait = Switch(activity).apply {
-            text = "PM4 · Espera de escrita fora da PM4 (experimental)"
-            isChecked = current.guestWriteWait
-        }
         val dsResolution = spinner(listOf(
             "Original do jogo",
             "WantsPerf: 900p interno / 1080p apresentação",
@@ -276,15 +248,6 @@ class GameSettingsDialog(
                 addView(label("Evita a espera CPU do contador quando os recursos e a propriedade da memória são comprovados. Desligue para comparar.", secondary = true))
                 addView(srtBatchCompare)
                 addView(label("Compara os bytes atuais em lotes, sem reutilizar dados antigos. Desligue para comparar.", secondary = true))
-                addView(label("Otimizações PM4/SRT independentes", bold = true))
-                addView(label("Desligadas por padrão. Replay de raiz, rebase e SGPRs observados ativam projeção de SGPRs; replay de raiz também ativa comparação em lotes. Teste uma opção por vez.", secondary = true))
-                addView(srtExactBufferRebase)
-                addView(srtRootReplay)
-                addView(srtObservedUserData)
-                addView(pm4EmptyOwner)
-                addView(pm4ExactWriterTicks)
-                addView(srtLocalDirtyEpoch)
-                addView(guestWriteWait)
                 addView(label("Resolução interna do jogo", bold = true))
                 addView(dsResolution)
                 addView(label("720p experimental altera dois pontos verificados do executável 1.07 apenas em RAM; mantém a apresentação e a interface do WantsPerf. Configs originais preservadas.", secondary = true))
@@ -354,13 +317,6 @@ class GameSettingsDialog(
                         deferCounterGate = deferCounterGate.isChecked,
                         omitEmptyCompute = omitEmptyCompute.isChecked,
                         srtBatchCompare = srtBatchCompare.isChecked,
-                        srtExactBufferRebase = srtExactBufferRebase.isChecked,
-                        srtRootReplay = srtRootReplay.isChecked,
-                        srtObservedUserData = srtObservedUserData.isChecked,
-                        pm4EmptyOwner = pm4EmptyOwner.isChecked,
-                        pm4ExactWriterTicks = pm4ExactWriterTicks.isChecked,
-                        srtLocalDirtyEpoch = srtLocalDirtyEpoch.isChecked,
-                        guestWriteWait = guestWriteWait.isChecked,
                         demonsSouls1080p = titleId.equals("PPSA01341", ignoreCase = true) && dsResolution.selectedItemPosition != 0,
                         demonsSouls720p = titleId.equals("PPSA01341", ignoreCase = true) && dsResolution.selectedItemPosition == 2,
                         demonsSoulsLitePostFx = titleId.equals("PPSA01341", ignoreCase = true) && dsLitePostFx.isChecked,

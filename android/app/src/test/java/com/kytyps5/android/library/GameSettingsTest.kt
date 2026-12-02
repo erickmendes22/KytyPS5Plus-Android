@@ -9,26 +9,13 @@ import org.junit.Test
 
 class GameSettingsTest {
     @Test
-    fun dsPerformanceExperimentsRoundTripAndDefaultOff() {
-        val defaults = GameSettings.fromJson("{}")
-        assertFalse(defaults.srtExactBufferRebase)
-        assertFalse(defaults.srtRootReplay)
-        assertFalse(defaults.srtObservedUserData)
-        assertFalse(defaults.pm4EmptyOwner)
-        assertFalse(defaults.pm4ExactWriterTicks)
-        assertFalse(defaults.srtLocalDirtyEpoch)
-        assertFalse(defaults.guestWriteWait)
-        val enabled = GameSettings(
-            srtExactBufferRebase = true,
-            srtRootReplay = true,
-            srtObservedUserData = true,
-            pm4EmptyOwner = true,
-            pm4ExactWriterTicks = true,
-            srtLocalDirtyEpoch = true,
-            guestWriteWait = true,
-        )
-        assertEquals(enabled, GameSettings.fromJson(enabled.toJson()))
+    fun retiredExperimentSettingsAreIgnoredOnUpgrade() {
+        val legacy = """{"srtDirectBatch":true,"srtExactBufferRebase":true,"srtRootReplay":true,"srtObservedUserData":true,"pm4EmptyOwner":true,"pm4ExactWriterTicks":true,"srtLocalDirtyEpoch":true,"guestWriteWait":true,"demonsSoulsMatrix":0}"""
+        val settings = GameSettings.fromJson(legacy)
+        assertEquals(GameSettings.fromJson("{}"), settings)
+        assertEquals(GameSettings.fromJson("{}").toJson(), settings.toJson())
     }
+
     @Test
     fun matrixModeRoundTripsAndDefaultsToControl() {
         assertEquals(0, GameSettings.DEFAULT.demonsSoulsMatrix)

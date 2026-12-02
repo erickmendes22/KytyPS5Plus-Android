@@ -6841,7 +6841,8 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
         const ShaderComputeInputInfo& input,uint32_t x,uint32_t y,uint32_t z) {
     const auto& program=*bindings.runtime->program;
     const auto& snapshot=*bindings.runtime->resources;
-    if(program.shader_hash!=ExactSmallProducer::Shader || snapshot.user_data.size()!=12)return;
+    if(program.shader_hash!=ExactSmallProducer::Shader || snapshot.user_data.size()!=12 ||
+       snapshot.user_data[2]!=180)return;
     const auto report=[&](bool admitted,const char* reason,uint32_t period=0) {
         static thread_local uint64_t accepted=0,rejected=0;
         const auto n=admitted?++accepted:++rejected;

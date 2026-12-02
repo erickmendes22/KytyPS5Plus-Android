@@ -8,7 +8,7 @@
 
 namespace Common::SrtBatchCompare {
 enum class Result : uint8_t { Refused, Different, Equal };
-struct Part { uint64_t address=0; uint32_t bytes=0, value_offset=0; uint16_t stride=0, words=1; };
+struct Part { uint64_t address=0; uint32_t bytes=0, value_offset=0; };
 struct Group { uint64_t address=0; uint32_t bytes=0, first=0, count=0; };
 struct Plan {
     static constexpr size_t MaxParts=1024;
@@ -39,24 +39,11 @@ struct Plan {
                 // Two adjacent guest reads with adjacent expected bytes can
                 // share one comparison. Do not bridge a gap or an overlap.
                 auto& last=parts.back();
-                if(last.words==1 && last.address+last.bytes==e.address &&
+                if(last.address+last.bytes==e.address &&
                    uint64_t{last.value_offset}+last.bytes==e.value_offset){
                     last.bytes+=e.bytes;
                     ++source_parts;
                     continue;
-                }
-                // A regular sequence of sparse DWORDs can share bounds checks.
-                // Keep every expected word and compare only the recorded bytes.
-                if (last.bytes == 4 && e.bytes == 4 && e.address > last.address &&
-                    uint64_t{last.value_offset} + 4u * last.words == e.value_offset) {
-                    const auto distance = e.address - last.address;
-                    if ((last.words == 1 && distance > 4) ||
-                        (last.words > 1 && distance == uint64_t{last.stride} * last.words)) {
-                        if (last.words == 1) last.stride = static_cast<uint16_t>(distance);
-                        ++last.words;
-                        ++source_parts;
-                        continue;
-                    }
                 }
                 ++g.count;
             }else groups.push_back({e.address,e.bytes,static_cast<uint32_t>(parts.size()),1});
@@ -96,18 +83,6 @@ Result Compare(const Plan& plan,std::span<const uint8_t> expected,Resolve&& reso
             if(!p.bytes||p.address<g.address||p.address-g.address>=g.bytes||
                p.bytes>g.bytes-(p.address-g.address)||p.value_offset>expected.size()||
                p.bytes>expected.size()-p.value_offset)return Result::Refused;
-            if (p.bytes == 4 && p.words > 1) {
-                const auto offset = p.address - g.address;
-                const auto last = uint64_t{p.stride} * (p.words - 1);
-                if (p.stride <= 4 || last + 4 > g.bytes - offset ||
-                    4u * p.words > expected.size() - p.value_offset) return Result::Refused;
-                const auto* actual = current + offset;
-                const auto* wanted = expected.data() + p.value_offset;
-                for (unsigned j = 0; j < p.words; ++j)
-                    if (!EqualPart(actual + j * p.stride, wanted + 4u * j, 4))
-                        return Result::Different;
-                continue;
-            }
             if(!EqualPart(current+(p.address-g.address),expected.data()+p.value_offset,p.bytes))
                 return Result::Different;
         }

@@ -49,13 +49,6 @@ data class GameSettings(
     val deferCounterGate: Boolean = true,
     val omitEmptyCompute: Boolean = false,
     val srtBatchCompare: Boolean = true,
-    val srtExactBufferRebase: Boolean = false,
-    val srtRootReplay: Boolean = false,
-    val srtObservedUserData: Boolean = false,
-    val pm4EmptyOwner: Boolean = false,
-    val pm4ExactWriterTicks: Boolean = false,
-    val srtLocalDirtyEpoch: Boolean = false,
-    val guestWriteWait: Boolean = false,
     val demonsSoulsLitePostFx: Boolean = false,
     val demonsSoulsLiteLighting: Boolean = false,
     val demonsSoulsLiteGeometry: Boolean = false,
@@ -84,13 +77,6 @@ data class GameSettings(
         .put("deferCounterGate", deferCounterGate)
         .put("omitEmptyCompute", omitEmptyCompute)
         .put("srtBatchCompare", srtBatchCompare)
-        .put("srtExactBufferRebase", srtExactBufferRebase)
-        .put("srtRootReplay", srtRootReplay)
-        .put("srtObservedUserData", srtObservedUserData)
-        .put("pm4EmptyOwner", pm4EmptyOwner)
-        .put("pm4ExactWriterTicks", pm4ExactWriterTicks)
-        .put("srtLocalDirtyEpoch", srtLocalDirtyEpoch)
-        .put("guestWriteWait", guestWriteWait)
         .put("demonsSoulsLitePostFx", demonsSoulsLitePostFx)
         .put("demonsSoulsLiteLighting", demonsSoulsLiteLighting)
         .put("demonsSoulsLiteGeometry", demonsSoulsLiteGeometry)
@@ -136,13 +122,6 @@ data class GameSettings(
                     deferCounterGate = obj.optBoolean("deferCounterGate", true),
                     omitEmptyCompute = obj.optBoolean("omitEmptyCompute", false),
                     srtBatchCompare = obj.optBoolean("srtBatchCompare", true),
-                    srtExactBufferRebase = obj.optBoolean("srtExactBufferRebase", false),
-                    srtRootReplay = obj.optBoolean("srtRootReplay", false),
-                    srtObservedUserData = obj.optBoolean("srtObservedUserData", false),
-                    pm4EmptyOwner = obj.optBoolean("pm4EmptyOwner", false),
-                    pm4ExactWriterTicks = obj.optBoolean("pm4ExactWriterTicks", false),
-                    srtLocalDirtyEpoch = obj.optBoolean("srtLocalDirtyEpoch", false),
-                    guestWriteWait = obj.optBoolean("guestWriteWait", false),
                     demonsSoulsLitePostFx = obj.optBoolean("demonsSoulsLitePostFx", false),
                     demonsSoulsLiteLighting = obj.optBoolean("demonsSoulsLiteLighting", false),
                     demonsSoulsLiteGeometry = obj.optBoolean("demonsSoulsLiteGeometry", false),

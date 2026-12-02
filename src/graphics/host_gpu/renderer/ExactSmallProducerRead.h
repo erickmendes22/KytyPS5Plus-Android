@@ -12,37 +12,15 @@ inline constexpr uint64_t Shader = 0x22e0328668b00aa3ull;
 inline constexpr size_t MaxWords = 796;
 inline constexpr uint64_t Lighting = 0xd9a54cb7b549b1b9ull;
 inline constexpr uint64_t Composite = 0x3265b01ed00a5c01ull;
-// The 796-word table has scalar SRT reads at three observed offsets.
-constexpr uint32_t TableWord(uint64_t hash) {
-    switch (hash) {
-        case 0x87f8e2aba008556dull: return 170;
-        case 0xacae9f33e95dd9c9ull:
-        case 0xee9ce9e1fe74d658ull:
-        case 0xe051e951df6c95b7ull:
-        case 0x6254880342eb8db4ull: return 180;
-        case 0x1114dd977f3d0adbull:
-        case 0xbe001bc089571b0eull:
-        case 0xaff9c7ef505c6253ull:
-        case 0xf6cee72ca62d980dull: return 48;
-        default: return UINT32_MAX;
-    }
-}
-constexpr bool Consumer(uint64_t hash) {
-    return hash == Lighting || hash == Composite || TableWord(hash) != UINT32_MAX;
-}
+constexpr bool Consumer(uint64_t hash) { return hash == Lighting || hash == Composite; }
 // Guest ISA: lighting loads a sampler at +0xc0; compositor loads samplers
 // at +0xa0 and +0xc0. They are NOT ordinary native SRT leaves.
 constexpr bool SamplerSpan(uint64_t hash, uint64_t offset, uint64_t bytes) {
-    if ((hash != Lighting && hash != Composite) || !bytes || bytes > 16 || ((offset | bytes) & 3u)) return false;
+    if (!Consumer(hash) || !bytes || bytes > 16 || ((offset | bytes) & 3u)) return false;
     const auto inside = [&](uint64_t base) {
         return offset >= base && offset - base < 16 && bytes <= 16 - (offset - base);
     };
     return inside(192) || (hash == Composite && inside(160));
-}
-constexpr bool ReadSpan(uint64_t hash, uint64_t table_bytes, uint64_t offset, uint64_t bytes) {
-    if (table_bytes == 180 * 4) return SamplerSpan(hash, offset, bytes);
-    const auto word = TableWord(hash);
-    return table_bytes == MaxWords * 4 && word != UINT32_MAX && bytes == 4 && offset == word * 4u;
 }
 inline constexpr std::array<uint32_t, 44> Code {
     0xbfa00002u,0xd7460000u,0x04010c0cu,0xf4201a84u,0xfa000000u,0xbf8cc07fu,
@@ -67,14 +45,12 @@ struct Range {
 inline bool Disjoint(Range a, Range b) {
     return a.Valid() && b.Valid() && (a.address + a.bytes <= b.address || b.address + b.bytes <= a.address);
 }
-constexpr bool SupportedWords(uint32_t words) { return words == 180 || words == MaxWords; }
-
 struct Shape {
     // SGPR order: source V#, destination V#, scalar parameter V#.
     Range source, destination, params;
     uint32_t words = 0, groups = 0;
     [[nodiscard]] bool Valid() const {
-        return SupportedWords(words) && groups == (words + 63u) / 64u &&
+        return (words == 180 || words == 796) && groups == (words + 63u) / 64u &&
                source.bytes == uint64_t{words} * 4 && destination.bytes == source.bytes &&
                params.bytes == 16 && Disjoint(source, destination) &&
                Disjoint(params, destination) && Disjoint(source, params);
@@ -103,11 +79,10 @@ struct ReadRecord {
     uint64_t writer=0, unregister_epoch=0;
     ExactModuloCertificate::Proof proof{};
     std::array<uint32_t,MaxWords> source{};
-    static constexpr uint32_t MaxReads = 64;
     uint32_t successful_reads=0;
     [[nodiscard]] bool Covers(uint64_t address, uint64_t bytes) const {
         return writer && bytes==4 && !(address&3u) && address>=destination.address &&
-            address-destination.address<=destination.bytes-4 && successful_reads<MaxReads;
+            address-destination.address<=destination.bytes-4 && successful_reads<64;
     }
     [[nodiscard]] bool Word(uint64_t address,uint32_t& value) const {
         if(!Covers(address,4))return false;
@@ -156,14 +131,7 @@ public:
         auto proof=ExactModuloCertificate::Lookup(params[1]);
         if(!proof.Valid())return false;
         Invalidate(shape.destination.address,shape.destination.bytes);
-        // Reserve two records for each shape. Overlapping writes were invalidated
-        // above across both banks. Never replace a disjoint readable snapshot.
-        auto bank = std::span(m_entries).subspan(shape.words == 180 ? 0 : 2, 2);
-        auto available = std::find_if(bank.begin(), bank.end(), [](const auto& entry) {
-            return !entry.writer || entry.successful_reads >= ReadRecord::MaxReads;
-        });
-        if (available == bank.end()) return false;
-        auto& r = *available;
+        auto& r=m_entries[m_next++%m_entries.size()];
         if(!r.writer)++m_active;
         r.destination=shape.destination;r.mapping=mapping;r.writer=writer;r.unregister_epoch=unregister_epoch;
         r.proof=proof;r.successful_reads=0;
@@ -174,7 +142,7 @@ public:
     [[nodiscard]] bool Read(ReadRecord& record,uint64_t hash,uint64_t address,
                             std::span<uint32_t> output) {
         if(output.empty() || output.size()>4 || address<record.destination.address ||
-           !ReadSpan(hash,record.destination.bytes,address-record.destination.address,output.size_bytes()))return false;
+           !SamplerSpan(hash,address-record.destination.address,output.size_bytes()))return false;
         std::array<uint32_t,4> values{};
         for(size_t i=0;i<output.size();++i)
             if(!record.Word(address+4*i,values[i]))return false;
@@ -189,6 +157,6 @@ public:
     }
 private:
     std::array<ReadRecord,4> m_entries{};
-    size_t m_active=0;
+    size_t m_next=0,m_active=0;
 };
 } // namespace Libs::Graphics::ExactSmallProducer
