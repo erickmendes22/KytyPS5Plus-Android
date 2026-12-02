@@ -320,12 +320,17 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			exact_writer = WriterTick(vaddr, vaddr + size);
 			read_tick = m_scheduler.CurrentTick();
 			if (DemonsSrtHot::dispatch_read_pending && vaddr == DemonsSrtHot::DispatchReadAddress && size == 4) {
-				const bool copied_word = std::ranges::any_of(copies, [&](const auto& copy) {
-					const auto begin = buffer_address + copy.srcOffset;
-					return vaddr >= begin && copy.size >= size && vaddr - begin <= copy.size - size;
-				});
-				const bool covered = copied_word && HasExactWriterCoverage(
+				const auto copied = [&](uint64_t bytes) {
+					return std::ranges::any_of(copies, [&](const auto& copy) {
+						const auto begin = buffer_address + copy.srcOffset;
+						return vaddr >= begin && copy.size >= bytes && vaddr - begin <= copy.size - bytes;
+					});
+				};
+				const bool covered = copied(size) && HasExactWriterCoverage(
 				    m_write_ticks, m_pending_writes, read_tick, vaddr, vaddr + size, exact_writer);
+				const auto descriptor_bytes = DemonsSrtHot::DispatchDescriptorBytes;
+				const bool descriptor_covered = covered && copied(descriptor_bytes) && HasExactWriterCoverage(
+				    m_write_ticks, m_pending_writes, read_tick, vaddr, vaddr + descriptor_bytes, exact_writer);
 				uint32_t reference = 0;
 				bool reference_available = false;
 				const auto& candidate = DemonsSrtHot::dispatch_binding;
@@ -341,7 +346,7 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 					    record->mapping == mapping && record->Word(vaddr, reference);
 				}
 				DemonsSrtHot::NoteDispatchRead(vaddr, size, exact_writer, read_tick, covered,
-				                              reference_available, reference);
+				                              reference_available, reference, descriptor_covered);
 			}
 		}
 		if (m_targeted_readback) {

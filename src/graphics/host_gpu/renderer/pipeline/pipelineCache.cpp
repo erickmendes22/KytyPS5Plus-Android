@@ -247,7 +247,7 @@ bool ReadShaderScalarMemory(void*, uint64_t address, std::span<uint32_t> values)
 			}
 		}
 	}
-	if (collect && DemonsSrtHot::FinishDispatchRead()) {
+	if (collect && DemonsSrtHot::FinishDispatchRead(ok, values.front())) {
 		const auto& read = DemonsSrtHot::dispatch_read;
 		const auto& candidate = read.candidate;
 		std::string sgprs;

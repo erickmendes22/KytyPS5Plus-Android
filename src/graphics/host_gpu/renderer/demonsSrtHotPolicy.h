@@ -34,6 +34,25 @@ struct Reader {
 inline constexpr uint64_t DispatchReadShader = 0x7cbb6b7bf8165d80ull;
 inline constexpr uint64_t DispatchReadAddress = 0x20ed7ff50ull;
 inline constexpr unsigned DispatchReadBudget = 4;
+inline constexpr uint64_t DispatchDescriptorBytes = 16;
+
+struct DispatchProducerEvidence {
+    uint64_t tick = 0;
+    const char* reason = nullptr;
+    uint32_t words = 0, period = 0;
+    std::array<uint32_t, 12> user_data{};
+};
+inline thread_local std::array<DispatchProducerEvidence, 8> dispatch_producers{};
+inline void NoteDispatchProducer(uint64_t tick, const char* reason, uint32_t words, uint32_t period,
+                                 std::span<const uint32_t, 12> user_data) {
+    auto& record = dispatch_producers[tick % dispatch_producers.size()];
+    record = {tick, reason, words, period, {}};
+    for (size_t i = 0; i < user_data.size(); ++i) record.user_data[i] = user_data[i];
+}
+inline const DispatchProducerEvidence* FindDispatchProducer(uint64_t tick) {
+    const auto& record = dispatch_producers[tick % dispatch_producers.size()];
+    return tick != 0 && record.tick == tick ? &record : nullptr;
+}
 
 struct DispatchReadEvidence {
     Reader candidate;
@@ -41,6 +60,9 @@ struct DispatchReadEvidence {
     bool covered = false;
     bool reference_available = false;
     uint32_t reference = 0;
+    bool descriptor_covered = false;
+    bool read_ok = false;
+    uint32_t observed_word = 0;
 };
 inline thread_local Reader dispatch_binding;
 inline thread_local DispatchReadEvidence dispatch_read;
@@ -58,21 +80,29 @@ inline bool BeginDispatchRead(uint64_t shader, uint32_t opcode, uint64_t address
     return true;
 }
 inline void NoteDispatchRead(uint64_t address, uint64_t bytes, uint64_t writer, uint64_t reader,
-                             bool covered, bool reference_available = false, uint32_t reference = 0) {
+                             bool covered, bool reference_available = false, uint32_t reference = 0,
+                             bool descriptor_covered = false) {
     if (!dispatch_read_pending || address != DispatchReadAddress || bytes != 4) return;
-    dispatch_read = {dispatch_binding, writer, reader, 0, covered, reference_available, reference};
+    dispatch_read = {dispatch_binding, writer, reader, 0, covered, reference_available, reference,
+                     descriptor_covered};
 }
 inline void CompleteDispatchDownload(uint64_t address, uint64_t bytes, uint64_t elapsed_ns) {
     if (dispatch_read_pending && address == DispatchReadAddress && bytes == 4 &&
         dispatch_read.reader_tick != 0)
         dispatch_read.elapsed_ns = elapsed_ns;
 }
-inline bool FinishDispatchRead() {
+inline bool FinishDispatchRead(bool read_ok, uint32_t observed_word) {
     if (!dispatch_read_pending) return false;
     dispatch_read_pending = false;
     if (dispatch_read.elapsed_ns < 1'000'000) return false;
+    dispatch_read.read_ok = read_ok;
+    dispatch_read.observed_word = observed_word;
     ++dispatch_read_reports;
     return true;
+}
+inline bool MatchesDispatchDescriptor(unsigned before, std::span<const uint32_t> raw) {
+    return dispatch_read_reports == before + 1 && dispatch_read.read_ok &&
+           raw.size_bytes() == DispatchDescriptorBytes && raw.front() == dispatch_read.observed_word;
 }
 // Seed observed addresses only for diagnostic provenance, never correctness.
 inline thread_local std::array<Reader,6> readers=[]{
@@ -85,10 +115,11 @@ inline Reader* Lookup(uint64_t h){for(size_t i=0;i<Consumers.size();++i)if(Consu
 inline uint64_t Hint(uint64_t h){const auto* r=Lookup(h);return r&&r->measured?r->address:0;}
 inline void Claim(uint64_t shader,uint64_t address,uint64_t size,uint64_t tick){
     if(!shader||!size||size>UINT64_MAX-address)return;
-    if (address <= DispatchReadAddress + 3 && address + size > DispatchReadAddress &&
+    if (address < DispatchReadAddress + DispatchDescriptorBytes && address + size > DispatchReadAddress &&
         dispatch_read_reports < DispatchReadBudget) {
         auto& binding = dispatch_binding;
-        const bool partial = address > DispatchReadAddress || address + size < DispatchReadAddress + 4;
+        const bool partial = address > DispatchReadAddress ||
+                             address + size < DispatchReadAddress + DispatchDescriptorBytes;
         binding.ambiguous = partial || (binding.writer && binding.tick == tick);
         binding.writer = shader;
         binding.begin = address;

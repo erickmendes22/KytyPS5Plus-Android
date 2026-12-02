@@ -4,6 +4,61 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## #894 — dependência do descritor de escrita no 0x15
+
+No ZIP `190429`, a sessão Normal da revisão `448676a` forneceu 112 bytes
+da ISA guest com XXH3 `7cbb6b7bf8165d80`. O LLVM gfx1010 decodificou:
+
+| PC | Operação e dependência |
+|---|---|
+| `0x0c` | `s_load_dwordx4 s[0:3], s[0:1]` lê a entrada que fornece o ponteiro em `s[2:3]`. |
+| `0x18` | `s_load_dwordx2 vcc, s[0:1]` lê os limites que controlam as máscaras dos dois stores. |
+| `0x20` | `s_load_dwordx4 s[0:3], s[2:3], 0x2a0` lê todo o V# do destino. A leitura cara é seu DWORD inicial, índice 168 em `0x20ed7fcb0`. |
+| `0x40`, `0x60` | `buffer_store_format_x` escreve zeros usando o mesmo V#. Os índices são `v0 + 0x2000` e `v0 * 8 + 3`, sob suas respectivas máscaras. |
+
+Os quatro DWORDs iniciais capturados (um por chamada) foram `0907b020`.
+O candidato foi `22e0328668b00aa3`, com a cobertura de quatro bytes no
+tick observado e faixa iniciada em `0x20ed7fcb0`, 720 bytes. Os pares
+escritor/leitor foram 32829/32834, 32884/32889, 33104/33109 e 33159/33164.
+O comparador não tinha referência do produtor válida para nenhum dos
+quatro pares. A decodificação fecha o uso de destino. A autoridade sobre
+o V# completo e a previsão do valor na versão do escritor seguem abertas.
+
+Nem os DWORDs 168–171 nem sua associação módulo-período são certificados
+pela envoltória conservadora atual nos períodos 2–180. Por exemplo, no
+período 180 o intervalo corrigido admite quocientes 0 e 1 no índice 168.
+Isso bloqueia a substituição pelo resto simples. O teste offline percorreu
+135.880.624 combinações da envoltória para essa faixa. Os casos adversos
+do modelo não demonstram divergência real no Android.
+
+O caminho nativo de folhas SRT exclui operandos de descritor. O caminho
+BDA indireto atual recusa stores formatados. Além disso, a contabilização
+de páginas escritas em BDA usa `CollectBdaWrites()`, que espera pelo tick
+da GPU. O próximo contrato exige o V# completo e sua autoria no mesmo
+despacho, formato/stride/limites e conjunto de destinos autorizados. Uma
+seleção na GPU pode evitar a espera se os buffers candidatos puderem ser
+rastreados antecipadamente, com as mesmas garantias de escrita.
+
+O replay Vulkan local implementou esse arranjo com destinos R32_UINT
+sintéticos, o primeiro DWORD observado e as duas expressões de índice
+da ISA. Foram 13 casos e 234.000 DWORDs de saída coincidentes com a
+referência de CPU, incluindo igualdade das quatro palavras, limites,
+descritor nulo e mutação de cada palavra. A transferência que publica
+o descritor e o despacho foram registrados juntos, sem leitura CPU
+intermediária. Isso valida a seleção entre destinos pré-preparados,
+sem demonstrar que os destinos reais da captura podem ser preparados.
+Para período 180, o enumerador de domínios existente gera só os
+quatro índices 168–171 juntos ou quatro leituras fora de faixa;
+o período dos quatro escritores tardios ainda é desconhecido.
+
+A aquisição local agora reaproveita o V# já materializado pelo
+despacho. Só junta os 16 bytes com uma leitura lenta que ocorreu
+naquela preparação, com o mesmo DWORD inicial. A versão do escritor
+é verificada separadamente para cobrir todos os 16 bytes, inclusive
+uma escrita sobreposta no último DWORD. O comparador recusa amostras
+de outro tick ou sem cobertura. O protótipo permanece fora da rota
+de produção e nenhum APK foi disparado nesta etapa.
+
 ## #893 — dados para manter as leituras na GPU
 
 Comparação nas seis janelas finais de carga de cada captura, com o mesmo

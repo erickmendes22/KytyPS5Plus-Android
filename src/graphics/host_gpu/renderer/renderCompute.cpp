@@ -6843,6 +6843,13 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
     const auto& snapshot=*bindings.runtime->resources;
     if(program.shader_hash!=ExactSmallProducer::Shader || snapshot.user_data.size()!=12)return;
     const auto report=[&](bool admitted,const char* reason,uint32_t period=0) {
+        if (DemonsSrtHot::dispatch_read_reports < DemonsSrtHot::DispatchReadBudget) {
+            const auto target = (uint64_t{snapshot.user_data[5] & 0xffffu} << 32u) | snapshot.user_data[4];
+            if (Kernel::AddressFold::Fold(target) == 0x20ed7fcb0ull) {
+                DemonsSrtHot::NoteDispatchProducer(context.GetCommandScheduler().CurrentTick(), reason,
+                    snapshot.user_data[2], period, std::span(snapshot.user_data).first<12>());
+            }
+        }
         static thread_local uint64_t accepted=0,rejected=0;
         const auto n=admitted?++accepted:++rejected;
         if(n<=16||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
@@ -6972,6 +6979,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 	ShaderComputeInputInfo input_info {};
 	ShaderProgram          compute_program;
     bool exact_small_producer=false;
+	const auto srt_reports_before = DemonsSrtHot::dispatch_read_reports;
 	if (auto* prepared = GpuPipeline::t_prepared_compute; prepared != nullptr) {
 		// KYTY_GPU_PIPELINE: the front walked this dispatch's SRT (PrefetchDispatchDirect).
 		input_info      = prepared->input_info;
@@ -6994,6 +7002,38 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 
 	const auto& program   = *input_info.stage.program;
 	const auto& resources = *input_info.stage.resources;
+	if (program.shader_hash == DemonsSrtHot::DispatchReadShader &&
+	    DemonsSrtHot::dispatch_read_reports != srt_reports_before &&
+	    program.info.buffers.size() == resources.buffers.size()) {
+		const auto bound = std::ranges::find(program.info.buffers, true,
+		                                     &ShaderRecompiler::IR::BufferResource::written);
+		if (bound != program.info.buffers.end() &&
+		    std::ranges::count(program.info.buffers, true, &ShaderRecompiler::IR::BufferResource::written) == 1) {
+			const auto& descriptor = resources.buffers[bound - program.info.buffers.begin()];
+			const auto raw = std::span(descriptor.dwords).first<4>();
+			if (descriptor.dword_count == 4 && DemonsSrtHot::MatchesDispatchDescriptor(srt_reports_before, raw)) {
+				const auto& read = DemonsSrtHot::dispatch_read;
+				const auto vsharp = DecodeNativeDescriptor<ShaderBufferResource>(descriptor);
+				Log::WriteToConsoleAndLog(fmt::format(
+				    "[DS_SRT_DISPATCH_DESCRIPTOR] shader={:016x} submit={} writer_tick={} reader_tick={} "
+				    "covered={} candidate={:016x} candidate_tick={} ambiguous={} "
+				    "raw={:08x},{:08x},{:08x},{:08x} base=0x{:x} stride={} records={} format={} oob={}\n",
+				    program.shader_hash, submit_id, read.writer_tick, read.reader_tick, read.descriptor_covered,
+				    read.candidate.writer, read.candidate.tick, read.candidate.ambiguous,
+				    raw[0], raw[1], raw[2], raw[3], vsharp.Base48(), vsharp.Stride(), vsharp.NumRecords(),
+				    vsharp.RawFormat(), vsharp.OutOfBounds()));
+				if (const auto* producer = DemonsSrtHot::FindDispatchProducer(read.writer_tick)) {
+					std::string inputs;
+					for (const auto word: producer->user_data) inputs += fmt::format("{:08x},", word);
+					Log::WriteToConsoleAndLog(fmt::format(
+					    "[DS_SRT_DISPATCH_PRODUCER] shader={:016x} submit={} writer_tick={} reader_tick={} "
+					    "reason={} words={} period={} user={}\n",
+					    program.shader_hash, submit_id, producer->tick, read.reader_tick,
+					    producer->reason, producer->words, producer->period, inputs));
+				}
+			}
+		}
+	}
 	LogHotSrtProducer(input_info,m_context.GetCommandScheduler().CurrentTick(),submit_id,0,true,
 	    input_info.workgroup_counts[0],input_info.workgroup_counts[1],input_info.workgroup_counts[2]);
 	if (LiveKnobs::SkipShader(program.shader_hash)) {

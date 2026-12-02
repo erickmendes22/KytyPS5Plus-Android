@@ -4,6 +4,32 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Contrato ativo após a captura #894
+
+`22e0328668b00aa3` → versão de 16 bytes em `0x20ed7ff50`
+→ V# em `s[0:3]` do compute `7cbb6b7bf8165d80` → stores formatados
+dos PCs `0x40` e `0x60`. A confirmação por ISA fecha o uso do
+operando. Quatro leituras observadas do DWORD baixo devolvem
+`0907b020`, com a cobertura de escrita confirmada e sem referência
+aritmética na mesma versão. Os outros 12 bytes e a prova do V# inteiro
+faltam no pacote. A validação dos destinos deve conferir o formato, a
+faixa escrita, a identidade do buffer e a publicação de dirty em cada
+um deles antes de comparar a rota de seleção na GPU.
+
+Na referência, o host resolve o V# e prepara seu binding. Comparar os
+mesmos destinos, formato e bytes sob as duas máscaras do shader. Se houver
+conjunto finito com autoria, preparar os destinos e manter a seleção na GPU.
+Se a autoria ou a enumeração recusarem, seguir o produtor desse V# no
+mesmo caso. A rota BDA atual exige espera de contabilização e não serve
+como prova de eliminação da espera.
+
+O controle Vulkan com dois destinos já preparados preservou as
+escritas e descartou nulos e descritores fora do conjunto no
+modelo sintético. A coleta local passa a pegar os quatro DWORDs
+da materialização final e testa a cobertura do escritor em toda a
+faixa. Falta ligar o conjunto de candidatos ao produtor real para
+habilitar a seleção no renderer.
+
 ## Contrato ativo após a captura #893
 
 0x15 / despacho direto → leitura SRT de `7cbb6b7bf8165d80` em

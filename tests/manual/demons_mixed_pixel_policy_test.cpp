@@ -62,7 +62,7 @@ int main() {
     assert(Hot::BeginDispatchRead(witness, 0x15, address, 4));
     assert(!Hot::BeginDispatchRead(witness, 0x15, address, 4));
     Hot::CompleteDispatchDownload(address, 4, 2'000'000);
-    assert(!Hot::FinishDispatchRead()); // no associated download provenance
+    assert(!Hot::FinishDispatchRead(true, 0)); // no associated download provenance
     Hot::Claim(writer, address + 2, 2, 30);
     assert(Hot::dispatch_binding.ambiguous); // only two of four bytes
     Hot::Claim(writer, address - 16, 32, 31);
@@ -70,23 +70,43 @@ int main() {
     Hot::Claim(writer, address - 16, 32, 31);
     assert(Hot::dispatch_binding.ambiguous); // two claims on the same tick
     Hot::Claim(writer, address - 16, 32, 32);
+    Hot::Claim(writer ^ 1, address + 12, 4, 32);
+    assert(Hot::dispatch_binding.ambiguous); // a write to the last DWORD matters
+    Hot::Claim(writer, address - 16, 32, 32 + 1);
     assert(Hot::BeginDispatchRead(witness, 0x15, address, 4));
-    Hot::NoteDispatchRead(address, 4, 32, 37, true, true, 0);
+    Hot::NoteDispatchRead(address, 4, 33, 38, true, true, 0, true);
     Hot::Claim(writer ^ 1, address - 16, 32, 37);
     Hot::CompleteDispatchDownload(address, 4, 2'000'000);
-    assert(Hot::FinishDispatchRead());
-    assert(!Hot::FinishDispatchRead());
-    assert(Hot::dispatch_read.covered && Hot::dispatch_read.writer_tick == 32);
+    assert(Hot::FinishDispatchRead(true, 0x0907b020u));
+    assert(!Hot::FinishDispatchRead(true, 0x0907b020u));
+    assert(Hot::dispatch_read.covered && Hot::dispatch_read.writer_tick == 33);
+    assert(Hot::dispatch_read.descriptor_covered);
+    const std::array<uint32_t, 4> operand {0x0907b020u, 0x00040002u, 9000u, 0x00014004u};
+    const std::array<uint32_t, 4> stale {0x0907b021u, 0x00040002u, 9000u, 0x00014004u};
+    assert(Hot::MatchesDispatchDescriptor(0, operand));
+    assert(!Hot::MatchesDispatchDescriptor(1, operand));
+    assert(!Hot::MatchesDispatchDescriptor(0, stale));
+    assert(!Hot::MatchesDispatchDescriptor(0, std::span(operand).first(3)));
+    const std::array<uint32_t, 12> producer_inputs {0, 1, 180, 3, 4, 5, 180, 7, 8, 9, 10, 11};
+    Hot::NoteDispatchProducer(33, "exact_snapshot", 180, 180, producer_inputs);
+    assert(Hot::FindDispatchProducer(33)->period == 180);
+    assert(Hot::FindDispatchProducer(33)->user_data == producer_inputs);
+    assert(Hot::FindDispatchProducer(32) == nullptr);
+    Hot::NoteDispatchProducer(41, "source_not_authoritative", 180, 0, producer_inputs);
+    assert(Hot::FindDispatchProducer(33) == nullptr);
+    assert(Hot::FindDispatchProducer(41)->period == 0);
     assert(Hot::dispatch_read.reference_available && Hot::dispatch_read.reference == 0);
     assert(Hot::dispatch_read.candidate.writer == writer); // retained across the wait
-    assert(Hot::dispatch_read.candidate.tick == 32);
+    assert(Hot::dispatch_read.candidate.tick == 33);
     for (unsigned sample = 1; sample < Hot::DispatchReadBudget; ++sample) {
         assert(Hot::BeginDispatchRead(witness, 0x15, address, 4));
         Hot::NoteDispatchRead(address, 4, 0, 38, false);
         Hot::CompleteDispatchDownload(address, 4, 2'000'000);
-        assert(Hot::FinishDispatchRead());
+        assert(Hot::FinishDispatchRead(false, operand[0]));
         assert(!Hot::dispatch_read.covered);
+        assert(!Hot::dispatch_read.descriptor_covered);
         assert(!Hot::dispatch_read.reference_available);
+        assert(!Hot::MatchesDispatchDescriptor(sample, operand));
     }
     assert(!Hot::BeginDispatchRead(witness, 0x15, address, 4));
 }

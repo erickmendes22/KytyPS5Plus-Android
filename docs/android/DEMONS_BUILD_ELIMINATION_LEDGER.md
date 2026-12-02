@@ -4,7 +4,24 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## APK de aquisição do 0x15 após a #893
+## APK de aquisição do V# inteiro após a #894
+
+- Captura anterior `190429`. Os quatro casos do 0x15 forneciam o primeiro
+  DWORD. A ISA validada mostrou que o shader usa um descritor de 16 bytes
+  em ambos os stores. O APK de aquisição registra o V# já resolvido no
+  despacho, sua faixa e formato. Confere os 16 bytes contra o tick de
+  escrita e conserva os operandos e o estado da prova do produtor quando
+  há registro do mesmo tick. A aquisição fica limitada a quatro casos e
+  não agenda outras leituras da GPU.
+- O replay rejeita cobertura parcial, escrita sobreposta no último DWORD,
+  palavra inicial divergente e vínculo de outro despacho ou versão.
+  O teste Vulkan local preservou as escritas em 13 casos com destinos
+  sintéticos preparados e seleção do V# na GPU.
+- Aguardando execução. Com autoria e destinos comprovados, comparar as
+  duas escritas no renderer. Sem autoria, o estado do produtor aponta
+  qual controle deve ser refeito no caso fixo. Nenhum novo ramo eliminado.
+
+## APK #894 / 448676a — aquisição do 0x15
 
 - Testemunha: `7cbb6b7bf8165d80`, `0x20ed7ff50`, quatro bytes. A
   coleta usa o mesmo caminho de jogo que reproduziu a espera. Reserva
@@ -15,10 +32,21 @@ Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
   de escritor e zero válido. A validação do ZIP exercitou igualdade,
   divergência, bytecode incompleto, sessão anterior e referência sem
   autoria. O comparador é `tools/demons_dispatch_read_replay.py`.
-- Aguardando execução no aparelho. Se a ISA mostrar uso exclusivo no
-  shader, validar cópia nativa com a mesma versão. Se o valor decidir
-  um binding ou branch no host, reproduzir essa decisão antes de
-  propor a troca de caminho. Nenhuma espera nova eliminada nesta revisão.
+- No [CI #894](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/46977768405),
+  os checks rápidos passaram e o artefato foi expedido. Revisão do núcleo
+  e assinatura V2 conferidas após download. SHA-256 do APK
+  `9dadb3b807d8704e5654da6007de785f776899a50cc348b9cca534abf828efa7`.
+- Captura Normal `190429`, SHA-256
+  `af31f66fccf0c2456740461e6cccf86169f12b542e745a3bc3f6e6986caaa5e7`.
+  A ISA prova que o load de 16 bytes no PC `0x20` fornece o V# dos
+  dois stores formatados. Quatro ocorrências conferiram a identidade da
+  leitura e a cobertura de seu DWORD inicial. Nenhuma forneceu os outros
+  12 bytes ou uma referência válida do produtor nessa versão.
+- Seis janelas finais: 131 flips/30,809 s, 235,18 ms/flip.
+  O 0x15 foi de 16,60 ms/flip, dos quais 15,45 ms no leitor
+  testemunha. A #893 mediu 235,62 ms/flip no recorte correspondente.
+  Nenhuma espera nova eliminada. O próximo replay deve comparar o
+  V# inteiro e os destinos dos dois stores antes de trocar o binding.
 
 ## APK #893 / 09a2b22
 
