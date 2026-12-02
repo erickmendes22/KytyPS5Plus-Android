@@ -5,6 +5,7 @@
 #include "graphics/shader/recompiler/ir/passes/ResourceMemoRebase.h"
 #include "graphics/shader/recompiler/ir/passes/ExactMemoAdmission.h"
 #include "graphics/shader/recompiler/ir/passes/ExactBufferBaseReplay.h"
+#include "graphics/shader/recompiler/ir/passes/ExactSrtRootReplay.h"
 #include "graphics/shader/recompiler/ir/passes/SrtCleanReplay.h"
 
 #include <cstdint>
@@ -68,6 +69,7 @@ private:
 		std::vector<uint32_t>  key;
 		SrtReadLog             log;
 		CleanSrtReplayPlan     clean_replay;
+		uint64_t root_base = 0;
 		ResourceSnapshot       snapshot;
 		ResourceSpecialization specialization;
 		bool                   referenced = false; // hit since the clock hand last passed
@@ -105,6 +107,8 @@ private:
 	uint32_t m_exact_attempts = 0, m_exact_hits = 0, m_exact_cooldown = 0;
 	ExactMemoAdmission m_exact_admission;
 	ExactBufferBaseReplay m_exact_buffer_bases;
+	ExactSrtRootReplay m_exact_root;
+	::Common::SrtBatchCompare::Plan m_relocated_batch;
 	std::vector<DescriptorValue> m_current;
 	// KYTY_SRT_MEMO_TRACE only: read-content hash -> result hash, and result hashes seen.
 	std::unordered_map<uint64_t, uint64_t> m_trace_content;
