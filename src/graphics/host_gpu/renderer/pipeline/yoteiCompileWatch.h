@@ -8,6 +8,10 @@
 #include <string>
 #include <thread>
 #include <utility>
+#ifdef __linux__
+#include <pthread.h>
+#include <time.h>
+#endif
 #include <fmt/format.h>
 #include "common/logging/log.h"
 
@@ -18,6 +22,10 @@ namespace Libs::Graphics::YoteiLargeCompute {
 class CompileWatch {
 public:
     explicit CompileWatch(const char* phase):m_phase(phase),m_start(Clock::now()),m_cpu(std::clock()) {
+#ifdef __linux__
+        if(pthread_getcpuclockid(pthread_self(),&m_caller_clock)==0 &&
+           clock_gettime(m_caller_clock,&m_caller_start)==0) m_caller_clock_valid=true;
+#endif
         Report("begin");
         try {
             m_thread=std::thread([this] {
@@ -49,7 +57,12 @@ private:
         const auto cpu_ms=cpu==clock_t(-1)||m_cpu==clock_t(-1)?-1.0:
             1000.0*static_cast<double>(cpu-m_cpu)/CLOCKS_PER_SEC;
         uint64_t rss=0,swap=0;
+        double caller_cpu_ms=-1.0;
 #ifdef __linux__
+        timespec current{};
+        if(m_caller_clock_valid && clock_gettime(m_caller_clock,&current)==0)
+            caller_cpu_ms=1000.0*double(current.tv_sec-m_caller_start.tv_sec)+
+                          double(current.tv_nsec-m_caller_start.tv_nsec)/1e6;
         std::ifstream in("/proc/self/status");
         std::string key;
         while(in>>key) {
@@ -60,11 +73,16 @@ private:
 #endif
         Log::WriteToConsoleAndLog(fmt::format(
             "[YOTEI_LARGE_COMPILE] guest=9d041667a02720e3 phase={} state={} wall_ms={} "
-            "process_cpu_ms={:.0f} rss_kib={} swap_kib={}\n",m_phase,state,ms,cpu_ms,rss,swap));
+            "process_cpu_ms={:.0f} caller_cpu_ms={:.0f} rss_kib={} swap_kib={}\n",m_phase,state,ms,cpu_ms,caller_cpu_ms,rss,swap));
     }
     const char* m_phase;
     Clock::time_point m_start;
     std::clock_t m_cpu;
+#ifdef __linux__
+    clockid_t m_caller_clock{};
+    timespec m_caller_start{};
+    bool m_caller_clock_valid=false;
+#endif
     std::mutex m_mutex;
     std::condition_variable m_cv;
     bool m_done=false;

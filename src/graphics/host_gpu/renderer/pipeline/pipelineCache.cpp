@@ -414,43 +414,60 @@ void PrepareYoteiLargeCompute(std::vector<uint32_t>& code,const ShaderRecompiler
     Log::WriteToConsoleAndLog(fmt::format(
         "[YOTEI_LARGE_SPIRV] original={:016x} loops={} DontUnroll={} instructions={} phi={} blocks={}\n",
         original,hint_stats.loops,hint_stats.dont_unroll,hint_stats.instructions,hint_stats.phis,hint_stats.blocks));
-    auto reduced=std::vector<uint32_t>{};
-    std::string messages;
-    bool ok=false;
-    {
-        CompileWatch monitor("spirv_preopt");
-        spvtools::Optimizer opt(SPV_ENV_VULKAN_1_3);
-        opt.SetMessageConsumer([&](spv_message_level_t,const char*,const spv_position_t&,const char* msg) {
-            if(messages.size()<2048) messages+=msg;
-        });
-        opt.RegisterPass(spvtools::CreateSimplificationPass());
-        opt.RegisterPass(spvtools::CreateLocalRedundancyEliminationPass());
-        opt.RegisterPass(spvtools::CreateRedundancyEliminationPass());
-        opt.RegisterPass(spvtools::CreateIfConversionPass());
-        opt.RegisterPass(spvtools::CreateDeadBranchElimPass());
-        opt.RegisterPass(spvtools::CreateBlockMergePass());
-        opt.RegisterPass(spvtools::CreateAggressiveDCEPass(true));
-        opt.RegisterPass(spvtools::CreateCompactIdsPass());
-        spvtools::ValidatorOptions validator;
-        validator.SetAllowOffsetTextureOperand(options.maintenance8_enabled);
-        spvtools::OptimizerOptions flags;
-        flags.set_validator_options(validator);
-        flags.set_preserve_bindings(true);
-        flags.set_preserve_spec_constants(true);
-        ok=opt.Run(hinted.data(),hinted.size(),&reduced,flags);
-    }
-    Stats after{};
-    const bool inspected=ok && Inspect(reduced,after);
-    const bool accept=inspected && AcceptOptimization(hint_stats,after) &&
-        ValidateShaderSpirv(options.dump_label,options.shader_hash,reduced,
-                            options.maintenance8_enabled,true);
-    Log::WriteToConsoleAndLog(fmt::format(
-        "[YOTEI_LARGE_SPIRV] preopt_ok={} accepted={} instructions={}->{} phi={}->{} blocks={}->{} "
-        "bitcasts={}->{} bytes={}->{} message={}\n",
-        ok,accept,before.instructions,after.instructions,before.phis,after.phis,
-        before.blocks,after.blocks,before.bitcasts,after.bitcasts,
-        code.size()*4u,reduced.size()*4u,messages.substr(0,2048)));
-    code=accept?std::move(reduced):std::move(hinted);
+    // Keep the best independently validated result. Separate the value
+    // numbering stage from DCE: a legal removal of a dead read by DCE
+    // must not discard the earlier conservative reduction.
+    auto best=std::move(hinted);
+    auto best_stats=hint_stats;
+    const auto run=[&](const char* phase,bool cleanup) {
+        std::vector<uint32_t> reduced;
+        std::string messages;
+        bool ok=false;
+        {
+            CompileWatch monitor(phase);
+            spvtools::Optimizer opt(SPV_ENV_VULKAN_1_3);
+            opt.SetMessageConsumer([&](spv_message_level_t,const char*,const spv_position_t&,const char* msg) {
+                if(messages.size()<2048) messages+=msg;
+            });
+            if(!cleanup) {
+                opt.RegisterPass(spvtools::CreateSimplificationPass());
+                opt.RegisterPass(spvtools::CreateLocalRedundancyEliminationPass());
+                opt.RegisterPass(spvtools::CreateRedundancyEliminationPass());
+                opt.RegisterPass(spvtools::CreateIfConversionPass());
+            } else {
+                opt.RegisterPass(spvtools::CreateDeadBranchElimPass());
+                opt.RegisterPass(spvtools::CreateBlockMergePass());
+                opt.RegisterPass(spvtools::CreateAggressiveDCEPass(true));
+            }
+            opt.RegisterPass(spvtools::CreateCompactIdsPass());
+            spvtools::ValidatorOptions validator;
+            validator.SetAllowOffsetTextureOperand(options.maintenance8_enabled);
+            spvtools::OptimizerOptions flags;
+            flags.set_validator_options(validator);
+            flags.set_preserve_bindings(true);
+            flags.set_preserve_spec_constants(true);
+            ok=opt.Run(best.data(),best.size(),&reduced,flags);
+        }
+        Stats after{};
+        const bool inspected=ok && Inspect(reduced,after);
+        const bool accept=inspected && AcceptOptimization(best_stats,after) &&
+            ValidateShaderSpirv(options.dump_label,options.shader_hash,reduced,
+                                options.maintenance8_enabled,true);
+        Log::WriteToConsoleAndLog(fmt::format(
+            "[YOTEI_LARGE_SPIRV] phase={} preopt_ok={} accepted={} instructions={}->{} phi={}->{} blocks={}->{} "
+            "bitcasts={}->{} bytes={}->{} message={}\n",
+            phase,ok,accept,best_stats.instructions,after.instructions,best_stats.phis,after.phis,
+            best_stats.blocks,after.blocks,best_stats.bitcasts,after.bitcasts,
+            best.size()*4u,reduced.size()*4u,messages.substr(0,2048)));
+        if(accept) {
+            best=std::move(reduced);
+            best_stats=after;
+        }
+    };
+    run("spirv_value_numbering",false);
+    run("spirv_cfg_cleanup",true);
+    const bool accept=best_stats.instructions<before.instructions;
+    code=std::move(best);
     Log::WriteToConsoleAndLog(fmt::format(
         "[YOTEI_LARGE_SPIRV] selected={:016x} mode={}\n",
         XXH3_64bits(code.data(),code.size()*sizeof(uint32_t)),accept?"preopt":"loop-hints"));

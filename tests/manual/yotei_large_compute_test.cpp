@@ -14,8 +14,8 @@ int main(int argc,char** argv) {
         "different",Guest,true));
     assert(argc==3);
     std::ifstream input(argv[1],std::ios::binary|std::ios::ate);
-    assert(input && input.tellg()>0 && input.tellg()%4==0);
-    const auto bytes=input.tellg();
+    const auto bytes=static_cast<std::streamoff>(input.tellg());
+    assert(input && bytes>0 && bytes%4==0);
     std::vector<uint32_t> data(static_cast<size_t>(bytes)/4);
     input.seekg(0);input.read(reinterpret_cast<char*>(data.data()),bytes);
     assert(input);
