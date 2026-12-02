@@ -6839,10 +6839,9 @@ static void LogHotSrtProducer(const ShaderComputeInputInfo& input,uint64_t tick,
 
 static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindings& bindings,
         const ShaderComputeInputInfo& input,uint32_t x,uint32_t y,uint32_t z) {
-    using namespace ExactSmallProducer;
     const auto& program=*bindings.runtime->program;
     const auto& snapshot=*bindings.runtime->resources;
-    if(program.shader_hash!=Shader || snapshot.user_data.size()!=12 ||
+    if(program.shader_hash!=ExactSmallProducer::Shader || snapshot.user_data.size()!=12 ||
        snapshot.user_data[2]!=180)return;
     const auto report=[&](bool admitted,const char* reason,uint32_t period=0) {
         static thread_local uint64_t accepted=0,rejected=0;
@@ -6851,7 +6850,7 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
             "[DS_EXACT_PRODUCER_ARM] admitted={} count={} reason={} words={} period={} tick={}\n",
             admitted,n,reason,snapshot.user_data[2],period,context.GetCommandScheduler().CurrentTick()));
     };
-    auto shape=Describe(snapshot.user_data,x);
+    auto shape=ExactSmallProducer::Describe(snapshot.user_data,x);
     if(!shape.Valid() || y!=1 || z!=1 || input.threads_num[0]!=64 ||
        input.threads_num[1]!=1 || input.threads_num[2]!=1 ||
        input.async_compute || input.dispatch_thread_dimensions || !input.group_id[0] ||
@@ -6867,7 +6866,7 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
         range->address=folded;
     }
     if(!shape.Valid()){report(false,"alias");return;}
-    const std::array<Range,3> ranges{shape.source,shape.destination,shape.params};
+    const std::array<ExactSmallProducer::Range,3> ranges{shape.source,shape.destination,shape.params};
     std::array<uint32_t,3> slots{UINT32_MAX,UINT32_MAX,UINT32_MAX};
     std::array<uint32_t,3> adjustments{};
     const auto base=program.bindings.memory_offset_dword;
@@ -6898,12 +6897,12 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
     if(std::ranges::find(slots,UINT32_MAX)!=slots.end()){
         report(false,"missing_binding");return;
     }
-    MappingStamp mapping{};
+    ExactSmallProducer::MappingStamp mapping{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping)){
         report(false,"mapping");return;
     }
     auto& cache=context.GetBufferCache();
-    std::array<uint32_t,MaxWords> source{};
+    std::array<uint32_t,ExactSmallProducer::MaxWords> source{};
     std::array<uint32_t,4> params{};
     if(!cache.CopyExactProducerInput(shape.source.address,shape.source.bytes,
         bindings.buffers[slots[0]],adjustments[0],std::span(source).first(shape.words))){
