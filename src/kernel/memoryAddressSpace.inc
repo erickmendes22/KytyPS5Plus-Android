@@ -265,23 +265,6 @@ public:
 		});
 	}
 
-	bool ReadDirectSrtBacking(const ::Common::DirectSrtBatch::Plan& plan,
-	                          std::span<uint32_t> output) {
-		if (!IsAvailable()) return false;
-		const std::shared_lock lock(m_mutex);
-		MapEntry entry{};
-		return ::Common::DirectSrtBatch::Copy(plan,output,[&](uint64_t guest,uint32_t bytes)->const uint8_t*{
-			uint64_t address=0;
-			if(!Kernel::AddressFold::FoldSpan(guest,bytes,&address))return nullptr;
-			if (!entry.size || address < entry.vaddr || address-entry.vaddr > entry.size ||
-			    bytes > entry.size-(address-entry.vaddr)) {
-				if(!FindContainingUnlocked(address,bytes,&entry))return nullptr;
-			}
-			const auto offset=entry.backing_offset+address-entry.vaddr;
-			if(!RangeOk(offset,bytes))return nullptr;
-			return reinterpret_cast<const uint8_t*>(m_backing_base)+offset;
-		});
-	}
 
 	bool TryReadBacking(uint64_t vaddr, void* data, uint64_t size) {
 		if (!IsAvailable() || data == nullptr || size == 0 || UINT64_MAX - vaddr < size) {
@@ -940,10 +923,6 @@ public:
 	::Common::SrtBatchCompare::Result CompareSrtBacking(
 	        const ::Common::SrtBatchCompare::Plan& plan,std::span<const uint8_t> expected) {
 		return m_backing->CompareSrtBacking(plan,expected);
-	}
-	bool ReadDirectSrtBacking(const ::Common::DirectSrtBatch::Plan& plan,
-	                          std::span<uint32_t> output) {
-		return m_backing->ReadDirectSrtBacking(plan,output);
 	}
 	bool TryReadBacking(uint64_t vaddr, void* data, uint64_t size) {
 		return m_backing->TryReadBacking(HostAddress(vaddr, size), data, size);

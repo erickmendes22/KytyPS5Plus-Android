@@ -3,7 +3,6 @@
 
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
 #include "common/srtBatchCompare.h"
-#include "common/directSrtBatch.h"
 
 #include <algorithm>
 #include <array>
@@ -87,8 +86,6 @@ struct SrtRuntime {
 	// Pure mixed-native trial; no placeholders in normal materialization.
 	bool (*can_native_word)(uint64_t) = nullptr;
 	std::vector<NativeSrtWord>* native_words = nullptr;
-	// Ordinary direct-only flat reads; no capture or strict reader may inherit it.
-	bool (*read_direct_batch)(const ::Common::DirectSrtBatch::Plan&,std::span<uint32_t>) = nullptr;
 };
 
 // Every input one resource materialization took from outside its plan, in order: guest memory
@@ -113,10 +110,6 @@ struct SrtReadLog {
 	std::vector<uint64_t> user_data_words; // bit i: user data word i was read
 	bool                  complete = true;  // false: too large to keep (nothing can be reused)
 	bool                  merge_adjacent = true; // exact replay preserves access boundaries
-	// Opt-in exact observed-key capture. The policy persists across Clear();
-	// each log starts with an empty observed mask.
-	bool                  capture_exact_user_data = false;
-	uint64_t              exact_user_data_mask = 0;
 	// Per kind: the entry a contiguous access extends (logging scratch).
 	std::array<uint32_t, 5> last_entry {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
 
@@ -289,7 +282,6 @@ private:
 	bool EvaluateSlot(uint32_t index, uint64_t& result, Compute&& compute);
 	bool EvaluateDirectAddress(const ResourcePlan::DirectAddressRead& direct, uint64_t& result);
 	bool CurrentDirectBase(const ResourcePlan::DirectAddressRead& direct, uint64_t& base) const;
-	bool RefreshDirectBatch(std::vector<uint32_t>& flat);
 	size_t RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot, size_t count, size_t& attempted);
 	bool ReadRawAddress(uint64_t base, uint64_t address, bool vector, uint64_t& result);
 	bool Arg(const Inst& inst, size_t index, uint64_t& result);

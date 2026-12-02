@@ -1247,20 +1247,18 @@ static bool ProveSrtCleanPage(Graphics::RenderContext& renderer, uint64_t addres
     const auto page = address & ~(Page-1);
     auto& buffers = renderer.GetBufferCache();
     auto& images = renderer.GetTextureCache();
-    static const bool local_epochs = Graphics::BufferCache::LocalDirtyProofEnabled();
-    const auto buffer_epoch = [&] { return local_epochs ? buffers.DirtyProofEpoch(page) : buffers.DirtyTopologyEpoch(); };
-    const auto be = buffer_epoch();
+    const auto be = buffers.DirtyTopologyEpoch();
     const auto ie = images.ImageRegistrationEpoch();
     static thread_local Graphics::SrtCleanPageProof proof;
     if (!proof.Prove(page, be, ie, [&] {
         return IsGpuAddressRange(page, Page) && !buffers.HasGpuDirtyBytes(page, Page) &&
             !images.HasCachedImageOverlap(page, Page) &&
-            be == buffer_epoch() && ie == images.ImageRegistrationEpoch();
+            be == buffers.DirtyTopologyEpoch() && ie == images.ImageRegistrationEpoch();
     })) return false;
     // No queued publication may masquerade as clean backing. Keep the
     // original mapping proof and don't reuse a proof across a topology change.
     if (buffers.HasPendingBackingPublication(address, size) ||
-        be != buffer_epoch() || ie != images.ImageRegistrationEpoch()) return false;
+        be != buffers.DirtyTopologyEpoch() || ie != images.ImageRegistrationEpoch()) return false;
     return true;
 }
 
@@ -1429,36 +1427,6 @@ bool TryReadCleanShaderResourceRunBacking(uint64_t vaddr, void* data, uint64_t s
     if(!unchanged())return Result::Refused;
     const auto result=g_guest_address_space->CompareSrtBacking(plan,expected);
     return unchanged()?result:Result::Refused;
-}
-
-bool ReadDirectShaderResourceBatch(const ::Common::DirectSrtBatch::Plan& plan,
-                                   std::span<uint32_t> output) {
-    const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::CoherentRead);
-    if (!plan.Worthwhile() || plan.words > ::Common::DirectSrtBatch::MaxWords ||
-        plan.group_count > plan.words || output.size() != plan.words || !g_gpu_resources ||
-        !g_guest_address_space || !g_virtual_ranges || !Graphics::GuestGpu::IsGpuThread() ||
-        Graphics::GpuPipeline::Enabled() || Graphics::GpuPipeline::BackIfCreated()!=nullptr) return false;
-    auto& renderer=GetGpuResources();auto& buffers=renderer.GetBufferCache();
-    auto& images=renderer.GetTextureCache();
-    const auto generation=buffers.GpuDirtyGeneration();
-    const auto image_epoch=images.ImageRegistrationEpoch();
-    const auto mapping_epoch=g_virtual_ranges->MappingGeneration();
-    for (size_t i=0; i<plan.group_count; ++i) {
-        const auto& group=plan.groups[i];
-        uint64_t address=0;
-        if (!group.bytes || group.bytes>4096u ||
-            !Kernel::AddressFold::FoldSpan(group.address,group.bytes,&address) ||
-            !IsGpuAddressRange(address,group.bytes) || (address&4095u)+group.bytes>4096u ||
-            !IsMappedRange(group.address,group.bytes)) return false;
-        if (!ProveSrtCleanPage(renderer,address,group.bytes) &&
-            (buffers.HasGpuDirtyBytes(address,group.bytes) ||
-             buffers.HasPendingBackingPublication(address,group.bytes) ||
-             images.HasCachedImageOverlap(address,group.bytes))) return false;
-    }
-    const auto unchanged=[&]{return generation==buffers.GpuDirtyGeneration() &&
-        image_epoch==images.ImageRegistrationEpoch() && mapping_epoch==g_virtual_ranges->MappingGeneration();};
-    if (!unchanged()) return false;
-    return g_guest_address_space->ReadDirectSrtBacking(plan,output) && unchanged();
 }
 
 bool TryReadCompletedShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size) {

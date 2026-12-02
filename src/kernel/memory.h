@@ -4,7 +4,6 @@
 #include "common/abi.h"
 #include "common/common.h"
 #include "common/srtBatchCompare.h"
-#include "common/directSrtBatch.h"
 #include "common/virtualMemory.h"
 #include "kernel/addressLayout.h"
 
@@ -154,10 +153,6 @@ std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderWords(
 bool                   TryReadCleanShaderResourceRunBacking(uint64_t vaddr, void* data, uint64_t size);
 ::Common::SrtBatchCompare::Result CompareCleanShaderResourceBatch(
     const ::Common::SrtBatchCompare::Plan& plan,std::span<const uint8_t> expected);
-// Ordinary scalar-only pure read. Caller supplies scratch output and falls back
-// without using it on refusal.
-bool ReadDirectShaderResourceBatch(const ::Common::DirectSrtBatch::Plan& plan,
-                                  std::span<uint32_t> output);
 bool                   TryReadSparseBacking(uint64_t vaddr, void* data, uint64_t size);
 bool                   CopySparseMemory(uint64_t vaddr, void* data, uint64_t size);
 [[nodiscard]] uint64_t ClampRangeSize(uint64_t vaddr, uint64_t size);

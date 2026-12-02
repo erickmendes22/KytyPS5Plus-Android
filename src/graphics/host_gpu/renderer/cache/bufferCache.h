@@ -17,8 +17,6 @@
 #include "graphics/host_gpu/renderer/pipeline/walkReader.h"
 #include "graphics/host_gpu/renderer/demonsIndirectWitnessPolicy.h"
 #include "graphics/host_gpu/renderer/demonsReadbackLead.h"
-#include "graphics/host_gpu/renderer/ExactWriterTickMap.h"
-#include "graphics/host_gpu/renderer/LocalDirtyProofEpoch.h"
 
 #include <atomic>
 #include <map>
@@ -171,8 +169,6 @@ public:
 	[[nodiscard]] uint64_t UnregisterEpoch() const noexcept { return m_unregister_epoch; }
 	// Globally unique proof epoch, invalidated by every dirty-range expansion.
 	[[nodiscard]] uint64_t DirtyTopologyEpoch() const { return m_dirty_gap_epoch.load(std::memory_order_acquire); }
-	[[nodiscard]] static bool LocalDirtyProofEnabled();
-	[[nodiscard]] uint64_t DirtyProofEpoch(uint64_t page) const { return m_local_dirty_epoch.ForPage(page); }
 	[[nodiscard]] uint64_t GpuDirtyGeneration() const {
 		return m_gpu_dirty_generation.load(std::memory_order_acquire);
 	}
@@ -337,7 +333,6 @@ private:
 	// m_gpu_modified_mutex; distinct from the existing write generation.
 	inline static std::atomic<uint64_t>                s_dirty_gap_epoch {1};
 	std::atomic<uint64_t> m_dirty_gap_epoch {s_dirty_gap_epoch.fetch_add(1, std::memory_order_relaxed)};
-	LocalDirtyProofEpoch m_local_dirty_epoch {m_dirty_gap_epoch.load(std::memory_order_relaxed)};
 	std::atomic<uint64_t>                             m_gpu_dirty_generation {0};
 	mutable std::shared_mutex                         m_gpu_modified_mutex;
 	struct BackingPublication {
@@ -395,7 +390,6 @@ private:
 	bool                                       m_targeted_readback = false;
 	bool                                       m_track_writers     = false;
 	std::map<uint64_t, WriteTick>              m_write_ticks;
-	CompletedWriterPrune                        m_writer_prune;
 	std::vector<std::pair<uint64_t, uint64_t>> m_probe_ray_ranges;
 	std::unordered_map<uint64_t, ProbeRayWrite> m_probe_ray_writes;
 	std::array<ProbeRayWrite,4096> m_probe_ray_transfers {};

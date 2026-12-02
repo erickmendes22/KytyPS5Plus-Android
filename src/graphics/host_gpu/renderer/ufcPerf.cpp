@@ -193,7 +193,7 @@ static void ReportDsCosts(int64_t now) {
         "srt_exact_writer_wait", "unique_image_owner", "memo_completed_reads", "native_srt_snapshots",
         "srt_invariant_guards_elided", "srt_indirect_fills_elided", "srt_clean_page_proofs",
         "srt_counter_gate_admitted", "srt_counter_gate_refused", "srt_batch_comparisons",
-        "srt_batch_parts", "srt_batch_groups", "srt_batch_refused", "srt_direct_batch_attempts", "srt_direct_batch_admitted", "srt_direct_batch_words", "srt_direct_batch_groups"};
+        "srt_batch_parts", "srt_batch_groups", "srt_batch_refused"};
     static_assert(fast_names.size() == static_cast<size_t>(FastPath::Count));
     std::string fast_paths;
     for (size_t i = 0; i < fast_names.size(); ++i)

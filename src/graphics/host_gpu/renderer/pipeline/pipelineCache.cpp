@@ -624,7 +624,7 @@ struct PipelineCache::ProgramCache {
 			trial.read_memory=State::Read;trial.read_specialization_memory=State::Read;
 			trial.read_clean_memory=State::Read;trial.read_branch_memory=State::Branch;
 			trial.current_resource_branch=&state.current_branch;
-			trial.read_clean_run=nullptr;trial.read_scalar_run=nullptr;trial.compare_clean_batch=nullptr;trial.read_direct_batch=nullptr;
+			trial.read_clean_run=nullptr;trial.read_scalar_run=nullptr;trial.compare_clean_batch=nullptr;
 			trial.read_completed_ordinary=nullptr;trial.capture_native_srt=nullptr;
 			trial.native_words=nullptr;trial.can_native_word=nullptr;
 			trial.elide_invariant_guards=false;
@@ -717,7 +717,7 @@ struct PipelineCache::ProgramCache {
             auto trial=runtime;trial.userdata=&state;
 			trial.read_memory=read;trial.read_specialization_memory=strict;
 			trial.read_branch_memory=strict;trial.read_clean_memory=strict;
-			trial.read_clean_run=nullptr;trial.read_scalar_run=nullptr;trial.compare_clean_batch=nullptr;trial.read_direct_batch=nullptr;
+			trial.read_clean_run=nullptr;trial.read_scalar_run=nullptr;trial.compare_clean_batch=nullptr;
 			trial.capture_native_srt=nullptr;trial.read_completed_ordinary=nullptr;
 			trial.elide_invariant_guards=false;
 			std::vector<NativeSrtWord> words;
@@ -1302,10 +1302,6 @@ struct PipelineCache::ProgramCache {
                 const char* v=std::getenv("KYTY_DS_SRT_BATCH_COMPARE");return !v||std::strcmp(v,"1")==0;
             }();
             if(batch_replay&&!diagnostic)runtime.compare_clean_batch=Libs::LibKernel::Memory::CompareCleanShaderResourceBatch;
-            static const bool direct_batch=[] {
-                const char* v=std::getenv("KYTY_DS_SRT_DIRECT_BATCH");return v&&std::strcmp(v,"1")==0;
-            }();
-            if(direct_batch&&!diagnostic)runtime.read_direct_batch=Libs::LibKernel::Memory::ReadDirectShaderResourceBatch;
             runtime.read_clean_run = +[](void*, uint64_t addr, std::span<uint32_t> words) {
                 return !words.empty() && Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(
                     addr, words.data(), words.size_bytes());
