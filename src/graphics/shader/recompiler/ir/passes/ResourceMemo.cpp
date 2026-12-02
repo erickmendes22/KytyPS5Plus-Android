@@ -347,9 +347,14 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		const char* v = std::getenv("KYTY_DS_SRT_EXACT_BUFFER_REBASE");
 		return v && v[0] == '1' && v[1] == '\0';
 	}();
+	static const bool exact_root_replay = [] {
+		const char* v = std::getenv("KYTY_DS_SRT_ROOT_REPLAY");
+		return v && v[0] == '1' && v[1] == '\0';
+	}();
 	if (!m_classified || rebase != m_rebase || exact != m_exact) {
 		m_classes    = rebase ? ClassifyUserData(plan) : UserDataClasses {};
 		if (exact && exact_buffer_rebase) m_exact_buffer_bases.Compile(plan);
+		if (exact && exact_root_replay) m_exact_root.Compile(plan);
 		m_classified = true;
 		m_rebase     = rebase;
 		m_exact      = exact;
@@ -392,18 +397,23 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		const auto used = plan.resource_user_data_mask & present;
 		if (used != present) user_data_mask = used;
 	}
-	const bool base_rebase = exact && exact_buffer_rebase && runtime.project_exact_user_data &&
+	const auto root_base = exact && exact_root_replay && runtime.project_exact_user_data &&
+	    runtime.read_memory != nullptr && runtime.compare_clean_batch != nullptr
+	    ? m_exact_root.Base(runtime.user_data) : uint64_t{0};
+	const bool root_rebase = root_base != 0;
+	const bool base_rebase = !root_rebase && exact && exact_buffer_rebase && runtime.project_exact_user_data &&
 	    runtime.read_memory != nullptr && m_exact_buffer_bases.EnabledFor(runtime.user_data);
-	if (base_rebase) {
+	if (base_rebase || root_rebase) {
 		const auto present = (uint64_t{1} << runtime.user_data.size()) - 1u;
-		user_data_mask = (user_data_mask & present) & ~m_exact_buffer_bases.Mask();
+		user_data_mask = (user_data_mask & present) &
+		    ~(root_rebase ? m_exact_root.Mask() : m_exact_buffer_bases.Mask());
 	}
 	// Don't replay a snapshot/validation log made with a different host-only
 	// fill or control-dependency policy (direct and indirect can share a shader).
 	const uint32_t materialize_policy =
 	    (runtime.elide_invariant_guards && !plan.control_flow.empty() ? 1u : 0u) |
 	    (runtime.skip_uniform_fill && plan.uniform_fill.fill.words ? 2u : 0u) |
-	    (base_rebase ? 4u : 0u);
+	    (base_rebase ? 4u : 0u) | (root_rebase ? 8u : 0u);
 	const ExactMemoKey exact_key {runtime.user_data, runtime.shader_base,
 	                             plan.resource_uses_dispatch_counts ? runtime.indirect_args_address : 0u,
 	                             plan.resource_uses_dispatch_counts ? runtime.workgroup_counts : std::span<const uint32_t>{},
@@ -432,13 +442,28 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		}
 		// Compile validation only on the first matching key that reads memory.
 		const bool memory_free = entry.log.complete && entry.log.entries.empty();
-		if (!memory_free && exact && runtime.read_clean_run != nullptr && !entry.clean_replay.compiled)
+		if (!memory_free && exact && (root_rebase || runtime.read_clean_run != nullptr) && !entry.clean_replay.compiled)
 			entry.clean_replay.Compile(entry.log);
 		bool refused = false;
 		const bool bases_valid = !base_rebase ||
 		    m_exact_buffer_bases.Validate(entry.snapshot, runtime.user_data);
-		if (bases_valid && (memory_free || SrtReadLogMatches(entry.log, runtime, &entry.clean_replay,
-		                                    exact_key.IsProjected() ? &refused : nullptr))) {
+		bool log_matches = false;
+		const bool relocated = root_rebase && entry.root_base != root_base;
+		if (bases_valid) {
+			if (relocated) {
+				// Only the pure batch callback can validate a shifted log. Never
+				// fall through to the old addresses on a refusal or mismatch.
+				if (m_exact_root.Relocate(entry.clean_replay.batch, entry.root_base, root_base, m_relocated_batch)) {
+					const auto result = runtime.compare_clean_batch(m_relocated_batch, entry.log.values);
+					log_matches = result == ::Common::SrtBatchCompare::Result::Equal;
+					refused = result == ::Common::SrtBatchCompare::Result::Refused;
+				}
+			} else {
+				log_matches = memory_free || SrtReadLogMatches(entry.log, runtime, &entry.clean_replay,
+				                                             exact_key.IsProjected() ? &refused : nullptr);
+			}
+		}
+		if (log_matches) {
 			entry.clean_refusals = 0;
 			if (!matches_retained_key) {
 				snapshot       = entry.snapshot;
@@ -449,7 +474,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 				snapshot.user_data.assign(runtime.user_data.begin(), runtime.user_data.end());
 			const auto rebased = base_rebase
 			    ? (m_exact_buffer_bases.Apply(snapshot, runtime.user_data) ? RebaseResult::Patched : RebaseResult::Same)
-			    : exact ? RebaseResult::Same : Rebase(plan, runtime, entry, snapshot);
+			    : exact ? (relocated ? RebaseResult::Patched : RebaseResult::Same) : Rebase(plan, runtime, entry, snapshot);
 			if (rebased != RebaseResult::Failed) {
 				if (retain) m_retained_slot = slot;
 				if (matches_retained_key) Bump(g_retained);
@@ -509,7 +534,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		ok = MaterializeResources(plan, scope.Runtime(), snapshot, specialization);
 	}
 	if (!ok) return false;
-	if (!m_log.complete) {
+	if (!m_log.complete || (root_rebase && !m_exact_root.LogEligible(m_log, snapshot, root_base))) {
 		if (slot != NoSlot) Forget(slot);
 		return true;
 	}
@@ -538,6 +563,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	}
 	auto& entry = m_entries[slot];
 	entry.hash  = m_hash;
+	entry.root_base = root_base;
 	if (!keep_exact_key) entry.key = m_key;
 	// Changed bytes can keep precisely the same ordered access structure.
     // Reuse only that structure; the swapped log contains all current values.
