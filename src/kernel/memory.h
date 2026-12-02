@@ -4,7 +4,6 @@
 #include "common/abi.h"
 #include "common/common.h"
 #include "common/srtBatchCompare.h"
-#include "graphics/host_gpu/renderer/ProducerSamplerDomain.h"
 #include "common/virtualMemory.h"
 #include "kernel/addressLayout.h"
 
@@ -146,7 +145,6 @@ bool                   TryReadMixedShaderResourceBacking(uint64_t vaddr, void* d
 bool GetShaderResourceMappingStamp(uint64_t& backing,uint64_t& virtual_mapping);
 std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderTable(uint64_t vaddr, uint64_t size);
 bool CanCaptureNativeShaderWord(uint64_t address);
-bool GetProducerSamplerMirror(uint64_t address, Graphics::ProducerSamplerDomain::Samplers& output);
 const char* DeferredDsCounterRefusal(const Graphics::ShaderRecompiler::IR::CompiledShaderInfo& program,
     const Graphics::ShaderRecompiler::IR::ResourceSnapshot& snapshot,uint64_t counter);
 std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderWords(

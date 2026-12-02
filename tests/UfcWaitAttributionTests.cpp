@@ -226,10 +226,20 @@ void DownloadOpcodes() {
     }
     Common::PerfStats::SetPm4Opcode(0x35u);
     { Common::PerfStats::ScopedTraceSite desc("desc"); Add(Site::TimelineWait, 70, {WaitCause::Download}); }
+    Common::PerfStats::SetPm4Opcode(0x15u);
+    { Common::PerfStats::ScopedTraceSite srt("srt"); Add(Site::TimelineWait, 130, {WaitCause::Download}); }
+    Add(Site::TimelineWait,150,{WaitCause::WriteFault});
+    Common::PerfStats::SetPm4Opcode(0x25u);
+    { Common::PerfStats::ScopedTraceSite srt("srt-clean"); Add(Site::TimelineWait, 140, {WaitCause::Download}); }
+    Add(Site::TimelineWait,160,{WaitCause::ReadFault});
     const auto sites = TakeWaitAttribution();
-    Equal(sites.srt_wait_sites[0][static_cast<size_t>(SrtWaitSite::Branch)], 1, 110, "branch split wrong");
-    Equal(sites.srt_wait_sites[0][static_cast<size_t>(SrtWaitSite::DispatchArgs)], 1, 90, "dispatch args split wrong");
-    Equal(sites.srt_wait_sites[2][static_cast<size_t>(SrtWaitSite::Descriptor)], 1, 70, "draw descriptor split wrong");
+    Equal(sites.srt_wait_sites[0x15][static_cast<size_t>(SrtWaitSite::Scalar)],1,130,"direct compute attribution lost");
+    Equal(sites.srt_wait_sites[0x25][static_cast<size_t>(SrtWaitSite::CleanScalar)],1,140,"draw attribution lost");
+    Equal(sites.write_faults_by_reader[0x15],1,150,"write fault attribution lost");
+    Equal(sites.read_faults_by_reader[0x25],1,160,"read fault attribution lost");
+    Equal(sites.srt_wait_sites[0x16][static_cast<size_t>(SrtWaitSite::Branch)], 1, 110, "branch split wrong");
+    Equal(sites.srt_wait_sites[0x16][static_cast<size_t>(SrtWaitSite::DispatchArgs)], 1, 90, "dispatch args split wrong");
+    Equal(sites.srt_wait_sites[0x35][static_cast<size_t>(SrtWaitSite::Descriptor)], 1, 70, "draw descriptor split wrong");
     Equal(sites.srt_slow_reads[0].value, 2, 5'000'000, "slow read aggregation wrong");
     Check(sites.srt_slow_reads[0].exact_writer == 11 && sites.srt_slow_reads[0].page_writer == 12,
           "slow writer tick record wrong");
@@ -243,6 +253,8 @@ void DownloadOpcodes() {
     Check(reset.readback_lead_submits == 0, "early submits did not reset");
     for (const auto& op: reset.srt_wait_sites) for (const auto& site: op) Equal(site, 0, 0, "site did not reset");
     for (const auto& read: reset.srt_slow_reads) Equal(read.value, 0, 0, "slow read did not reset");
+    for(const auto& read:reset.read_faults_by_reader)Equal(read,0,0,"read fault did not reset");
+    for(const auto& write:reset.write_faults_by_reader)Equal(write,0,0,"write fault did not reset");
 }
 }
 

@@ -50,12 +50,13 @@ std::array<std::atomic<uint64_t>, 256> g_pm4_opcode_samples {};
 std::array<AtomicWaitValue, 256> g_cpu_by_opcode {};
 thread_local int g_download_reader = -1;
 std::array<AtomicWaitValue, 259> g_downloads_by_opcode {};
+std::array<AtomicWaitValue,259> g_read_faults_by_reader {},g_write_faults_by_reader {};
 std::array<AtomicWaitValue, static_cast<size_t>(DownloadOrigin::Count)> g_indirect_download_origins {};
 AtomicWaitValue g_indirect_download_current_submit {};
 std::atomic<uint64_t> g_readback_lead_submits {};
 std::array<std::array<AtomicWaitValue, static_cast<size_t>(SrtWaitSite::Count)>, SrtDownloadOpcodes.size()> g_srt_wait_sites {};
 std::mutex g_srt_slow_mutex;
-std::array<SrtSlowRead, 32> g_srt_slow_reads {};
+std::array<SrtSlowRead, 128> g_srt_slow_reads {};
 WaitValue g_srt_slow_overflow {};
 std::atomic<int64_t> g_last{0};
 int64_t NowNs() {
@@ -246,9 +247,7 @@ constexpr std::array srt_site_names{"other", "branch", "dispatch_args", "desc", 
     "key_count", "srt", "srt_clean", "fill", "materialize"};
 static_assert(srt_site_names.size() == static_cast<size_t>(SrtWaitSite::Count));
 int SrtOpcodeSlot(uint32_t opcode) {
-    for (size_t i=0; i<SrtDownloadOpcodes.size(); ++i)
-        if (opcode == SrtDownloadOpcodes[i]) return static_cast<int>(i);
-    return -1;
+    return opcode<SrtDownloadOpcodes.size()?static_cast<int>(opcode):-1;
 }
 SrtWaitSite CurrentSrtWaitSite() {
     const auto* site = Common::PerfStats::CurrentTraceSite();
@@ -269,6 +268,7 @@ void NoteSrtSlowRead(uint32_t opcode, uint64_t address, uint64_t bytes, uint64_t
     if (elapsed_ns < 1'000'000 || !ProfileSrtDownload(opcode)) return;
     const auto shader = Common::PerfStats::CurrentTraceShader();
     const auto site = CurrentSrtWaitSite();
+    if(site==SrtWaitSite::Scalar && opcode<256u)DemonsSrtHot::ObserveSlowScalar(shader,bytes);
     if(auto* r=DemonsSrtHot::Observe(shader,address,bytes)){
         Log::WriteToConsoleAndLog(fmt::format(
             "[DS_SRT_WRITER] reader={:016x} address=0x{:x} exact_tick={} candidate={:016x} candidate_tick={} begin=0x{:x} size={} ambiguous={}\n",
@@ -309,6 +309,15 @@ void Add(Site site, uint64_t ns, WaitTag wait) {
         auto& bucket = g_waits[static_cast<size_t>(family)][static_cast<size_t>(cause)][current];
         bucket.count.fetch_add(1, std::memory_order_relaxed);
         bucket.ns.fetch_add(ns, std::memory_order_relaxed);
+        if(family==WaitFamily::Timeline && DownloadAttributionEnabled() &&
+           (cause==WaitCause::ReadFault || cause==WaitCause::WriteFault)) {
+            const auto reader=g_download_reader>=0?static_cast<unsigned>(g_download_reader):
+                (Common::PerfStats::CurrentPm4Opcode()&0xffu);
+            auto& fault=cause==WaitCause::ReadFault?g_read_faults_by_reader[reader]:
+                g_write_faults_by_reader[reader];
+            fault.count.fetch_add(1,std::memory_order_relaxed);
+            fault.ns.fetch_add(ns,std::memory_order_relaxed);
+        }
         if (family == WaitFamily::Timeline && cause == WaitCause::Download && DownloadAttributionEnabled()) {
             // Zero includes callers outside PM4 and cases without live opcode context.
             const auto reader = g_download_reader >= 0 ? static_cast<unsigned>(g_download_reader) :
@@ -343,6 +352,8 @@ WaitSnapshot TakeWaitAttribution() {
         for (size_t op = 0; op < g_downloads_by_opcode.size(); ++op) {
             snapshot.downloads_by_opcode[op] = {g_downloads_by_opcode[op].count.exchange(0),
                                                 g_downloads_by_opcode[op].ns.exchange(0)};
+            snapshot.read_faults_by_reader[op]={g_read_faults_by_reader[op].count.exchange(0),g_read_faults_by_reader[op].ns.exchange(0)};
+            snapshot.write_faults_by_reader[op]={g_write_faults_by_reader[op].count.exchange(0),g_write_faults_by_reader[op].ns.exchange(0)};
         }
     }
     for (size_t origin = 0; origin < g_indirect_download_origins.size(); ++origin) {
@@ -412,6 +423,12 @@ std::string FormatWaitAttribution(const WaitSnapshot& snapshot, double seconds) 
             line += fmt::format(" download_{}={}/{}", readers[op - 256], bucket.ns, bucket.count);
         }
     }
+    for(size_t reader=0;reader<snapshot.read_faults_by_reader.size();++reader) {
+        const auto& read=snapshot.read_faults_by_reader[reader];
+        const auto& write=snapshot.write_faults_by_reader[reader];
+        if(read.count||read.ns)line+=fmt::format(" read_fault_reader_{:x}={}/{}",reader,read.ns,read.count);
+        if(write.count||write.ns)line+=fmt::format(" write_fault_reader_{:x}={}/{}",reader,write.ns,write.count);
+    }
     constexpr std::array origins {"other", "srt_scalar", "srt_publish"};
     for (size_t i = 0; i < origins.size(); ++i) {
         const auto& bucket = snapshot.indirect_download_origins[i];
@@ -430,7 +447,20 @@ std::string FormatWaitAttribution(const WaitSnapshot& snapshot, double seconds) 
         }
     auto slow = snapshot.srt_slow_reads;
     std::sort(slow.begin(), slow.end(), [](const auto& a, const auto& b) { return a.value.ns > b.value.ns; });
-    for (size_t i=0; i<8 && slow[i].value.count; ++i) {
+    // Include the largest record per reader before filling the remaining
+    // report with the largest records overall; one busy opcode cannot hide all others.
+    std::array<bool,SrtDownloadOpcodes.size()> seen{};
+    std::array<bool,128> selected{};
+    size_t emitted=0;
+    for(size_t i=0;i<slow.size()&&slow[i].value.count;++i) {
+        if(slow[i].opcode>=seen.size()||seen[slow[i].opcode])continue;
+        seen[slow[i].opcode]=true;selected[i]=true;++emitted;
+    }
+    for(size_t i=0;i<slow.size()&&slow[i].value.count&&emitted<12;++i) {
+        if(!selected[i]){selected[i]=true;++emitted;}
+    }
+    for (size_t i=0; i<slow.size() && slow[i].value.count; ++i) {
+        if(!selected[i])continue;
         const auto& r = slow[i];
         line += fmt::format(" hot{:02x}={}:0x{:016x}:0x{:x}:{}:{}:{}:{}:{}/{}",
             r.opcode, srt_site_names[static_cast<size_t>(r.site)], r.shader, r.address, r.bytes,

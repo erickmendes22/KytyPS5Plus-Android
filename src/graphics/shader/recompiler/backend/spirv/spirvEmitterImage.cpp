@@ -822,29 +822,7 @@ std::array<ImageSampler, 2> LoadImageSamplers(ValueEmitContext& ctx, const IR::I
 		}
 		uint32_t array_index = 0;
 		const auto& candidates = samplers[index].indirect_resources;
-		if (!candidates.empty() && samplers[index].producer_buffer!=UINT32_MAX) {
-            // Compare the complete live S# against the producer's exact domain.
-            // The last candidate is the exhaustive complement of the preceding
-            // comparisons; it is not an approximate or default sampler.
-            const auto& resource=samplers[index];
-            std::array<uint32_t,4> actual{};
-            for(uint32_t w=0;w<4;++w)actual[w]=LoadProducerSamplerWord(state,resource.producer_buffer,w);
-            array_index=ConstantU32(state,candidates.back());
-            for(uint32_t c=0;c+1<candidates.size();++c) {
-                auto equal=ConstantBool(state,true);
-                for(uint32_t w=0;w<4;++w) {
-                    auto ptr=state.builder.AllocateId();
-                    state.builder.AddFunction(spv::OpAccessChain,TypeStorageBufferElementPointer(state),
-                        ptr,state.flattened_srt_variable,ConstantU32(state,0u),
-                        ConstantU32(state,resource.indirect_mapping_offset+4*c+w));
-                    auto word=state.builder.AllocateId();
-                    state.builder.AddFunction(spv::OpLoad,TypeU32(state),word,ptr);
-                    equal=Binary(state,spv::OpLogicalAnd,TypeBool(state),equal,
-                        Binary(state,spv::OpIEqual,TypeBool(state),actual[w],word));
-                }
-                array_index=Select(state,TypeU32(state),equal,ConstantU32(state,candidates[c]),array_index);
-            }
-        } else if (!candidates.empty()) {
+		if (!candidates.empty()) {
 			const auto* handle = inst.Arg(1).ResolveInstruction();
 			if (handle == nullptr || handle->GetOpcode() != IR::ValueOpcode::GetSamplerResource)
 				ctx.Fail(inst, "has invalid finite sampler key provenance");

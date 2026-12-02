@@ -2361,11 +2361,6 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 	const bool use_coherent_slots = ordered_flat && m_program.srt_has_nested_address &&
 	                                m_runtime.read_clean_memory != nullptr &&
 	                                m_runtime.read_memory != nullptr && m_active_mask.IsEmpty();
-	const auto is_producer_word = [&](uint32_t slot) {
-        return m_runtime.producer_sampler_uses && m_runtime.get_producer_sampler_mirror &&
-            slot < m_program.producer_sampler_slot_owner.size() &&
-            m_program.producer_sampler_slot_owner[slot]!=UINT32_MAX;
-    };
 	const auto refresh = [&](uint32_t slot) {
 		if (slot >= m_program.srt_reads.size()) return false;
 		const auto& read = m_program.srt_reads[slot];
@@ -2381,35 +2376,6 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 		auto& evaluator = clean ? *m_clean_evaluator : *this;
 		const ScopedSpecializationSite site(clean ? "srt-clean" : "srt");
 		if (read.flat_offset >= flat.size()) return false;
-        if(!clean && is_producer_word(slot)) {
-            const auto sampler=m_program.producer_sampler_slot_owner[slot];
-            auto& use=m_runtime.producer_sampler_uses->at(sampler);
-            if(!use.examined) {
-                use.examined=true;
-                const auto first=m_program.producer_sampler_slots[sampler][0];
-                const auto& direct=m_program.srt_direct_reads[first];
-                uint64_t base=0,lo=0,hi=0,address=0;
-                bool have_base=CurrentDirectBase(direct,base);
-                if(!have_base && EvaluateWide(direct.low,lo) && EvaluateWide(direct.high,hi)) {
-                    base=((hi<<32u)|static_cast<uint32_t>(lo))&AddressMask;
-                    have_base=true;
-                }
-                if(have_base && base>=GUEST_MEMORY_MIN &&
-                    AddSignedAddress(base&~uint64_t{3},direct.relative,address) &&
-                    m_runtime.mapped && m_runtime.mapped(address,16) &&
-                    m_runtime.get_producer_sampler_mirror(address,use.descriptors)) {
-                    use.address=address;
-                } else use.descriptors.clear();
-            }
-            if(!use.descriptors.empty()) {
-                // The host graph proved these words have no CPU consumer.
-                // The specialized shader reads them from the native producer.
-                // A value-less native binding must never enter CPU memo replay.
-                if(t_read_log)t_read_log->complete=false;
-                flat[read.flat_offset]=0;
-                return true;
-            }
-        }
 		if (!clean && m_runtime.native_words && m_runtime.can_native_word &&
 		    slot < m_program.srt_native_leaf_slots.size() && m_program.srt_native_leaf_slots[slot]) {
 			const auto& direct=m_program.srt_direct_reads[slot];
@@ -2424,7 +2390,15 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 				auto& words=*m_runtime.native_words;
 				const auto prior=std::ranges::find_if(words,[&](const auto& w){return w.slot==slot;});
 				if(prior!=words.end()) {if(prior->address!=address)return false;}
-				else {if(words.size()==DemonsMixedSrt::MaxWords)return false;words.push_back({address,slot});}
+				else if(words.size()==DemonsMixedSrt::MaxWords) {
+                    // The real snapshot capacity is exhausted. Read this leaf
+                    // in its original position, rather than abandoning the walk.
+                    if(!m_runtime.capture_mixed_srt)return false;
+                    return evaluator.EvaluateWide(read.value,base,&direct) &&
+                        (flat[read.flat_offset]=static_cast<uint32_t>(base),true);
+                } else words.push_back({address,slot});
+                // A native snapshot never constitutes a CPU value witness.
+                if(t_read_log)t_read_log->complete=false;
 				SrtReadCapture::ObserveOrdinaryRead(m_runtime,address,4);
 				flat[read.flat_offset]=0; // staging only; must be replaced by GPU copy
 				return true;
@@ -2457,18 +2431,13 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 		size_t clean_until = 0;
 		for (size_t i = 0; i < count;) {
 			const uint32_t slot = slot_at(i);
-            if(is_producer_word(slot)) {
-                if(!refresh(slot))return false;
-                ++i;
-                continue;
-            }
 			if (i >= clean_until && m_runtime.read_clean_run && m_runtime.mapped &&
 			    slot < m_program.srt_direct_reads.size()) {
 				const auto& first = m_program.srt_direct_reads[slot];
 				if (first.clean_run_length > first.run_length) {
 					const auto bound = std::min<size_t>(first.clean_run_length, count - i);
 					size_t consecutive = 0;
-					while (consecutive < bound && slot_at(i + consecutive) == slot + consecutive && !is_producer_word(slot+static_cast<uint32_t>(consecutive))) ++consecutive;
+					while (consecutive < bound && slot_at(i + consecutive) == slot + consecutive) ++consecutive;
 					size_t attempted = 0;
 					const auto refreshed = RefreshCleanRun(flat, slot, consecutive, attempted);
 					clean_until = i + attempted;
@@ -2484,7 +2453,7 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 					if (base >= GUEST_MEMORY_MIN && AddSignedAddress(base & ~uint64_t{3}, first.relative, addr)) {
 						const auto limit = std::min<size_t>({first.run_length, count - i,
 						                                    (4096 - (addr & 4095)) / 4});
-						for (; batch < limit && slot_at(i + batch) == slot + batch && !is_producer_word(slot+static_cast<uint32_t>(batch)); ++batch) {
+						for (; batch < limit && slot_at(i + batch) == slot + batch; ++batch) {
 							const auto index = m_program.srt_direct_reads[slot + batch].result_slot;
 							if (m_program.srt_reads[slot + batch].flat_offset >= flat.size() ||
 							    (index < m_context.values.size() &&

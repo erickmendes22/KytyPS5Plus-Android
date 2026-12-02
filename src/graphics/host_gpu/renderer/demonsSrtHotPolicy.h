@@ -4,15 +4,23 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <unordered_set>
 namespace Libs::Graphics::DemonsSrtHot {
 inline constexpr std::array<uint64_t,5> Consumers {
     0xdbdf1d552109bd9dull,0xd9a54cb7b549b1b9ull,0x1114dd977f3d0adbull,
     0xaff9c7ef505c6253ull,0x3265b01ed00a5c01ull
 };
-// The latest capture names this shader only by its 32-bit hash prefix.
-// This is an admission/diagnostic hint, never authority for a shader value.
-// Resource-plan leaf classification and current native ownership must still pass.
-inline constexpr bool LateScalarConsumer(uint64_t h){return (h>>32u)==0x87f8e2abull;}
+// Full hash recovered from the measured shader, not a prefix match.
+inline constexpr bool LateScalarConsumer(uint64_t h){return h==0x87f8e2aba008556dull;}
+// A measured slow scalar is a performance hint, not proof of a resource value.
+// Each eligible resource plan and each native owner are independently verified.
+inline thread_local std::unordered_set<uint64_t> slow_scalar_consumers;
+inline void ObserveSlowScalar(uint64_t shader,uint64_t bytes) {
+    if(shader && bytes==4)slow_scalar_consumers.insert(shader);
+}
+inline bool ObservedSlowScalar(uint64_t shader) {
+    return slow_scalar_consumers.contains(shader);
+}
 inline constexpr bool Consumer(uint64_t h){for(auto v:Consumers)if(v==h)return true;return LateScalarConsumer(h);}
 inline constexpr bool ScalarConsumer(uint64_t h){return Consumer(h)&&h!=Consumers[0];}
 inline bool Enabled(){static const bool enabled=[] {const char* v=std::getenv("KYTY_DS_PERF");return v&&std::strcmp(v,"1")==0;}();return enabled;}

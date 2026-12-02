@@ -691,15 +691,12 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
         // Clear all feature bits if limits are inadequate, to avoid a feature
         // without a valid table backend on drivers with small sampled limits.
         features12.runtimeDescriptorArray = VK_FALSE;
-        // Finite set-0 sampler arrays require only this core indexing feature.
-        // Do not disable it merely because the larger bindless table cannot fit.
-        features12.shaderSampledImageArrayNonUniformIndexing = supported_features12.shaderSampledImageArrayNonUniformIndexing;
+        features12.shaderSampledImageArrayNonUniformIndexing = VK_FALSE;
         features12.descriptorBindingPartiallyBound = VK_FALSE;
         features12.descriptorBindingSampledImageUpdateAfterBind = VK_FALSE;
         features12.descriptorBindingUpdateUnusedWhilePending = VK_FALSE;
 
     }
-    optional.sampled_image_array_non_uniform_indexing = features12.shaderSampledImageArrayNonUniformIndexing == VK_TRUE;
     LOGF("Vulkan bindless: requested=%d enabled=%d driver_capable=%d\\n",
          bindless_requested ? 1 : 0, graphics.bindless_enabled ? 1 : 0,
          graphics.bindless_capable ? 1 : 0);

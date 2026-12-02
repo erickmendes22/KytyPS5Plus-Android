@@ -320,18 +320,6 @@ MemoryResourceAccess PrepareMemoryResourceAccess(EmitterState& state, const IR::
 	}
 }
 
-uint32_t LoadProducerSamplerWord(EmitterState& state,uint32_t buffer,uint32_t word) {
-    IR::MemoryInfo mem{};
-    mem.kind=IR::ResourceKind::ScalarBuffer;
-    mem.resource=buffer;
-    auto access=PrepareMemoryResourceAccess(state,mem);
-    auto offset=Binary(state,spv::OpShiftRightLogical,TypeU32(state),access.byte_offset,ConstantU32(state,2u));
-    auto index=EmitAddU32(state,offset,ConstantU32(state,word));
-    auto ptr=EmitMemoryElementPointer(state,access,index);
-    auto result=state.builder.AllocateId();
-    state.builder.AddFunction(spv::OpLoad,TypeU32(state),result,ptr);
-    return result;
-}
 uint32_t EmitMemoryElementInBounds(EmitterState& state, const MemoryResourceAccess& access,
                                    uint32_t index) {
 	const auto in_bounds = state.builder.AllocateId();

@@ -3,7 +3,6 @@
 
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
 #include "common/srtBatchCompare.h"
-#include "graphics/host_gpu/renderer/ProducerSamplerDomain.h"
 
 #include <algorithm>
 #include <array>
@@ -42,12 +41,6 @@ using SrtThreadReader = bool (*)(void* userdata, uint64_t address, void* data, s
 
 // Reports whether [address, address + size) is mapped guest memory.
 using SrtAddressProbe = bool (*)(uint64_t address, uint64_t size);
-
-struct ProducerSamplerUse {
-    uint64_t address = 0;
-    bool examined = false;
-    ProducerSamplerDomain::Samplers descriptors;
-};
 
 struct SrtRuntime {
 	std::span<const uint32_t> user_data;
@@ -93,11 +86,10 @@ struct SrtRuntime {
 	// Pure mixed-native trial; no placeholders in normal materialization.
 	bool (*can_native_word)(uint64_t) = nullptr;
 	std::vector<NativeSrtWord>* native_words = nullptr;
-    // Direct native source binding, not a clean-only speculative walk.
-    bool (*get_producer_sampler_mirror)(uint64_t,ProducerSamplerDomain::Samplers&) = nullptr;
-    std::vector<ProducerSamplerUse>* producer_sampler_uses = nullptr;
-    // Limit of the actual enabled native descriptor set; zero means unavailable.
-    uint32_t producer_sampler_limit = 0;
+    // Finalize native leaves inside the authoritative walk, never in a second
+    // speculative materialization. The callback records no GPU work on failure.
+    std::shared_ptr<const NativeSrtSnapshot> (*capture_mixed_srt)(
+        std::span<const uint32_t>,std::span<const NativeSrtWord>) = nullptr;
 };
 
 // Every input one resource materialization took from outside its plan, in order: guest memory

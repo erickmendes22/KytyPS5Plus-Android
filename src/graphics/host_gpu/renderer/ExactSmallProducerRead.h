@@ -1,6 +1,5 @@
 #pragma once
 #include "ExactModuloCertificate.h"
-#include "ProducerSamplerDomain.h"
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -81,14 +80,6 @@ struct ReadRecord {
     ExactModuloCertificate::Proof proof{};
     std::array<uint32_t,MaxWords> source{};
     uint32_t successful_reads=0;
-    std::array<ProducerSamplerDomain::Samplers,ProducerSamplerDomain::SamplerOffsets.size()> sampler_mirrors{};
-    [[nodiscard]] std::span<const ProducerSamplerDomain::Descriptor> SamplerMirror(uint64_t address) const {
-        if(!writer || destination.bytes!=ProducerSamplerDomain::Words*4u || address<destination.address)return {};
-        const auto offset=address-destination.address;
-        for(size_t i=0;i<ProducerSamplerDomain::SamplerOffsets.size();++i)
-            if(offset==uint64_t{ProducerSamplerDomain::SamplerOffsets[i]}*4u)return sampler_mirrors[i];
-        return {};
-    }
     [[nodiscard]] bool Covers(uint64_t address, uint64_t bytes) const {
         return writer && bytes==4 && !(address&3u) && address>=destination.address &&
             address-destination.address<=destination.bytes-4 && successful_reads<64;
@@ -145,15 +136,6 @@ public:
         r.destination=shape.destination;r.mapping=mapping;r.writer=writer;r.unregister_epoch=unregister_epoch;
         r.proof=proof;r.successful_reads=0;
         std::copy(source.begin(),source.end(),r.source.begin());
-        // Mirror every complete S# possible for the bound input, once at the
-        // producer. The GPU still computes the actual output; no CPU result
-        // is substituted. This mirror is independent of the scalar-read budget.
-        for(size_t i=0;i<r.sampler_mirrors.size();++i) {
-            r.sampler_mirrors[i].clear();
-            if(shape.words==ProducerSamplerDomain::Words)
-                r.sampler_mirrors[i]=ProducerSamplerDomain::Mirror(source,
-                    ProducerSamplerDomain::Get(params[1],ProducerSamplerDomain::SamplerOffsets[i]));
-        }
         return true;
     }
     // Atomic result: a refused lane cannot leak a partial descriptor.
@@ -167,11 +149,6 @@ public:
         std::copy_n(values.begin(),output.size(),output.begin());
         ++record.successful_reads;
         return true;
-    }
-    [[nodiscard]] const ReadRecord* FindSamplerMirror(uint64_t address) const {
-        if(!Active())return nullptr;
-        for(const auto& r:m_entries)if(!r.SamplerMirror(address).empty())return &r;
-        return nullptr;
     }
     [[nodiscard]] ReadRecord* Find(uint64_t address,uint64_t bytes) {
         if(!Active())return nullptr;

@@ -20,7 +20,12 @@ int main() {
     assert(!CanRetryNative(8,true));
     assert(!CanRetryNative(0,true));
     namespace Hot = Libs::Graphics::DemonsSrtHot;
-    constexpr auto late = uint64_t{0x87f8e2ab12345678ull};
+    constexpr auto late = uint64_t{0x87f8e2aba008556dull};
+    static_assert(!Hot::LateScalarConsumer(0x87f8e2ab12345678ull));
+    assert(!Hot::ObservedSlowScalar(late));
+    Hot::ObserveSlowScalar(late,16);assert(!Hot::ObservedSlowScalar(late));
+    Hot::ObserveSlowScalar(late,4);assert(Hot::ObservedSlowScalar(late));
+    assert(!Hot::ObservedSlowScalar(late^1u));
     static_assert(Hot::LateScalarConsumer(late));
     static_assert(Hot::ScalarConsumer(late));
     static_assert(!Hot::LateScalarConsumer(late ^ (uint64_t{1} << 32)));

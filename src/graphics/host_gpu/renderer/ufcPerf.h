@@ -70,12 +70,16 @@ private:
     DownloadOrigin previous;
 };
 
-// Independent, continuous breakdown of the three dominant PM4 download readers.
+// Independent, continuous breakdown for every PM4 opcode and guest fault reader.
 enum class SrtWaitSite : uint8_t {
     Other, Branch, DispatchArgs, Descriptor, WrittenDescriptor, KeyCount,
     Scalar, CleanScalar, Fill, Materialize, Count
 };
-inline constexpr std::array<uint32_t, 3> SrtDownloadOpcodes{0x16u, 0x2du, 0x35u};
+inline constexpr auto SrtDownloadOpcodes=[] {
+    std::array<uint32_t,259> values{};
+    for(uint32_t i=0;i<values.size();++i)values[i]=i;
+    return values;
+}();
 struct SrtSlowRead {
     uint64_t shader=0, address=0, bytes=0, exact_writer=0, page_writer=0, current_tick=0;
     uint32_t opcode=0;
@@ -90,11 +94,12 @@ struct WaitSnapshot {
     std::array<WaitFamilySnapshot, static_cast<size_t>(WaitFamily::Count)> families {};
     // Subset of the timeline Download cause, collected only in attribution mode.
     std::array<WaitValue, 259> downloads_by_opcode {};
+    std::array<WaitValue, 259> read_faults_by_reader {}, write_faults_by_reader {};
     std::array<WaitValue, static_cast<size_t>(DownloadOrigin::Count)> indirect_download_origins {};
     WaitValue indirect_download_current_submit {};
     uint64_t readback_lead_submits = 0;
     std::array<std::array<WaitValue, static_cast<size_t>(SrtWaitSite::Count)>, SrtDownloadOpcodes.size()> srt_wait_sites {};
-    std::array<SrtSlowRead, 32> srt_slow_reads {};
+    std::array<SrtSlowRead, 128> srt_slow_reads {};
     WaitValue srt_slow_overflow {};
 };
 [[nodiscard]] WaitCause AttributeWait(Common::PerfStats::Wait caller,
