@@ -1284,16 +1284,30 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 		     "addr=0x%016" PRIx64 " size=0x%016" PRIx64 "\n",
 		     vaddr, size);
 	}
-	if (!is_write && !GuestGpu::IsGpuThread() && g_guest_read_wait.load(std::memory_order_relaxed)) {
-		// The download below waits for the bytes' GPU writer on the GPU thread, which then stops
-		// translating the guest's other command buffers for as long (~20 ms per fault on Astro
-		// Bot's 0x0555f41000). Wait for that writer here instead; the download then finds it
-		// complete. A newer writer in between is waited for again (or, after a few rounds, by
-		// the download as before).
+	// Independent opt-in: allow the faulting CPU writer to wait outside PM4 too.
+	// This is only a scheduling hint. The final synchronous callback below still
+	// finds the current owner, downloads every dirty byte, and claims the page
+	// for the CPU. Never grant write access during preflight.
+	static const bool guest_write_wait = [] {
+		const char* value = std::getenv("KYTY_DS_GUEST_WRITE_WAIT");
+		return value && value[0] == '1' && value[1] == '\0';
+	}();
+	if (!GuestGpu::IsGpuThread() &&
+	    (is_write ? guest_write_wait && m_targeted_readback :
+	                g_guest_read_wait.load(std::memory_order_relaxed))) {
+		// A newer writer in between is checked again. Bound the speculative
+		// waits and keep the original download as the authoritative fallback.
 		auto& gpu = m_scheduler.Context().GetGpu();
 		for (int round = 0; round < 3; ++round) {
 			uint64_t writer = 0;
-			gpu.SendCommandSync([this, vaddr, size, &writer] { writer = PrepareGuestRead(vaddr, size); });
+			gpu.SendCommandSync([this, vaddr, size, is_write, &writer] {
+				if (is_write) {
+					if (GpuPipeline::Enabled() || GpuPipeline::BackIfCreated() != nullptr ||
+					    !IsRegionRegistered(vaddr, size)) return;
+					StampPendingWrites();
+				}
+				writer = PrepareGuestRead(vaddr, size);
+			});
 			if (writer == 0) {
 				break;
 			}
