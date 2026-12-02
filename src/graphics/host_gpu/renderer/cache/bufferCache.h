@@ -17,6 +17,7 @@
 #include "graphics/host_gpu/renderer/pipeline/walkReader.h"
 #include "graphics/host_gpu/renderer/demonsIndirectWitnessPolicy.h"
 #include "graphics/host_gpu/renderer/demonsReadbackLead.h"
+#include "graphics/host_gpu/renderer/ExactWriterTickMap.h"
 
 #include <atomic>
 #include <map>
@@ -390,6 +391,7 @@ private:
 	bool                                       m_targeted_readback = false;
 	bool                                       m_track_writers     = false;
 	std::map<uint64_t, WriteTick>              m_write_ticks;
+	CompletedWriterPrune                        m_writer_prune;
 	std::vector<std::pair<uint64_t, uint64_t>> m_probe_ray_ranges;
 	std::unordered_map<uint64_t, ProbeRayWrite> m_probe_ray_writes;
 	std::array<ProbeRayWrite,4096> m_probe_ray_transfers {};
