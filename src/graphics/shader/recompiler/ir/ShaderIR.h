@@ -92,7 +92,8 @@ struct MemoryInfo {
 	}
 
     [[nodiscard]] bool SupportsIndirectFormattedLoad(ValueOpcode opcode) const {
-        if(!formatted || !IndirectFormattedPolicy::Shape(data_bits,component_count,data_dwords)) return false;
+        if(!formatted || component_index!=0u ||
+           !IndirectFormattedPolicy::Shape(data_bits,component_count,data_dwords)) return false;
         switch(opcode) {
             case ValueOpcode::LoadBufferU32: return data_dwords==1u;
             case ValueOpcode::LoadBufferU32x2: return data_dwords==2u;
@@ -102,7 +103,8 @@ struct MemoryInfo {
         }
     }
     [[nodiscard]] bool SupportsIndirectFormattedWrite(ValueOpcode opcode) const {
-        if(!formatted || !IndirectFormattedPolicy::Shape(data_bits,component_count,data_dwords)) return false;
+        if(!formatted || component_index!=0u ||
+           !IndirectFormattedPolicy::Shape(data_bits,component_count,data_dwords)) return false;
         switch(opcode) {
             case ValueOpcode::StoreBufferU32: return data_dwords==1u;
             case ValueOpcode::StoreBufferU32x2: return data_dwords==2u;
@@ -155,6 +157,27 @@ struct MemoryInfo {
 			default: return false;
 		}
 	}
+    // One capability contract for tracking, validation and SPIR-V emission.
+    // The extended policy is chosen at tracking time; validation checks the
+    // already classified IR, not the current environment variable.
+    [[nodiscard]] bool SupportsIndirectRead(ValueOpcode opcode, bool extended) const {
+        if (formatted) {
+            return (extended || (!typed && data_bits==32u && opcode==ValueOpcode::LoadBufferU32)) &&
+                   SupportsIndirectFormattedLoad(opcode);
+        }
+        return SupportsIndirectBufferLoad(opcode);
+    }
+
+    [[nodiscard]] bool SupportsIndirectWrite(ValueOpcode opcode, bool extended) const {
+        return formatted ? extended && SupportsIndirectFormattedWrite(opcode)
+                         : SupportsIndirectRawWrite(opcode);
+    }
+
+    [[nodiscard]] bool SupportsIndirectAccess(ValueOpcode opcode, bool extended,
+                                              bool bda_writes) const {
+        return SupportsIndirectRead(opcode,extended) ||
+               (bda_writes && SupportsIndirectWrite(opcode,extended));
+    }
 	bool operator==(const MemoryInfo& other) const = default;
 };
 
