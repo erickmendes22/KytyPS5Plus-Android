@@ -31,6 +31,20 @@ struct Plan {
     }
     bool Worthwhile() const { return words >= 8 && group_count <= words / 3; }
 };
+// The old walker already batches long monotone runs. Count an optimistic
+// lower bound on its calls (ignore page splits and refusals) and only attempt
+// the new path for fragmented reads. This is admission, not a coherence proof.
+template<class Read>
+bool HasFragmentedRuns(std::span<const Read> reads) {
+    if (reads.size() < 8 || reads.size() > MaxWords) return false;
+    size_t calls = 0;
+    for (size_t i = 0; i < reads.size();) {
+        const auto n = std::max<size_t>({1, reads[i].run_length, reads[i].clean_run_length});
+        i += std::min(n, reads.size()-i);
+        ++calls;
+    }
+    return calls >= (reads.size()+1)/2;
+}
 // Resolver is called under the backing-map lock. The result is scratch, so a
 // later refusal cannot expose partial output or change the evaluator's memo.
 template<class Resolve>
