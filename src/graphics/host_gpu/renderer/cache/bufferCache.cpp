@@ -659,6 +659,14 @@ bool ExactWriterTicksEnabled() {
 }
 } // namespace
 
+bool BufferCache::LocalDirtyProofEnabled() {
+    static const bool enabled = [] {
+        const char* v = std::getenv("KYTY_DS_SRT_LOCAL_DIRTY_EPOCH");
+        return v && v[0] == '1' && v[1] == '\0';
+    }();
+    return enabled;
+}
+
 void BufferCache::StampPendingWritesSlow() {
 	const auto tick = m_scheduler.CurrentTick();
 	for (const auto& [begin, end]: m_pending_writes) {
@@ -1895,8 +1903,11 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 	if (is_written) {
 		{
 			const std::unique_lock lock(m_gpu_modified_mutex);
-			if (m_gpu_modified_ranges.AddIfChanged(vaddr, size))
-				m_dirty_gap_epoch = s_dirty_gap_epoch.fetch_add(1, std::memory_order_relaxed);
+			if (m_gpu_modified_ranges.AddIfChanged(vaddr, size)) {
+				const auto epoch = s_dirty_gap_epoch.fetch_add(1, std::memory_order_relaxed);
+				if (LocalDirtyProofEnabled()) m_local_dirty_epoch.Expand(vaddr, size, epoch);
+				m_dirty_gap_epoch = epoch;
+			}
 			m_gpu_dirty_generation.fetch_add(1, std::memory_order_release);
 		}
 		if (m_walk_journal != nullptr) {
