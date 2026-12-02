@@ -57,22 +57,31 @@ void OverlayExactWriterTick(Map& ranges, uint64_t begin, uint64_t end, uint64_t 
     if (anchor != ranges.end()) anchor->second.end = end;
     else ranges.emplace_hint(pos, begin, typename Map::mapped_type{end, tick});
 }
-// If the completion watermark did not advance, there is nothing new to
-// remove. Explicitly invalidate on insertion of a completed tick so callers
-// need not rely on the monotonicity of their writer inputs.
+// The first surviving tick is a lower bound on every retained entry.
+// Overwrites may raise the true minimum, but cannot lower it except through
+// NoteWrite. Skip pruning even on advancing GPU completion until a live
+// entry could actually have completed. An empty scan has no candidate.
 class CompletedWriterPrune {
 public:
     void NoteWrite(uint64_t tick) {
-        if (m_pruned_through && tick <= *m_pruned_through) m_pruned_through.reset();
+        if (m_scanned && (!m_next_candidate || tick < *m_next_candidate))
+            m_next_candidate = tick;
     }
     template<class Map>
     bool Prune(Map& ranges, uint64_t completed) {
-        if (m_pruned_through && completed <= *m_pruned_through) return false;
-        std::erase_if(ranges, [completed](const auto& entry) { return entry.second.tick <= completed; });
-        m_pruned_through = completed;
+        if (m_scanned && (!m_next_candidate || completed < *m_next_candidate)) return false;
+        m_next_candidate.reset();
+        std::erase_if(ranges, [&](const auto& entry) {
+            const auto tick = entry.second.tick;
+            if (tick <= completed) return true;
+            if (!m_next_candidate || tick < *m_next_candidate) m_next_candidate = tick;
+            return false;
+        });
+        m_scanned = true;
         return true;
     }
 private:
-    std::optional<uint64_t> m_pruned_through;
+    std::optional<uint64_t> m_next_candidate;
+    bool m_scanned = false;
 };
 } // namespace Libs::Graphics
