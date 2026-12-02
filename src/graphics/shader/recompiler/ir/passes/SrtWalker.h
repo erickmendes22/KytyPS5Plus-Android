@@ -113,6 +113,10 @@ struct SrtReadLog {
 	std::vector<uint64_t> user_data_words; // bit i: user data word i was read
 	bool                  complete = true;  // false: too large to keep (nothing can be reused)
 	bool                  merge_adjacent = true; // exact replay preserves access boundaries
+	// Opt-in exact observed-key capture. The policy persists across Clear();
+	// each log starts with an empty observed mask.
+	bool                  capture_exact_user_data = false;
+	uint64_t              exact_user_data_mask = 0;
 	// Per kind: the entry a contiguous access extends (logging scratch).
 	std::array<uint32_t, 5> last_entry {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
 
