@@ -503,7 +503,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 				specialization = entry.specialization;
 			}
 			// The snapshot carries all user data, including words the walk did not read.
-			if (!exact || exact_key.IsProjected() || observed_hit)
+			if (!exact || exact_key.IsProjected() || observed_mode)
 				snapshot.user_data.assign(runtime.user_data.begin(), runtime.user_data.end());
 			const auto rebased = base_rebase
 			    ? (m_exact_buffer_bases.Apply(snapshot, runtime.user_data) ? RebaseResult::Patched : RebaseResult::Same)
