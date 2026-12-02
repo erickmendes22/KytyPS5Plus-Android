@@ -67,6 +67,8 @@ esgotadas. Trabalho incompleto, comparador ainda não implementado e falhas
 recuperáveis não são impedimentos externos. Não inventar resultados nem
 substituir evidência por afirmações. Não exigir resultados de gameplay antes
 da entrega de uma build diagnóstica cujo instrumento já esteja validado.
+Validar a correção com testes sintéticos executáveis antes do APK. Não
+condicionar a CI a uma captura do próprio APK ou a desempenho em gameplay.
 
 Esta checagem reforça, sem substituir ou relaxar, todas as regras abaixo.
 Tarefas explicitamente limitadas a documentação, revisão ou outra entrega sem

@@ -244,6 +244,9 @@ void CheckProducerSamplerTopology(const char* output_path) {
       std::ranges::find(nonuniform,sampled)!=nonuniform.end(),
       "GPU sampler index lost its nonuniform decoration");
   if (output_path) {
+    Require(name, "Vulkan fixture push data",
+        program.bindings.memory_offset_dword == 0u && program.bindings.UsesPushData(),
+        "the fixture requires buffer offsets at the first push DWORD");
     std::ofstream file(output_path, std::ios::binary);
     file.write(reinterpret_cast<const char*>(spirv.data()), spirv.size() * sizeof(uint32_t));
     Require(name, "Vulkan fixture export", file.good(), "could not write native SPIR-V");

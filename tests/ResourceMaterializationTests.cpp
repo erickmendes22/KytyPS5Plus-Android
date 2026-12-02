@@ -787,7 +787,7 @@ void TestExactMemoDispatchDependencies() {
   DescriptorSource root;
   root.dword_count = 8;
   root.dwords.fill(Value(0u));
-  auto& table = root.indirect_descriptor.emplace();
+  auto& table = root.indirect_descriptor.emplace(DescriptorSource::IndirectDescriptor{});
   table.workgroup_axis = 0u;
   table.table_stride = 32u;
   program.descriptor_sources.push_back(root);

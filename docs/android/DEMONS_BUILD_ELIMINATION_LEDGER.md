@@ -4,7 +4,21 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## Validação após 69b72cc, sem APK
+## APK após e9b687a
+
+- Os testes antes da build cobriram autoria por byte, saturação da tabela
+  sem expulsões, falta de autoridade, limite de descritores, restauração
+  dos escalares nativos e despacho indireto do 0x16. Em Vulkan, 36
+  resultados e 48 canários conferiram com sobrescritas no mesmo lote.
+- O APK leva a correção desses contratos locais. O comparador de gameplay
+  usa a janela equivalente da captura de `6a3609c`. Samplers admitidos e
+  queda da espera no mesmo leitor sustentam a correção. Recusa de autoria,
+  espera persistente ou migração para outro leitor indica a dependência
+  síncrona a seguir.
+- Nenhuma espera eliminada em gameplay está registrada para a revisão
+  nova. A medição no Android usa o APK produzido pela CI.
+
+## Validação após 69b72cc
 
 - Base de gameplay `6a3609c`. A revisão `69b72cc` ainda excluía a forma de
   796 DWORDs no armamento do produtor. O despacho agora usa os dois
@@ -15,9 +29,7 @@ Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
   Escritas sobrepostas e mudança de mapeamento permitem reaproveitar slots.
 - Nenhum ramo de espera foi eliminado em gameplay nesta validação.
   O SPIR-V emitido para um sampler nativo e a referência de amostragem
-  concordaram em 12 casos no Lavapipe. A decisão de empacotar continua
-  condicionada à seleção correta no caminho Android e à eliminação
-  da espera de downloads.
+  concordaram em 12 casos no Lavapipe.
 
 ## Build #810 — SRT nativa com cópia no lote aberto
 

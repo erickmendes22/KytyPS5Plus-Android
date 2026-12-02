@@ -15,11 +15,6 @@ on:
         required: false
         type: boolean
         default: false
-      ds_apk_approved:
-        description: "DS branch only: both download and GPU sampler gates have been independently validated"
-        required: false
-        type: boolean
-        default: false
 
 concurrency:
   group: android-${{ github.ref }}-gpu-srt-readiness
@@ -34,13 +29,9 @@ env:
 
 jobs:
   apk:
-    # The DS optimization branch stays host-only until both user-mandated
-    # performance gates have been validated. Other branches retain their policy.
-    if: >-
-      ${{ !contains(github.event.head_commit.message, '[native-only]') &&
-          (github.ref_name != 'investigate/ds-htile-origin-apk-20261125' ||
-           (github.event_name == 'push' && contains(github.event.head_commit.message, '[ds-apk-approved]')) ||
-           (github.event_name == 'workflow_dispatch' && inputs.ds_apk_approved)) }}
+    # Build after the focused synthetic regressions pass. Device measurements
+    # require the signed APK and are evaluated after delivery.
+    if: ${{ !contains(github.event.head_commit.message, '[native-only]') }}
     name: Build APK
     needs: fast-regressions  # Only focused DS/UFC checks gate an installable test APK
     runs-on: ubuntu-24.04

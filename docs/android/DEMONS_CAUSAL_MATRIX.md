@@ -20,6 +20,12 @@ SSA desse load para decidir se pode usar entrega nativa ou exige
 especialização. A captura não inclui a revisão que habilita os dois
 tamanhos no ponto real de despacho.
 
+O teste Vulkan antes do APK executou três versões consecutivas dos quatro
+DWORDs no mesmo lote. A referência conferiu 36 amostragens e 48 canários
+nos formatos de 180 e 796 DWORDs, com deslocamentos +160, +192 e +680.
+O sampler em +680 é sintético. O uso observado em 87f8e2ab permanece um
+escalar. A captura no Android mede as admissões e as esperas após a entrega.
+
 ## Dependência CPU da SRT gráfica
 
 | Operação | Referência independente | Evidência |

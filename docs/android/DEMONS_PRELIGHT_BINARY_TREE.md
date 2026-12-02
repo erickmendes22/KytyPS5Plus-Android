@@ -13,9 +13,10 @@ contraexemplo em que o tick novo cobre só um byte de um DWORD foi
 corrigido. O intervalo +0x2a8 do consumidor `87f8e2ab` ficou identificado
 como entrada dos cálculos de posição. Segue aberta a eliminação dos
 downloads residuais, em especial o load de `7cbb6b7bf8165d80` no 0x15.
-Nos 12 casos Vulkan sintéticos, o sampler selecionado pelo shader
-devolveu o mesmo texel esperado para o descritor completo. Segue
-pendente o elo dos 16 bytes reais ao resultado no driver Android.
+Em Vulkan sintético, o shader devolveu o texel esperado em 36 seleções,
+com três escritas seguidas do mesmo descritor e sem espera de CPU entre
+consumidores. A compilação segue esses testes. A medição com o APK
+acompanha o elo dos 16 bytes reais ao resultado no driver Android.
 
 ## Build #807 — operação testemunha da integração serial
 

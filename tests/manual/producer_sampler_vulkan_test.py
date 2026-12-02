@@ -93,8 +93,10 @@ def make_buffer(size, usage, data=None):
     return buf, mem
 
 
-actual, _ = make_buffer(16, storage | transfer)
-out, out_mem = make_buffer(4, storage | transfer)
+actual, _ = make_buffer(796 * 4, storage | transfer)
+canary = 0xDEADBEEF
+output_size = 7 * 4
+out, out_mem = make_buffer(output_size, storage | transfer)
 srt, srt_mem = make_buffer(48, storage)
 texture = vkCreateImage(
     device,
@@ -300,8 +302,7 @@ ds = vkAllocateDescriptorSets(
 )[0]
 writes = []
 for b, index, buf, size in [
-    (buffers, producer, actual, 16),
-    (buffers, output, out, 4),
+    (buffers, output, out, output_size),
     (table, 0, srt, 48),
 ]:
     writes.append(
@@ -338,9 +339,38 @@ writes.append(
 )
 vkUpdateDescriptorSets(device, len(writes), writes, 0, None)
 
-# In each pass one different DWORD distinguishes the three descriptors.
-# The expected texel is independent of the selector implementation.
-for differing_word in range(4):
+
+def sync_memory(cmd, source_stage, target_stage, source_access, target_access):
+    barrier = VkMemoryBarrier(srcAccessMask=source_access, dstAccessMask=target_access)
+    vkCmdPipelineBarrier(
+        cmd, source_stage, target_stage, 0, 1, [barrier], 0, None, 0, None
+    )
+
+
+def check_writer_sequence(words, first, differing_word):
+    # Real offsets for the two 180-DWORD sampler roots and the 796-DWORD shape.
+    # The +680 sampler here is synthetic; the captured vertex shader uses a scalar.
+    address = first * 4
+    alignment = vkGetPhysicalDeviceProperties(
+        physical
+    ).limits.minStorageBufferOffsetAlignment
+    offset = address // alignment * alignment
+    prefix = address - offset
+    assert prefix < 256 and address + 16 <= words * 4
+    producer_write = VkWriteDescriptorSet(
+        dstSet=ds,
+        dstBinding=buffers,
+        dstArrayElement=producer,
+        descriptorCount=1,
+        descriptorType=ssbo,
+        pBufferInfo=[
+            VkDescriptorBufferInfo(buffer=actual, offset=offset, range=prefix + 16)
+        ],
+    )
+    vkUpdateDescriptorSets(device, 1, [producer_write], 0, None)
+
+    # Each pass varies one DWORD. The reference depends on the three distinct
+    # VkSampler address modes and the two independently specified texels.
     candidates = []
     for variant in range(3):
         raw = [1, 2, 3, 4]
@@ -349,52 +379,65 @@ for differing_word in range(4):
     mapped = vkMapMemory(device, srt_mem, 0, 48, 0)
     mapped[:] = pack("<12I", *(word for raw in candidates for word in raw))
     vkUnmapMemory(device, srt_mem)
+    cmd = record()
+    vkCmdFillBuffer(cmd, out, 0, output_size, canary)
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline)
+    vkCmdBindDescriptorSets(
+        cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, [ds], 0, None
+    )
+    expected = [canary] * (output_size // 4)
     for index, value in enumerate([8.0, 2.0, 1.0]):
-        cmd = record()
+        # One submission, three producers writing the same descriptor in turn.
+        # Read the final results after all three consumers have run.
+        if index:
+            sync_memory(
+                cmd,
+                stages,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_SHADER_READ_BIT,
+                VK_ACCESS_TRANSFER_WRITE_BIT,
+            )
         payload = ffi.new("char[]", pack("<4I", *candidates[index]))
-        vkCmdUpdateBuffer(cmd, actual, 0, 16, payload)
-        vkCmdFillBuffer(cmd, out, 0, 4, 0xDEADBEEF)
-        barrier = VkMemoryBarrier(
-            srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
-            dstAccessMask=VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-        )
-        vkCmdPipelineBarrier(
+        vkCmdUpdateBuffer(cmd, actual, address, 16, payload)
+        sync_memory(
             cmd,
             VK_PIPELINE_STAGE_TRANSFER_BIT,
             stages,
-            0,
-            1,
-            [barrier],
-            0,
-            None,
-            0,
-            None,
+            VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
         )
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline)
-        vkCmdBindDescriptorSets(
-            cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, [ds], 0, None
-        )
+        output_word = 2 * index + 1
+        offsets = (prefix << (8 * producer)) | ((4 * output_word) << (8 * output))
+        push = ffi.new("char[128]", pack("<I", offsets))
         vkCmdPushConstants(
-            cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 128, ffi.new("char[128]")
+            cmd,
+            pl,
+            VK_SHADER_STAGE_COMPUTE_BIT,
+            0,
+            128,
+            push,
         )
         vkCmdDispatch(cmd, 1, 1, 1)
-        barrier = VkMemoryBarrier(
-            srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT,
-            dstAccessMask=VK_ACCESS_HOST_READ_BIT,
-        )
-        vkCmdPipelineBarrier(
-            cmd, stages, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, [barrier], 0, None, 0, None
-        )
-        execute(cmd)
-        mapped = vkMapMemory(device, out_mem, 0, 4, 0)
-        (actual_word,) = unpack("<I", mapped[:])
-        vkUnmapMemory(device, out_mem)
-        print(
-            f'DWORD {differing_word}, sampler {index}: {actual_word:08x} expected {unpack("<I",pack("<f",value))[0]:08x}'
-        )
-        assert (
-            actual_word == unpack("<I", pack("<f", value))[0]
-        ), f"wrong sampler for descriptor {index}"
+        expected[output_word] = unpack("<I", pack("<f", value))[0]
+    sync_memory(
+        cmd,
+        stages | VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_HOST_BIT,
+        VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_ACCESS_HOST_READ_BIT,
+    )
+    execute(cmd)
+    mapped = vkMapMemory(device, out_mem, 0, output_size, 0)
+    observed = list(unpack("<7I", mapped[:]))
+    vkUnmapMemory(device, out_mem)
+    case = f"{words} words, descriptor at +{address}, DWORD {differing_word}"
+    assert observed == expected, f"{case}: {observed} != {expected}"
+    print(f"{case}: 3 sampler results and 4 canaries match")
+
+
+for words, first in ((180, 40), (180, 48), (796, 170)):
+    for differing_word in range(4):
+        check_writer_sequence(words, first, differing_word)
 
 vkDestroyCommandPool(device, pool, None)
 vkDestroyDescriptorPool(device, dpool, None)
