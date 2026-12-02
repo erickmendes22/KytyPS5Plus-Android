@@ -38,13 +38,14 @@ namespace {
 
 void ValidateNativeProgram(const IR::Program& program, bool lds_storage) {
 	std::vector<bool> live_buffers(program.info.buffers.size());
+    for(size_t i=0;i<live_buffers.size();++i)live_buffers[i]=program.info.buffers[i].producer_sampler_words;
 	bool uses_lds = false;
 	bool uses_gds = false;
 	const auto uses_mapping = [](const auto& resource) {
 		return resource.indirect_root != UINT32_MAX;
 	};
 	bool uses_flattened_srt = std::ranges::any_of(program.info.buffers, uses_mapping) ||
-	                          std::ranges::any_of(program.info.images, uses_mapping);
+	                          std::ranges::any_of(program.info.images, uses_mapping) || std::ranges::any_of(program.info.samplers, uses_mapping);
 	const auto planning_only_handle = [&](const IR::Inst& handle) {
 		return !handle.Uses().empty() &&
 		       std::ranges::all_of(handle.Uses(), [&](const IR::Use& use) {

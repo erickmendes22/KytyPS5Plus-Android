@@ -558,13 +558,19 @@ struct PipelineCache::ProgramCache {
 			} else {
 				if(auto* deferred=TryDeferredCounter(runtime,push_data_cursor))return deferred;
 				auto execution=runtime;
-                // All measured ordinary SRT consumers share one materialization.
-                // Keep the proven legacy pixel sampler handling; samplers are
-                // descriptors, not deferred scalar leaves.
-                if(DemonsMixedPixel::Consumer(resource_plan.shader_hash)) {
+                // One authoritative walk for a GPU-owned S#. Preserve the proven
+                // legacy mixed path for plans where no direct sampler is eligible.
+                const bool producer_sampler_path=DemonsMixedPixel::Consumer(resource_plan.shader_hash) &&
+                    !resource_plan.producer_sampler_slots.empty() && runtime.producer_sampler_limit &&
+                    runtime.read_clean_memory && GuestGpu::IsGpuThread() &&
+                    !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled();
+                if(producer_sampler_path) {
+                    execution.get_producer_sampler_mirror=Libs::LibKernel::Memory::GetProducerSamplerMirror;
+                }
+                if(DemonsMixedPixel::Consumer(resource_plan.shader_hash) && !producer_sampler_path) {
                     if(TryMixedNative(runtime))return MatchPermutation<HasCalls>(push_data_cursor);
                 } else if(runtime.read_clean_memory && !resource_plan.srt_native_leaf_slots.empty() &&
-                    DemonsSrtHot::ObservedSlowScalar(resource_plan.shader_hash) &&
+                    (producer_sampler_path || DemonsSrtHot::ObservedSlowScalar(resource_plan.shader_hash)) &&
                     resource_plan.shader_hash!=DemonsMaterialScalarPolicy::Shader &&
                     !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled()) {
                     execution.can_native_word=Libs::LibKernel::Memory::CanCaptureNativeShaderWord;
@@ -1276,6 +1282,11 @@ struct PipelineCache::ProgramCache {
 		    .mapped                     = Libs::LibKernel::Memory::IsMappedRange,
 		    .read_branch_memory         = ReadShaderGuestMemoryNoSync,
 		};
+		const auto& native_limits = graphics.GetPhysicalDeviceProperties().limits;
+		if (graphics.optional_features.sampled_image_array_non_uniform_indexing) {
+			runtime.producer_sampler_limit = std::min({native_limits.maxPerStageDescriptorSamplers,
+			    native_limits.maxDescriptorSetSamplers, ShaderRecompiler::IR::ShaderInfo::MaxSamplers});
+		}
 		static const bool exact_memo = [] {
 			const char* value = std::getenv("KYTY_DS_SRT_EXACT");
 			return value != nullptr && value[0] == '1' && value[1] == '\0';

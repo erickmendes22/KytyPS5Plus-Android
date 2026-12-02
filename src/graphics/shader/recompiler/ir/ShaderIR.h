@@ -187,6 +187,8 @@ struct BufferResource {
 	// Specialized: bound as a uniform buffer (slot >= the storage-buffer count).
 	bool                   uniform            = false;
 	bool                   live               = false;
+    // Synthetic, read-only binding of the producer's actual four S# DWORDs.
+    bool                   producer_sampler_words = false;
 	uint32_t               indirect_root              = NoIndirectBuffer;
 	uint32_t               indirect_mapping_offset    = 0;
 	uint32_t               indirect_search_iterations = 0;
@@ -261,6 +263,8 @@ struct SamplerResource {
 	bool     gather_lod            = false;
 	bool     bindless              = false;
 	uint32_t bindless_mapping_offset = 0;
+    uint32_t producer_buffer = UINT32_MAX;
+    std::array<uint32_t,4> producer_slots{UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX};
 
 	bool operator==(const SamplerResource& other) const = default;
 };
@@ -939,6 +943,9 @@ struct ResourcePlan {
 	// A contiguous flat table whose values have no host materialization consumers.
 	bool                                srt_native_snapshot = false;
 	std::vector<uint8_t>                srt_native_leaf_slots;
+    // Direct complete S# roots with no other host consumer. Indexed by S# / SRT slot.
+    std::vector<std::array<uint32_t,4>> producer_sampler_slots;
+    std::vector<uint32_t> producer_sampler_slot_owner;
 	SrtArithmeticProgram               srt_arithmetic;
 	std::vector<uint8_t>                sources_outside_blocks;
 	std::unordered_map<const Inst*, std::vector<uint32_t>> control_phi_predecessors;

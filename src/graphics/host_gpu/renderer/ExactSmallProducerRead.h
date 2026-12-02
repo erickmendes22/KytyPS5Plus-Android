@@ -1,5 +1,6 @@
 #pragma once
 #include "ExactModuloCertificate.h"
+#include "ProducerSamplerDomain.h"
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -80,6 +81,22 @@ struct ReadRecord {
     ExactModuloCertificate::Proof proof{};
     std::array<uint32_t,MaxWords> source{};
     uint32_t successful_reads=0;
+    // Keyed by the descriptor's actual first DWORD. No fixed 180-word/offset restriction.
+    std::map<uint32_t, ProducerSamplerDomain::Samplers> sampler_mirrors;
+    [[nodiscard]] bool CoversSampler(uint64_t address) const {
+        return writer && proof.Valid() && !(address & 3u) &&
+            destination.bytes >= 16 && address >= destination.address &&
+            address - destination.address <= destination.bytes - 16;
+    }
+    [[nodiscard]] std::span<const ProducerSamplerDomain::Descriptor> SamplerMirror(uint64_t address) {
+        if(!CoversSampler(address))return {};
+        const auto first=uint32_t((address-destination.address)/4);
+        if(auto found=sampler_mirrors.find(first);found!=sampler_mirrors.end())return found->second;
+        const auto words=uint32_t(destination.bytes/4);
+        auto values=ProducerSamplerDomain::Mirror(std::span(source).first(words),
+            ProducerSamplerDomain::Get(proof.period,first,words));
+        return sampler_mirrors.emplace(first,std::move(values)).first->second;
+    }
     [[nodiscard]] bool Covers(uint64_t address, uint64_t bytes) const {
         return writer && bytes==4 && !(address&3u) && address>=destination.address &&
             address-destination.address<=destination.bytes-4 && successful_reads<64;
@@ -136,6 +153,8 @@ public:
         r.destination=shape.destination;r.mapping=mapping;r.writer=writer;r.unregister_epoch=unregister_epoch;
         r.proof=proof;r.successful_reads=0;
         std::copy(source.begin(),source.end(),r.source.begin());
+        // Only materialize mirrors for actually consumed S# descriptors.
+        r.sampler_mirrors.clear();
         return true;
     }
     // Atomic result: a refused lane cannot leak a partial descriptor.
@@ -149,6 +168,11 @@ public:
         std::copy_n(values.begin(),output.size(),output.begin());
         ++record.successful_reads;
         return true;
+    }
+    [[nodiscard]] ReadRecord* FindSamplerMirror(uint64_t address) {
+        if(!Active())return nullptr;
+        for(auto& r:m_entries)if(r.CoversSampler(address))return &r;
+        return nullptr;
     }
     [[nodiscard]] ReadRecord* Find(uint64_t address,uint64_t bytes) {
         if(!Active())return nullptr;
