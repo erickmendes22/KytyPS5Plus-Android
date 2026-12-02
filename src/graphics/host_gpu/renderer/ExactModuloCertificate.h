@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <limits>
@@ -64,5 +65,26 @@ constexpr Proof Compile(uint32_t period) {
     const uint64_t low=uint64_t{seeds.low}+cmin,high=uint64_t{seeds.high}+cmax;
     if((low>>32)!=(high>>32))return {0,UINT32_MAX,period};
     return {uint32_t(low),uint32_t(high),period};
+}
+// Constant across dispatches and independent of guest memory. Splitting the
+// constexpr calculation into blocks keeps compiler evaluation limits small.
+template<uint32_t First, uint32_t Count>
+constexpr auto ProofBlock() {
+    std::array<Proof,Count> proofs{};
+    for (uint32_t j=0;j<Count;++j) proofs[j]=Compile(First+j);
+    return proofs;
+}
+inline constexpr auto TinyProofs = ProofBlock<0,8>();
+inline constexpr auto SmallProofs = ProofBlock<8,24>();
+inline constexpr auto MediumProofs = ProofBlock<32,96>();
+inline constexpr auto LargeProofs = ProofBlock<128,256>();
+inline constexpr auto ExtraProofs = ProofBlock<384,413>();
+constexpr Proof Lookup(uint32_t period) {
+    if (period>MaxPeriod) return {};
+    if (period<8) return TinyProofs[period];
+    if (period<32) return SmallProofs[period-8];
+    if (period<128) return MediumProofs[period-32];
+    if (period<384) return LargeProofs[period-128];
+    return ExtraProofs[period-384];
 }
 } // namespace Libs::Graphics::ExactModuloCertificate
