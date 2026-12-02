@@ -6,6 +6,7 @@
 #include "graphics/shader/recompiler/ir/passes/ExactMemoAdmission.h"
 #include "graphics/shader/recompiler/ir/passes/ExactBufferBaseReplay.h"
 #include "graphics/shader/recompiler/ir/passes/ExactSrtRootReplay.h"
+#include "graphics/shader/recompiler/ir/passes/ExactObservedUserData.h"
 #include "graphics/shader/recompiler/ir/passes/SrtCleanReplay.h"
 
 #include <cstdint>
@@ -70,6 +71,7 @@ private:
 		SrtReadLog             log;
 		CleanSrtReplayPlan     clean_replay;
 		uint64_t root_base = 0;
+		ExactObservedUserData observed_key;
 		ResourceSnapshot       snapshot;
 		ResourceSpecialization specialization;
 		bool                   referenced = false; // hit since the clock hand last passed
@@ -106,6 +108,8 @@ private:
 	bool                   m_exact      = false;
 	uint32_t m_exact_attempts = 0, m_exact_hits = 0, m_exact_cooldown = 0;
 	ExactMemoAdmission m_exact_admission;
+	bool m_has_observed_keys = false;
+	uint32_t m_observed_last_slot = NoSlot;
 	ExactBufferBaseReplay m_exact_buffer_bases;
 	ExactSrtRootReplay m_exact_root;
 	::Common::SrtBatchCompare::Plan m_relocated_batch;
