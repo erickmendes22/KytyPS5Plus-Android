@@ -135,8 +135,13 @@ void HostRead(uint64_t address, void* data, size_t size) {
 }
 
 void NoteUserDataRead(size_t index) {
-	// Exact keys already cover every retained GetUserData operand.
-	if (t_read_log != nullptr && t_read_log->merge_adjacent) t_read_log->NoteUserData(index);
+	if (!t_read_log) return;
+	if (t_read_log->merge_adjacent) {
+		t_read_log->NoteUserData(index);
+	} else if (t_read_log->capture_exact_user_data) {
+		if (index >= 64) t_read_log->complete = false;
+		else t_read_log->exact_user_data_mask |= uint64_t{1} << index;
+	}
 }
 
 bool LoggedSpecRead(void* userdata, uint64_t address, std::span<uint32_t> values) {
@@ -194,6 +199,7 @@ void SrtReadLog::Clear() {
 	entries.clear();
 	values.clear();
 	user_data_words.clear();
+	exact_user_data_mask = 0;
 	last_entry.fill(NoEntry);
 	complete = true;
 }
