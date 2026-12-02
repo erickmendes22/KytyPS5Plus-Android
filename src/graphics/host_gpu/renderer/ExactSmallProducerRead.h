@@ -16,6 +16,12 @@ inline constexpr size_t MaxWords = 796;
 inline constexpr uint64_t Lighting = 0xd9a54cb7b549b1b9ull;
 inline constexpr uint64_t Composite = 0x3265b01ed00a5c01ull;
 constexpr bool Consumer(uint64_t hash) { return hash == Lighting || hash == Composite; }
+constexpr bool MayReadOrdinary(uint32_t opcode, uint64_t bytes, bool slow_scalar) {
+    // Revalidation of a complete, certified sampler uses one 16-byte read.
+    // A short speculative probe is only useful for measured scalar consumers.
+    return (bytes == 16 || slow_scalar) &&
+        (opcode == 0x15u || opcode == 0x25u || opcode == 0x2du || opcode == 0x35u || opcode == 0x38u);
+}
 // Guest ISA: lighting loads a sampler at +0xc0; compositor loads samplers
 // at +0xa0 and +0xc0. They are NOT ordinary native SRT leaves.
 constexpr bool SamplerSpan(uint64_t hash, uint64_t offset, uint64_t bytes) {

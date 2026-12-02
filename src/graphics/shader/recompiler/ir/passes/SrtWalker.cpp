@@ -2399,9 +2399,20 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
                     m_runtime.mapped && m_runtime.mapped(address,16) &&
                     m_runtime.get_producer_sampler_mirror(address,use.descriptors)) {
                     use.address=address;
+                    if (use.descriptors.size() == 1) {
+                        const auto& words = use.descriptors.front();
+                        SrtReadCapture::ObserveOrdinaryRead(m_runtime, address, sizeof(words));
+                        LogAccess(SrtReadLog::Kind::Ordinary, address, words.data(), sizeof(words), true);
+                    }
                 } else use.descriptors.clear();
             }
-            if(!use.descriptors.empty()) {
+            if (use.descriptors.size() == 1) {
+                const auto& slots = m_program.producer_sampler_slots[sampler];
+                const auto word = std::ranges::find(slots, slot) - slots.begin();
+                flat[read.flat_offset] = use.descriptors.front()[word];
+                return true;
+            }
+            if(use.descriptors.size() > 1) {
                 // The host graph proved these words have no CPU consumer.
                 // The specialized shader reads them from the native producer.
                 // A value-less native binding must never enter CPU memo replay.

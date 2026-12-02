@@ -4,6 +4,18 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Contrato ativo após a #891
+
+Leitura de SRT → autoridade do backing ou do produtor → validação do
+descritor → lookup do shader. A captura mostrou pior tempo por flip
+mesmo com menos espera no 0x2D. A rota da #891 fazia uma sondagem de
+produtor até quando o backing limpo era suficiente. O caso limpo fica
+fechado no replay do código e o caso sujo retém a prova de autoria.
+O descritor único passa pelo binding original e mantém um registro
+exato de 16 bytes para as próximas consultas. O controle com alteração
+de autoria exige atualizar o binding. O total de espera do 0x15 e de
+tempo por flip continua aberto até outra execução comparável.
+
 ## Contrato ativo de desempenho após 69b72cc
 
 Despacho de `22e03286` → autoria completa dos bytes → entrega nativa

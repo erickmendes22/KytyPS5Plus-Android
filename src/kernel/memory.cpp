@@ -1288,11 +1288,11 @@ bool TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,
 	if (image_sync && size != 0 && size <= 64u && g_gpu_resources != nullptr &&
 	    Graphics::GuestGpu::IsGpuThread() && IsGpuAddressRange(vaddr, size)) {
 		auto& renderer = GetGpuResources();
-        if (renderer.GetBufferCache().TryReadExactProducer(vaddr,data,size,Common::PerfStats::CurrentTraceShader())) return true;
 		if (TryReadSrtCleanPage(renderer, vaddr, data, size)) return true;
 		auto& buffers = renderer.GetBufferCache();
 		const auto dirty_generation = buffers.GpuDirtyGeneration();
 		if (buffers.HasGpuDirtyBytes(vaddr, size)) {
+			if (buffers.TryReadExactProducer(vaddr, data, size, Common::PerfStats::CurrentTraceShader())) return true;
 			const Graphics::UfcPerf::ScopedDownloadOrigin origin(
 			    read_mode == ShaderResourceRead::OrdinaryScalar ?
 			        Graphics::UfcPerf::DownloadOrigin::SrtScalar : Graphics::UfcPerf::DownloadOrigin::SrtPublish);
@@ -1449,8 +1449,10 @@ static bool ReadCompletedShaderResourceBacking(uint64_t vaddr, void* data, uint6
 	// The ordinary reader may have to reconcile a native image. Only the
 	// buffer-only case is equivalent to a pure, non-publishing comparison.
 	if (renderer.GetTextureCache().HasCachedImageOverlap(folded, size)) return false;
-    if (renderer.GetBufferCache().TryReadExactProducer(folded,data,size,Common::PerfStats::CurrentTraceShader())) return true;
-	return renderer.GetBufferCache().TryReadShaderBytesBeforePagePublication(folded, data, size, false, mixed_trial);
+    auto& buffers = renderer.GetBufferCache();
+    if (buffers.HasGpuDirtyBytes(folded, size) &&
+        buffers.TryReadExactProducer(folded, data, size, Common::PerfStats::CurrentTraceShader())) return true;
+	return buffers.TryReadShaderBytesBeforePagePublication(folded, data, size, false, mixed_trial);
 }
 
 bool TryReadCompletedShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size) {

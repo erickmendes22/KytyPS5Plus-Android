@@ -4,6 +4,20 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## #891 / 86d1709, resultado no Android
+
+- Captura `164616`, SHA-256 `d43d3f3b86a544105a4f83003100fb604f217ed2b92c34703e987a6b3069eda0`.
+  Nas janelas finais, 131 → 110 flips e 232,47 → 276,42 ms/flip ante
+  `6a3609c`. A espera do 0x2D quase zerou enquanto o custo amostrado das
+  leituras coerentes subiu. A build não cortou o gargalo global.
+- Os testes anteriores cobriam valores e ordenação, sem orçamento para
+  sondagens recusadas ou bindings repetidos. A correção local reordena
+  as provas de autoria, restringe a entrada especulativa e preserva a
+  revalidação do memo para samplers comprovadamente únicos.
+- Próxima decisão do contrato: comparar a distribuição de espera,
+  recusas e throughput na mesma cena. A hipótese de custo é confirmada
+  somente se a redução nas sondagens vier com melhora no tempo por flip.
+
 ## APK após e9b687a
 
 - Os testes antes da build cobriram autoria por byte, saturação da tabela

@@ -2101,9 +2101,14 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
     // A native candidate table is never truncated, and capacity is decided
     // before allocating any VkSampler. Unsupported packed-image paths use the
     // original descriptor read exactly once, not a second materialization.
-    std::vector<uint8_t> sampler_classes(program.info.samplers.size(),0);
-    std::vector<uint8_t> packed_sampler(program.info.samplers.size(),0);
-    if(!producer_uses.empty()) {
+    const bool dynamic_samplers = std::ranges::any_of(producer_uses, [](const auto& use) {
+        return use.descriptors.size() > 1;
+    });
+    uint32_t producer_buffer_count = 0;
+    std::vector<uint8_t> producer_uses_requiring_read;
+    if (dynamic_samplers) {
+        std::vector<uint8_t> sampler_classes(program.info.samplers.size(), 0);
+        std::vector<uint8_t> packed_sampler(program.info.samplers.size(), 0);
         for(const auto& pair:program.info.sampled_pairs) {
             if(pair.sampler>=sampler_classes.size() || pair.image>=snapshot.images.size())return false;
             const auto& image=snapshot.images[pair.image];
@@ -2116,27 +2121,26 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
             packed_sampler[pair.sampler]|=format==Prospero::BufferFormat::k11_11_10UNorm ||
                                           format==Prospero::BufferFormat::k2_10_10_10UNorm;
         }
-    }
-    const auto classes_for=[&](uint32_t i) {
-        return std::max(1,std::popcount(static_cast<unsigned>(sampler_classes[i])));
-    };
-    uint32_t sampler_budget=0;
-    for(uint32_t i=0;i<sampler_classes.size();++i)sampler_budget+=classes_for(i);
-    uint32_t producer_buffer_count=0;
-    std::vector<uint8_t> producer_uses_requiring_read(producer_uses.size(),0);
-    for(uint32_t i=0;i<producer_uses.size();++i) {
-        auto& use=producer_uses[i];
-        if(use.descriptors.empty())continue;
-        const auto extra=(use.descriptors.size()-1u)*classes_for(i);
-        const bool native_capacity=sampler_budget<=runtime.producer_sampler_limit &&
-            extra<=runtime.producer_sampler_limit-sampler_budget;
-        if(!native_capacity || (packed_sampler[i] && use.descriptors.size()>1u)) {
-            producer_uses_requiring_read[i]=1;
-            use.descriptors.clear();
-            continue;
+        const auto classes_for = [&](uint32_t i) {
+            return std::max(1, std::popcount(static_cast<unsigned>(sampler_classes[i])));
+        };
+        uint32_t sampler_budget = 0;
+        for (uint32_t i = 0; i < sampler_classes.size(); ++i) sampler_budget += classes_for(i);
+        producer_uses_requiring_read.resize(producer_uses.size());
+        for (uint32_t i = 0; i < producer_uses.size(); ++i) {
+            auto& use = producer_uses[i];
+            if (use.descriptors.size() < 2) continue;
+            const auto extra = (use.descriptors.size() - 1u) * classes_for(i);
+            const bool native_capacity = sampler_budget <= runtime.producer_sampler_limit &&
+                extra <= runtime.producer_sampler_limit - sampler_budget;
+            if (!native_capacity || packed_sampler[i]) {
+                producer_uses_requiring_read[i] = 1;
+                use.descriptors.clear();
+                continue;
+            }
+            sampler_budget += static_cast<uint32_t>(extra);
+            ++producer_buffer_count;
         }
-        sampler_budget+=static_cast<uint32_t>(extra);
-        ++producer_buffer_count;
     }
 	 snapshot.samplers.resize(program.info.samplers.size());
 	 specialization.samplers.assign(program.info.samplers.size(), {});
@@ -2162,6 +2166,11 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
             if(i<producer_uses.size() && !producer_uses[i].descriptors.empty()) {
                 const auto& use=producer_uses[i];
                 const auto& candidates=use.descriptors;
+                if (candidates.size() == 1) {
+                    snapshot.samplers[i] = {.dword_count = 4};
+                    std::ranges::copy(candidates.front(), snapshot.samplers[i].dwords.begin());
+                    continue;
+                }
                 const auto address=use.address;
                 // Use the guest's original native buffer, not a GPU->CPU->GPU
                 // copy. The standard read-only SSBO binding owns its barriers.
@@ -2180,12 +2189,10 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
                 auto& root=specialization.samplers[i];
                 root.producer_buffer=buffer;
                 root.producer_slots=program.producer_sampler_slots[i];
-                if(candidates.size()>1) {
-                    root.indirect_root=i;
-                    root.indirect_mapping_offset=static_cast<uint32_t>(snapshot.flattened_srt.size());
-                    for(const auto& raw:candidates)
-                        snapshot.flattened_srt.insert(snapshot.flattened_srt.end(),raw.begin(),raw.end());
-                }
+                root.indirect_root=i;
+                root.indirect_mapping_offset=static_cast<uint32_t>(snapshot.flattened_srt.size());
+                for(const auto& raw:candidates)
+                    snapshot.flattened_srt.insert(snapshot.flattened_srt.end(),raw.begin(),raw.end());
                 for(uint32_t c=0;c<candidates.size();++c) {
                     DescriptorValue value{.dword_count=4};
                     std::copy_n(candidates[c].begin(),4,value.dwords.begin());

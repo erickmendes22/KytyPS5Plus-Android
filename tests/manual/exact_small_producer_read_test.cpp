@@ -36,6 +36,13 @@ void CheckInterleavedProducers(std::array<uint32_t,12> sgprs) {
 }
 
 int main() {
+    for (const auto opcode : {0x15u, 0x25u, 0x2du, 0x35u, 0x38u}) {
+        assert(!MayReadOrdinary(opcode, 4, false));
+        assert(MayReadOrdinary(opcode, 4, true));
+        assert(MayReadOrdinary(opcode, 16, false));
+    }
+    assert(!MayReadOrdinary(0x16u, 16, true));
+    assert(!MayReadOrdinary(0x76u, 4, true));
     // Shape and identity copied from the #869 diagnostic, no assumed inputs.
     constexpr std::array<uint32_t,12> sgprs{
         0x003005e0,0x00040002,0xb4,0x00014004,

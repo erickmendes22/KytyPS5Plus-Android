@@ -4,6 +4,35 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Regressão da #891 na leitura coerente
+
+| Seis janelas finais de carga | 6a3609c | 86d1709 |
+|---|---:|---:|
+| Flips | 131 | 110 |
+| Tempo por flip | 232,47 ms | 276,42 ms |
+| Espera de download por flip nas 30 janelas finais | 26,81 ms | 23,63 ms |
+| Espera de download 0x2D por flip | 4,37 ms | 0,05 ms |
+| Custo amostrado de leitura coerente nos pacotes 1/128 | 38,726 ms | 56,152 ms |
+
+As configurações de lançamento conferem. Os ZIPs permitem comparar
+janelas de carga e endereços, sem confirmar quadros idênticos. Os totais
+amostrados são descritivos e não são somados às esperas de timeline.
+
+A #891 registrou pelo menos 16.777.216 recusas de leitura exata. A
+ordem antiga consultava o produtor antes de testar a autoridade do
+backing limpo. O replay do trecho de produção verifica zero sondagens
+exatas em 16.777.216 leituras limpas e preserva o hit e a recusa em
+memória modificada pela GPU. Leituras escalares comuns sem evidência de
+custo também ficam fora do caminho de certificação.
+
+Todas as amostras de admissão de sampler na #891 registraram um único
+candidato. A materialização agora vincula esse descritor comprovado como
+sampler ordinário, registra os quatro DWORDs para revalidação e conserva
+seleção nativa quando houver dois ou mais. Em 1.024 draws estáveis, o
+teste exige um só espelho, 1.023 reutilizações, um probe de 16 bytes por
+revalidação, zero SSBO adicional e substituição do sampler após mudança
+do primeiro DWORD. O ganho total em gameplay segue em aberto.
+
 ## Autoria e seleção do sampler após a captura de 6a3609c
 
 | Operação | Referência | Resultado |

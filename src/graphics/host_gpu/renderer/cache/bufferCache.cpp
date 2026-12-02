@@ -1146,8 +1146,8 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
     const bool legacy=ExactSmallProducer::Consumer(shader) && (opcode==0x2du || opcode==0x35u);
     // These are the measured shader-resource consumers. Do not alter 0x16's
     // already-proven dispatch path or arbitrary guest fault reads.
-    const bool generic=DemonsSrtHot::Enabled() &&
-        (opcode==0x15u || opcode==0x25u || opcode==0x2du || opcode==0x35u || opcode==0x38u);
+    const bool generic = DemonsSrtHot::Enabled() && ExactSmallProducer::MayReadOrdinary(opcode, bytes,
+        DemonsSrtHot::ScalarConsumer(shader) || DemonsSrtHot::ObservedSlowScalar(shader));
     if(!legacy&&!generic)return false;
     auto* record=m_exact_producer_reads.Find(address,4);
     if(!record || bytes>record->destination.bytes-(address-record->destination.address) ||

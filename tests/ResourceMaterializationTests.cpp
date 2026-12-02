@@ -670,6 +670,43 @@ void TestProducerSamplerMaterialization() {
       snapshot.samplers.size()==1 && snapshot.buffers.empty() &&
       std::ranges::equal(snapshot.flattened_srt,state.words),
       "descriptor limit did not restore actual scalar slots atomically");
+
+  state.candidates = {state.words};
+  runtime.read_clean_memory = +[](void*, uint64_t, std::span<uint32_t>) { return false; };
+  runtime.read_completed_ordinary = read;
+  auto ordinary_runtime = runtime;
+  ordinary_runtime.get_producer_sampler_mirror = nullptr;
+  ResourceSnapshot ordinary;
+  ResourceSpecialization ordinary_spec;
+  Check(MaterializeResources(plan, ordinary_runtime, ordinary, ordinary_spec),
+        "ordinary reference did not materialize the sampler");
+
+  constexpr uint32_t draws = 1024;
+  const bool memo_enabled = ResourceMemo::Enabled();
+  ResourceMemo::SetEnabled(true);
+  ResourceMemo::TakeStats();
+  state.mirrors = state.reads = 0;
+  ResourceMemo memo;
+  constexpr auto retain = ResourceMemo::Output::Retain;
+  for (uint32_t draw = 0; draw < draws; ++draw) {
+    Check(memo.Materialize(plan, runtime, snapshot, spec, retain),
+          "singleton producer materialization failed");
+    Check(snapshot.buffers == ordinary.buffers && snapshot.specialization_reads.empty() &&
+          snapshot.samplers == ordinary.samplers &&
+          snapshot.flattened_srt == ordinary.flattened_srt && spec == ordinary_spec,
+          "singleton added a Vulkan binding or changed the ordinary shader layout");
+    if (draw == 0) Check(state.reads == 0, "singleton downloaded producer words");
+  }
+  const auto hits = ResourceMemo::TakeStats();
+  Check(hits.retained == draws - 1 && state.mirrors == 1 && state.reads == draws - 1,
+        "stable singleton repeated materialization or used more than one exact probe per draw");
+  state.words[0] ^= 0x80u;
+  state.candidates = {state.words};
+  Check(memo.Materialize(plan, runtime, snapshot, spec, retain) && state.mirrors == 2 &&
+        std::ranges::equal(snapshot.flattened_srt, state.words) &&
+        snapshot.samplers[0].dwords[0] == state.words[0],
+        "memo retained the old sampler after a writer changed the descriptor");
+  ResourceMemo::SetEnabled(memo_enabled);
 }
 
 void TestMemoReplaysCompletedOrdinaryWrites() {
