@@ -33,14 +33,21 @@ int main(int argc,char** argv) {
     }
     assert(changed==1 && !MarkDontUnroll(data,1));
     reduced=hint;--reduced.instructions;assert(AcceptOptimization(hint,reduced));
-    ++reduced.effects[62];assert(!AcceptOptimization(hint,reduced));
+    assert(reduced.effects[61] == 1 && reduced.effects[62] == 1);
+    --reduced.effects[61];
+    assert(!AcceptOptimization(hint,reduced));
     assert(!AcceptOptimization(hint,reduced,Hinted,DeadBranchesRemoved));
     assert(!AcceptOptimization(hint,reduced,ValueNumbered,ValueNumbered));
     assert(!AcceptOptimization(hint,reduced,Hinted,ValueNumbered ^ 1u));
     assert(AcceptOptimization(hint,reduced,Hinted,ValueNumbered));
-    assert(AcceptOptimization(hint,reduced,ValueNumbered,DeadBranchesRemoved));
-    ++reduced.dont_unroll;
-    assert(!AcceptOptimization(hint,reduced,ValueNumbered,DeadBranchesRemoved));
+    auto cleanup = reduced;
+    --cleanup.instructions;
+    --cleanup.blocks;
+    --cleanup.effects[62];
+    assert(!AcceptOptimization(reduced,cleanup,Hinted,DeadBranchesRemoved));
+    assert(AcceptOptimization(reduced,cleanup,ValueNumbered,DeadBranchesRemoved));
+    ++cleanup.dont_unroll;
+    assert(!AcceptOptimization(reduced,cleanup,ValueNumbered,DeadBranchesRemoved));
     reduced=hint;--reduced.instructions;++reduced.blocks;assert(!AcceptOptimization(hint,reduced));
     auto bad=before;bad[5]&=65535u;assert(!MarkDontUnroll(bad,1));
     std::ofstream output(argv[2],std::ios::binary);
