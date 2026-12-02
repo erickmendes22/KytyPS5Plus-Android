@@ -6,7 +6,6 @@
 #include <fstream>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <utility>
 #ifdef __linux__
 #include <pthread.h>
@@ -27,30 +26,41 @@ public:
            clock_gettime(m_caller_clock,&m_caller_start)==0) m_caller_clock_valid=true;
 #endif
         Report("begin");
-        try {
-            m_thread=std::thread([this] {
-                std::unique_lock lock(m_mutex);
-                for(uint32_t i=0;i<100;++i) {
-                    if(m_cv.wait_for(lock,std::chrono::seconds(15),[this]{return m_done;})) return;
-                    lock.unlock();
-                    Report("pending");
-                    lock.lock();
-                }
-            });
-        } catch (...) {
-            Log::WriteToConsoleAndLog("[YOTEI_LARGE_COMPILE] observer unavailable\n");
-        }
+#ifdef __linux__
+        // The Android core deliberately compiles with -fno-exceptions.
+        // pthread_create reports resource exhaustion as an ordinary error,
+        // unlike std::thread's throwing constructor.
+        const int rc=pthread_create(&m_thread,nullptr,&ThreadEntry,this);
+        m_started=rc==0;
+        if(!m_started)
+            Log::WriteToConsoleAndLog(fmt::format("[YOTEI_LARGE_COMPILE] observer unavailable rc={}\n",rc));
+#endif
     }
     CompileWatch(const CompileWatch&)=delete;
     CompileWatch& operator=(const CompileWatch&)=delete;
     ~CompileWatch() {
         {std::lock_guard lock(m_mutex);m_done=true;}
         m_cv.notify_all();
-        if(m_thread.joinable())m_thread.join();
+#ifdef __linux__
+        if(m_started)pthread_join(m_thread,nullptr);
+#endif
         Report("returned");
     }
 private:
     using Clock=std::chrono::steady_clock;
+#ifdef __linux__
+    static void* ThreadEntry(void* userdata) {
+        auto* self=static_cast<CompileWatch*>(userdata);
+        std::unique_lock lock(self->m_mutex);
+        for(uint32_t i=0;i<100;++i) {
+            if(self->m_cv.wait_for(lock,std::chrono::seconds(15),[self]{return self->m_done;})) return nullptr;
+            lock.unlock();
+            self->Report("pending");
+            lock.lock();
+        }
+        return nullptr;
+    }
+#endif
     void Report(const char* state) const {
         const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-m_start).count();
         const auto cpu=std::clock();
@@ -86,6 +96,9 @@ private:
     std::mutex m_mutex;
     std::condition_variable m_cv;
     bool m_done=false;
-    std::thread m_thread;
+#ifdef __linux__
+    pthread_t m_thread{};
+    bool m_started=false;
+#endif
 };
 } // namespace Libs::Graphics::YoteiLargeCompute
