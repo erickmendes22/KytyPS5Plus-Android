@@ -95,7 +95,7 @@ public:
              std::span<const uint32_t> params,MappingStamp mapping,uint64_t writer,uint64_t unregister_epoch) {
         if(!shape.Valid() || source.size()!=shape.words || params.size()!=4 ||
            params[0]!=shape.words || params[1]<2 || params[1]>shape.words || !mapping.Valid() || !writer)return false;
-        auto proof=ExactModuloCertificate::Compile(params[1]);
+        auto proof=ExactModuloCertificate::Lookup(params[1]);
         if(!proof.Valid())return false;
         Invalidate(shape.destination.address,shape.destination.bytes);
         auto& r=m_entries[m_next++%m_entries.size()];
