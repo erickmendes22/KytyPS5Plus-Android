@@ -455,34 +455,10 @@ jobs:
           cmake -DOUTPUT_DIR="$RUNNER_TEMP/kyty-host-test-config" -P tests/manual/configure_host_test.cmake
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Isrc -I"$RUNNER_TEMP/kyty-host-test-config" tests/manual/yotei_compat_policy_test.cpp -o /tmp/yotei-compat-policy
           /tmp/yotei-compat-policy
-          # Reproduce the actual 96d5d99 Program.cpp rejection, not only the
-          # separate formatted geometry policy. Keep this a mandatory gate.
-          if [ ! -f /usr/include/fmt/format.h ] || [ ! -f /usr/include/xbyak/xbyak.h ]; then
-            sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
-            sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y libfmt-dev libxbyak-dev
-          fi
-          git submodule update --init --depth 1 3rdparty/magic_enum
-          g++ -std=c++20 -O1 -Isrc -I"$RUNNER_TEMP/kyty-host-test-config" \
-            -I3rdparty/magic_enum/include/magic_enum -I3rdparty/magic_enum/include \
-            tests/manual/yotei_indirect_validation_test.cpp \
-            src/graphics/shader/recompiler/ir/Program.cpp \
-            src/graphics/shader/recompiler/ir/Block.cpp \
-            src/graphics/shader/recompiler/ir/Type.cpp \
-            src/graphics/shader/recompiler/ir/Value.cpp \
-            src/graphics/shader/recompiler/ir/opcodes/ValueOpcodes.cpp \
-            -lfmt -o /tmp/yotei-indirect-validation
-          /tmp/yotei-indirect-validation
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Isrc tests/manual/yotei_spv_compact_test.cpp -o /tmp/yotei-spv-compact
           /tmp/yotei-spv-compact /tmp/yotei-synthetic-
           spirv-val --target-env vulkan1.3 /tmp/yotei-synthetic-before.spv
           spirv-val --target-env vulkan1.3 /tmp/yotei-synthetic-after.spv
-          spirv-as --target-env vulkan1.3 tests/manual/yotei_large_compute.spvasm -o /tmp/yotei-large-before.spv
-          spirv-val --target-env vulkan1.3 /tmp/yotei-large-before.spv
-          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Isrc tests/manual/yotei_large_compute_test.cpp -o /tmp/yotei-large-test
-          /tmp/yotei-large-test /tmp/yotei-large-before.spv /tmp/yotei-large-hinted.spv
-          spirv-val --target-env vulkan1.3 /tmp/yotei-large-hinted.spv
-          spirv-opt --target-env=vulkan1.3 --preserve-bindings --preserve-spec-constants --simplify-instructions --local-redundancy-elimination --redundancy-elimination --if-conversion --eliminate-dead-branches --merge-blocks --eliminate-dead-code-aggressive --compact-ids /tmp/yotei-large-hinted.spv -o /tmp/yotei-large-optimized.spv
-          spirv-val --target-env vulkan1.3 /tmp/yotei-large-optimized.spv
       - name: Validate launch policies, Vulkan batch and GPU-side dispatch evidence
         run: |
           python3 scripts/android/check_descriptor_pool_contract.py

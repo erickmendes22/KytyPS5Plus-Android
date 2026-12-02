@@ -44,7 +44,6 @@
 #include "graphics/host_gpu/renderer/pipeline/shaderDump.h"
 #include "graphics/host_gpu/renderer/pipeline/yoteiComputeCompilerPolicy.h"
 #include "graphics/host_gpu/renderer/pipeline/yoteiSpirvCompact.h"
-#include "graphics/host_gpu/renderer/pipeline/yoteiCompileWatch.h"
 #include "graphics/host_gpu/renderer/demonsPrelightTrace.h"
 #include "graphics/host_gpu/renderer/pipeline/walkFan.h"
 #include "graphics/host_gpu/renderer/render.h"
@@ -74,6 +73,7 @@
 #include <span>
 #include <spirv-tools/libspirv.hpp>
 #include <spirv-tools/optimizer.hpp>
+#include <spirv/unified1/spirv.hpp>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -386,92 +386,44 @@ bool ValidateShaderSpirv(const char* label, uint64_t shader_hash,
 	return false;
 }
 
-// The new witness is dominated by main, not the indirect-buffer helpers.
-// Apply only semantics-preserving, non-inlining/non-unrolling passes from
-// the pinned SPIRV-Tools library. Preserve bindings, specialization constants
-// and reachable effects. Keep the last validated stage if the next fails.
-void PrepareYoteiLargeCompute(std::vector<uint32_t>& code,const ShaderRecompiler::CompileOptions& options) {
-    using namespace YoteiLargeCompute;
-    const auto original=XXH3_64bits(code.data(),code.size()*sizeof(uint32_t));
-    if(original!=Original) {
-        Log::WriteToConsoleAndLog(fmt::format(
-            "[YOTEI_LARGE_SPIRV] different permutation={:016x}; unchanged\n",original));
-        return;
-    }
-    Stats before{};
-    if(!Inspect(code,before) || before.instructions!=84215u || before.phis!=10872u ||
-       before.blocks!=5281u || before.loops!=61u || before.unroll_none!=61u) {
-        Log::WriteToConsoleAndLog("[YOTEI_LARGE_SPIRV] witness structure mismatch; unchanged\n");
-        return;
-    }
-    auto hinted=code;
-    if(!MarkDontUnroll(hinted,61u) ||
-       !ValidateShaderSpirv(options.dump_label,options.shader_hash,hinted,
-                            options.maintenance8_enabled,true)) return;
-    Stats hint_stats{};
-    if(!Inspect(hinted,hint_stats)) return;
-    Log::WriteToConsoleAndLog(fmt::format(
-        "[YOTEI_LARGE_SPIRV] original={:016x} loops={} DontUnroll={} instructions={} phi={} blocks={}\n",
-        original,hint_stats.loops,hint_stats.dont_unroll,hint_stats.instructions,hint_stats.phis,hint_stats.blocks));
-    // Validate value numbering and CFG cleanup independently.
-    auto best=std::move(hinted);
-    auto best_stats=hint_stats;
-    auto best_hash=XXH3_64bits(best.data(),best.size()*sizeof(uint32_t));
-    const auto run=[&](const char* phase,bool cleanup) {
-        std::vector<uint32_t> reduced;
-        std::string messages;
-        bool ok=false;
-        {
-            CompileWatch monitor(phase);
-            spvtools::Optimizer opt(SPV_ENV_VULKAN_1_3);
-            opt.SetMessageConsumer([&](spv_message_level_t,const char*,const spv_position_t&,const char* msg) {
-                if(messages.size()<2048) messages+=msg;
-            });
-            if(!cleanup) {
-                opt.RegisterPass(spvtools::CreateSimplificationPass());
-                opt.RegisterPass(spvtools::CreateLocalRedundancyEliminationPass());
-                opt.RegisterPass(spvtools::CreateRedundancyEliminationPass());
-                opt.RegisterPass(spvtools::CreateIfConversionPass());
-            } else {
-                opt.RegisterPass(spvtools::CreateDeadBranchElimPass());
-                opt.RegisterPass(spvtools::CreateBlockMergePass());
-            }
-            opt.RegisterPass(spvtools::CreateCompactIdsPass());
-            spvtools::ValidatorOptions validator;
-            validator.SetAllowOffsetTextureOperand(options.maintenance8_enabled);
-            spvtools::OptimizerOptions flags;
-            flags.set_validator_options(validator);
-            flags.set_preserve_bindings(true);
-            flags.set_preserve_spec_constants(true);
-            ok=opt.Run(best.data(),best.size(),&reduced,flags);
+// Run the pinned passes on the captured permutation. The accepted output's
+// reachable storage effects were compared offline to the original module.
+bool ReduceYoteiCompilerStall(std::vector<uint32_t>& code,
+                            const ShaderRecompiler::CompileOptions& options) {
+    using namespace YoteiComputeCompilerPolicy;
+    auto hinted = code;
+    for (size_t offset = 5; offset < hinted.size(); offset += hinted[offset] >> 16u) {
+        if ((hinted[offset] & 0xffffu) == spv::OpLoopMerge) {
+            hinted[offset + 3] = spv::LoopControlDontUnrollMask;
         }
-        Stats after{};
-        const bool inspected=ok && Inspect(reduced,after);
-        const auto candidate_hash=inspected ? XXH3_64bits(reduced.data(),reduced.size()*sizeof(uint32_t)) : 0;
-        const bool accept=inspected && AcceptOptimization(best_stats,after,best_hash,candidate_hash) &&
-            ValidateShaderSpirv(options.dump_label,options.shader_hash,reduced,
-                                options.maintenance8_enabled,true);
-        Log::WriteToConsoleAndLog(fmt::format(
-            "[YOTEI_LARGE_SPIRV] phase={} preopt_ok={} accepted={} input={:016x} output={:016x} instructions={}->{} phi={}->{} blocks={}->{} "
-            "bitcasts={}->{} bytes={}->{} message={}\n",
-            phase,ok,accept,best_hash,candidate_hash,best_stats.instructions,after.instructions,best_stats.phis,after.phis,
-            best_stats.blocks,after.blocks,best_stats.bitcasts,after.bitcasts,
-            best.size()*4u,reduced.size()*4u,messages.substr(0,2048)));
-        if(accept) {
-            best=std::move(reduced);
-            best_stats=after;
-            best_hash=candidate_hash;
-        }
-    };
-    run("spirv_value_numbering",false);
-    run("spirv_cfg_cleanup",true);
-    const bool accept=best_stats.instructions<before.instructions;
-    code=std::move(best);
-    Log::WriteToConsoleAndLog(fmt::format(
-        "[YOTEI_LARGE_SPIRV] selected={:016x} mode={}\n",
-        best_hash,accept?"preopt":"loop-hints"));
-}
+    }
 
+    spvtools::Optimizer optimizer(SPV_ENV_VULKAN_1_3);
+    optimizer.RegisterPass(spvtools::CreateSimplificationPass());
+    optimizer.RegisterPass(spvtools::CreateLocalRedundancyEliminationPass());
+    optimizer.RegisterPass(spvtools::CreateRedundancyEliminationPass());
+    optimizer.RegisterPass(spvtools::CreateIfConversionPass());
+    optimizer.RegisterPass(spvtools::CreateCompactIdsPass());
+    optimizer.RegisterPass(spvtools::CreateDeadBranchElimPass());
+    optimizer.RegisterPass(spvtools::CreateBlockMergePass());
+    optimizer.RegisterPass(spvtools::CreateCompactIdsPass());
+
+    spvtools::ValidatorOptions validator;
+    validator.SetAllowOffsetTextureOperand(options.maintenance8_enabled);
+    spvtools::OptimizerOptions flags;
+    flags.set_validator_options(validator);
+    flags.set_preserve_bindings(true);
+    flags.set_preserve_spec_constants(true);
+    std::vector<uint32_t> reduced;
+    if (!optimizer.Run(hinted.data(), hinted.size(), &reduced, flags) ||
+        XXH3_64bits(reduced.data(), reduced.size() * sizeof(uint32_t)) != StallReduced ||
+        !ValidateShaderSpirv(options.dump_label, options.shader_hash, reduced,
+                             options.maintenance8_enabled, true)) {
+        return false;
+    }
+    code = std::move(reduced);
+    return true;
+}
 
 } // namespace
 
@@ -728,20 +680,28 @@ struct PipelineCache::ProgramCache {
 			}
 		}
 		auto program = std::move(result.program).TakeCompiledInfo();
-        // The very large compiler witness has already been translated and
-        // validated. Release its guest SSA storage before host preoptimization.
-        if(ShaderDump::YoteiPipelineCapture() && options.stage==ShaderType::Compute &&
-           options.shader_hash==YoteiLargeCompute::Guest && graphics.IsMesaTurnip()) {
-            const auto& props=graphics.GetPhysicalDeviceProperties();
-            const char* opt=std::getenv("KYTY_YOTEI_COMPUTE_SAFE");
-            if(YoteiComputeCompilerPolicy::GameHubStall(true,true,props.deviceID,props.driverVersion,
-                VulkanDriver::DriverCacheIdentity(),options.shader_hash,!opt || std::strcmp(opt,"0")!=0)) {
-                result.program=ShaderRecompiler::IR::Program{};
-                std::string{}.swap(result.decoded_dump);
-                std::string{}.swap(result.ir_dump);
-                PrepareYoteiLargeCompute(result.spirv,options);
-            }
-        }
+		if (options.stage == ShaderType::Compute &&
+		    options.shader_hash == YoteiComputeCompilerPolicy::StallGuest &&
+		    ShaderDump::YoteiPipelineCapture() && graphics.IsMesaTurnip()) {
+			const auto& properties = graphics.GetPhysicalDeviceProperties();
+			const char* opt = std::getenv("KYTY_YOTEI_COMPUTE_SAFE");
+			if (YoteiComputeCompilerPolicy::GameHubCompilerStall(
+			        true, true, properties.deviceID, properties.driverVersion,
+			        VulkanDriver::DriverCacheIdentity(), options.shader_hash,
+			        !opt || std::strcmp(opt, "0") != 0) &&
+			    XXH3_64bits(result.spirv.data(), result.spirv.size() * sizeof(uint32_t)) ==
+			        YoteiComputeCompilerPolicy::StallOriginal) {
+				result.program = ShaderRecompiler::IR::Program {};
+				std::string {}.swap(result.decoded_dump);
+				std::string {}.swap(result.ir_dump);
+				const bool reduced = ReduceYoteiCompilerStall(result.spirv, options);
+				Log::WriteToConsoleAndLog(fmt::format(
+				    "[YOTEI_STALL_SPIRV] guest={:016x} reduced={} module={:016x}\n",
+				    options.shader_hash, reduced,
+				    reduced ? YoteiComputeCompilerPolicy::StallReduced :
+				              YoteiComputeCompilerPolicy::StallOriginal));
+			}
+		}
 		// Pair every captured compute/vertex permutation with the executable
 		// that existed before diagnostic stores were inserted. The producer
 		// witness uses the bound handle to recover this exact original.

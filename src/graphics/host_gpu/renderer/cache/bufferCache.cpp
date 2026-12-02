@@ -2039,9 +2039,8 @@ void BufferCache::RunGarbageCollector() {
 			EXIT("BufferCache: garbage collection retained GPU ownership\n");
 		}
 		m_memory_tracker.UntrackMemory(buffer.CpuAddress(), buffer.Size());
-		// The wait above finished the readback tick. Unregister records the BDA
-		// clear on the next command buffer, which can still refer to this backing.
-		DeleteBuffer(id);
+		Unregister(id);
+		m_slot_buffers.erase(id);
 	}
 }
 

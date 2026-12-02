@@ -2,7 +2,6 @@
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
 #include "graphics/shader/recompiler/BufferFormat.h"
 
-#include <algorithm>
 #include <fmt/format.h>
 #include <xbyak/xbyak.h>
 #include <map>
@@ -480,24 +479,16 @@ void ValidateProgram(const Program& program, bool require_ssa) {
 					return Fail(fmt::format("{} has a non-buffer resource kind",
 					                        ValueOpcodeName(inst.GetOpcode())));
 				}
-                if (memory.kind == ResourceKind::IndirectBuffer &&
-                    !memory.SupportsIndirectAccess(inst.GetOpcode(),
-                        program.stage==ShaderType::Compute,program.info.bda_writes)) {
-                    return Fail(fmt::format(
-                        "indirect buffer capability mismatch shader=0x{:016x} pc=0x{:08x} "
-                        "opcode={} bits={} dwords={} components={} component_index={} typed={} "
-                        "formatted={} bda_writes={}",
-                        program.shader_hash,inst.Flags<MemoryFlags>().pc,
-                        ValueOpcodeName(inst.GetOpcode()),memory.data_bits,memory.data_dwords,
-                        memory.component_count,memory.component_index,memory.typed,
-                        memory.formatted,program.info.bda_writes));
-                }
+				if (memory.kind == ResourceKind::IndirectBuffer &&
+				    !memory.SupportsIndirectBufferLoad(inst.GetOpcode()) &&
+				    !(program.info.bda_writes && memory.SupportsIndirectRawWrite(inst.GetOpcode()))) {
+					return Fail("indirect buffer requires a scalar, raw 8/16-bit, raw DWORD x1/x2/x3/x4, "
+					            "or formatted X load");
+				}
 				const auto access = BufferAccessOf(inst.GetOpcode());
 				const bool packed_formatted =
 				    (access == BufferAccess::Read || access == BufferAccess::Write) && memory.formatted &&
-                    memory.data_bits == 16u &&
-                    IndirectFormattedPolicy::Shape(memory.data_bits,memory.component_count,
-                                                   buffer_components);
+				    memory.data_bits == 16u && memory.component_count == 4u && buffer_components == 2u;
 				if (buffer_components > 1u &&
 				    (!vector_buffer || (memory.data_bits != 32u && !packed_formatted) ||
 				     memory.data_dwords != buffer_components || memory.component_index != 0u)) {

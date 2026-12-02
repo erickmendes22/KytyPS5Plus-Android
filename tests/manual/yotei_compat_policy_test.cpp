@@ -228,6 +228,11 @@ static void CheckExtendedIndirectFormattedGeometry() {
     static_assert(!GameHubWitness(true,true,0x44050a31,0x06802063,binary,0x73b6a2fc1ccbbf27ull,true));
     static_assert(!GameHubWitness(true,true,0x44050a31,0x06802063,"other",0xa893be6e5bb32506ull,true));
     static_assert(!GameHubWitness(false,true,0x44050a31,0x06802063,binary,0xa893be6e5bb32506ull,true));
+    static_assert(GameHubCompilerStall(true,true,0x44050a31,0x06802063,binary,StallGuest,true));
+    static_assert(!GameHubCompilerStall(true,true,0x44050a31,0x06802063,binary,0xa893be6e5bb32506ull,true));
+    static_assert(!GameHubCompilerStall(true,true,0x44050a31,0x06802063,"other",StallGuest,true));
+    static_assert(!GameHubCompilerStall(false,true,0x44050a31,0x06802063,binary,StallGuest,true));
+    static_assert(!GameHubCompilerStall(true,true,0x44050a31,0x06802063,binary,StallGuest,false));
 }
 int main(){
     CheckExtendedIndirectFormattedGeometry();
