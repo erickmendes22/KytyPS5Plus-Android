@@ -2241,6 +2241,9 @@ bool SrtWalker::RefreshDirectBatch(std::vector<uint32_t>& flat) {
         !m_program.control_flow.empty() || reads.size()<8 || reads.size()>MaxWords ||
         direct.size()!=reads.size() || m_program.evaluation_value_count>4096 ||
         !SrtReadCapture::CanBatchOrdinaryReads(m_runtime) || SrtReadCapture::CapturesOrdinaryReads(m_runtime)) return false;
+    // Long runs already use the old wide reader efficiently. Do not build a
+    // second plan for them merely to save a backing-map lock.
+    if (!HasFragmentedRuns(std::span(direct))) return false;
     Plan plan;
     std::array<uint64_t,64> used{};
     for (size_t i=0;i<reads.size();++i) {
