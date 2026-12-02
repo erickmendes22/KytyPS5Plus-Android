@@ -184,3 +184,7 @@ Seis janelas da cena contêm 138 esperas do contador (29,10 ms/flip). Leituras d
 ## Espera do contador após a captura 821
 
 A #821 registrou 140 esperas no tick atual e 29,51 ms/flip em 0x16. As nove recusas de imagem amostradas foram no índice 1, formato 100, nos endereços 0x282b60000 e 0x284c80000. A verificação agora aplica a mesma normalização de formato e aspecto de FindView ao proprietário corrente. O teste reproduz os dois intervalos com proprietários modelados e detecta a retirada da normalização.
+
+## Releitura SRT de 796 palavras — 2 de dezembro
+
+M3, captura 20261202-100928. O filtro no despacho excluía a tabela de 796 DWORDs antes da prova do produtor 22e0328668b00aa3. O teste dos índices 170, 180 e 48 admitiu 456, 436 e 700 períodos dos 795 exercitados. A queda de espera no aparelho permanece em aberto.

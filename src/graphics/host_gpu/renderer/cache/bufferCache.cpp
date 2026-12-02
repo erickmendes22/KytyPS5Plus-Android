@@ -1108,7 +1108,7 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
     const auto opcode=Common::PerfStats::CurrentPm4Opcode();
     if(opcode!=0x2du && opcode!=0x35u)return false;
     auto* record=m_exact_producer_reads.Find(address,4);
-    if(!record || !ExactSmallProducer::SamplerSpan(shader,address-record->destination.address,bytes))
+    if(!record || !ExactSmallProducer::ReadSpan(shader,record->destination.bytes,address-record->destination.address,bytes))
         return false;
     const auto refuse=[&](const char* reason) {
         static thread_local uint64_t count=0;

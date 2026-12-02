@@ -182,3 +182,7 @@ APK #821, núcleo 5ac02a9, assinatura v2 verificada, SHA-256 22d2913dd969d52d444
 Candidato após #821. Eliminada em teste local a recusa indevida de leitura R32Sfloat de profundidade nos dois intervalos observados. Permanecem as recusas por escrita, atualização pendente e sobreposição de stencil. Ganho de tempo e admissões no aparelho aguardam captura.
 
 Dois controles por jogo iniciam desligados. O compute indireto só é omitido para o prefixo capturado com cadeia de ponteiros limpa e contador zero. O teste de pixel omite o draw por hash antes da materialização dos recursos. DS_SHADER_TRIAL distingue omissões e retornos ao compute original. A cobertura, os efeitos visuais e o tempo economizado precisam de captura.
+
+## Releitura SRT de 796 palavras — 2 de dezembro
+
+Base cb3877d, correção testada localmente em 3b38371. A restrição antecipada a 180 palavras foi removida. O replay sintético dos casos aceitos teve 1.069.152 pares de sementes sem divergência. Nenhum ramo de desempenho em gameplay foi eliminado nesta etapa. A próxima captura deve medir admissões, recusas, espera por opcode e tempo por flip no mesmo trecho.

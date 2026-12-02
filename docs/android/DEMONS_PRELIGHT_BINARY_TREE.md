@@ -180,3 +180,7 @@ Seis janelas da cena contêm 138 esperas do contador (29,10 ms/flip). Leituras d
 ## Espera do contador após a captura 821
 
 O índice 1 passou no modelo de leitura R32Sfloat de profundidade. Em gameplay, confrontar admissões com contagem de esperas e ms/flip de 0x16. Se a tentativa for recusada, seguir a primeira razão registrada e o índice correspondente. Nenhum ramo visual fechado.
+
+## Releitura SRT de 796 palavras — 2 de dezembro
+
+Contrato de desempenho da tabela de 796 palavras. Seguir produtor 22e0328668b00aa3 → palavra 170 → consumidor 87f8e2aba008556d em 0x2D, com controles nos índices 48 e 180 em 0x35. Após a prova aritmética local, a decisão no aparelho depende das entradas, da propriedade do recurso e do tempo por flip.
