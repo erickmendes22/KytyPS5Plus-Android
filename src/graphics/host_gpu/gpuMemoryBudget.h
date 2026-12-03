@@ -75,6 +75,19 @@ static_assert(DirtyRetirementNeeded(6000 * MiB, 5000 * MiB, 1000 * MiB));
 static_assert(!DirtyRetirementNeeded(6000 * MiB, 5000 * MiB, 1001 * MiB));
 static_assert(!DirtyRetirementNeeded(6000 * MiB, 5000 * MiB, 7000 * MiB));
 
+// A cold dirty range may be published from its existing host-visible native
+// allocation only with complete writer coverage and an already finished tick.
+// In particular, neither an unknown writer nor the open command is ready.
+[[nodiscard]] constexpr bool CompletedDirtyWriter(uint64_t writer, uint64_t known,
+                                                   uint64_t current, bool exact) {
+    return exact && writer != 0 && writer <= known && writer < current;
+}
+static_assert(CompletedDirtyWriter(20,20,21,true));
+static_assert(!CompletedDirtyWriter(20,19,21,true));
+static_assert(!CompletedDirtyWriter(21,21,21,true));
+static_assert(!CompletedDirtyWriter(0,20,21,true));
+static_assert(!CompletedDirtyWriter(20,20,21,false));
+
 // PPSA24156: the two Android REASON_LOW_MEMORY sessions (09:54 / 09:58)
 // exhausted shared RAM while creating hundreds of sampled images. Vulkan
 // vmaCreateImage had not yet returned OOM, so the existing allocation-failure

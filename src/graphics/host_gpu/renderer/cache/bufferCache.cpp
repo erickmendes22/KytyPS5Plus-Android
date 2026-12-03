@@ -318,6 +318,19 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			const auto current = m_scheduler.CurrentTick();
 			lag = current - (writer != 0 ? writer : m_scheduler.GetMasterSemaphore().KnownGpuTick());
 		}
+        // Bounded fault witness: record the actual dirty transfer and writer
+        // version, not just the aggregate wait family. No new read or submit.
+        if (m_readback_reader == Common::PerfStats::kReaderGuestWrite && DemonsSrtHot::Enabled()) {
+            static thread_local uint32_t write_fault_reports = 0;
+            if (write_fault_reports < 64) {
+                ++write_fault_reports;
+                Log::WriteToConsoleAndLog(fmt::format(
+                    "[DS_WRITE_FAULT_OWNER] addr=0x{:x} bytes={} dirty_begin=0x{:x} dirty_bytes={} ranges={} packed_bytes={} writer={} current={} known={} in_place={}\n",
+                    vaddr,size,buffer_address+copies.front().srcOffset,copies.front().size,
+                    copies.size(),total_size,writer,m_scheduler.CurrentTick(),
+                    m_scheduler.GetMasterSemaphore().KnownGpuTick(),!buffer.ReadbackView().empty()));
+            }
+        }
 		profile_srt = UfcPerf::ProfileSrtDownload(m_readback_reader) &&
 		              size != 0 && size <= UINT64_MAX - vaddr;
 		if (profile_srt) {
@@ -1592,6 +1605,7 @@ bool BufferCache::CanPreserveDeferredBuffer(uint64_t guest,uint64_t size) {
     return id&&*id&&!IsBufferInvalid(*id)&&m_slot_buffers[*id].IsInBounds(address,size);
 }
 bool BufferCache::HasAmbiguousProducerWord(uint64_t address) {
+    if (!GuestGpu::IsGpuThread() || GpuPipeline::Enabled() || GpuPipeline::BackIfCreated() != nullptr) return false;
     // Hint only. The native copy still proves mapping, current ownership,
     // writer order and lack of pending publication through its normal path.
     const auto* record = m_exact_producer_reads.Find(address, 4);
@@ -1732,6 +1746,19 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 		if(is_write && m_exact_producer_reads.Active())m_exact_producer_reads.Invalidate(vaddr,size);
 		const UfcPerf::ScopedDownloadReader download_reader(reader);
 		m_readback_reader = reader;
+        // A previous serial publication may have satisfied this fault while
+        // its callback was queued. Claim clean pages without finding/merging
+        // a native buffer, but do not bypass any pending producer or publisher.
+        if (is_write && DemonsSrtHot::Enabled() && GuestGpu::IsGpuThread() &&
+            !GpuPipeline::Enabled() && GpuPipeline::BackIfCreated() == nullptr &&
+            !m_memory_tracker.IsRegionGpuModified(vaddr,size) &&
+            !HasGpuDirtyBytes(vaddr,size) && !HasPendingBackingPublication(vaddr,size) &&
+            !m_scheduler.HasOutstandingPriorityOperations()) {
+            m_memory_tracker.TakeGpuPagesForCpu(vaddr,size);
+            DemonsIndirectWitness::Signal(DemonsIndirectWitness::SignalKind::ReadMemory,
+                vaddr,size,true,2ull);
+            return;
+        }
 		auto& buffer = m_slot_buffers[FindBuffer(vaddr, size)];
 
 		static uint32_t diff_logged = 0;
@@ -2734,6 +2761,42 @@ void BufferCache::RunGarbageCollector() {
 	uint64_t              retired_bytes = 0;
 	uint64_t              largest_addr  = 0;
 	uint64_t              largest_size  = 0;
+    size_t completed_dirty = 0;
+    const auto completed_in_place = [&](Buffer& buffer) {
+        if (!clean_first || !DemonsSrtHot::Enabled() || !m_targeted_readback ||
+            !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() ||
+            GpuPipeline::BackIfCreated() != nullptr || !m_scheduler.Active() ||
+            buffer.ReadbackView().empty() || m_scheduler.HasOutstandingPriorityOperations() ||
+            HasPendingBackingPublication(buffer.CpuAddress(),buffer.Size())) return false;
+        const auto current = m_scheduler.CurrentTick();
+        const auto known = m_scheduler.GetMasterSemaphore().KnownGpuTick();
+        bool ready = true, any = false;
+        m_memory_tracker.ForEachDownloadRange<false>(buffer.CpuAddress(),buffer.Size(),
+            [&](uint64_t address,uint64_t bytes) noexcept {
+                m_gpu_modified_ranges.ForEachInRange(address,bytes,[&](uint64_t begin,uint64_t end) {
+                    if (!ready) return;
+                    any = true;
+                    const auto writer = WriterTick(begin,end);
+                    ready = GpuBudget::CompletedDirtyWriter(writer,known,current,
+                        HasExactWriterCoverage(m_write_ticks,m_pending_writes,current,begin,end,writer));
+                });
+            });
+        if (!ready || !any) return false;
+        // Reuse the established in-place publication; every dirty writer
+        // has already completed. Retire the handle using the same deferred
+        // lifetime as a clean buffer, never erase it before queued readers.
+        const Common::PerfStats::ScopedWaitSite wait_site(Common::PerfStats::Wait::SemGcBuffer);
+        const auto previous_reader = m_readback_reader;
+        m_readback_reader = Common::PerfStats::kReaderOther;
+        const bool downloaded = DownloadBufferMemory<false>(buffer,buffer.CpuAddress(),buffer.Size());
+        m_readback_reader = previous_reader;
+        EXIT_IF(!downloaded);
+        m_memory_tracker.UnmarkRegionAsGpuModified(buffer.CpuAddress(),buffer.Size());
+        EXIT_IF(m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(),buffer.Size()) ||
+                m_gpu_modified_ranges.Intersects(buffer.CpuAddress(),buffer.Size()));
+        ++completed_dirty;
+        return true;
+    };
 	const auto retire = [&](BufferId id, bool dirty) {
 		auto& buffer = m_slot_buffers[id];
 		retired_bytes += buffer.Size();
@@ -2741,7 +2804,7 @@ void BufferCache::RunGarbageCollector() {
 			largest_size = buffer.Size();
 			largest_addr = buffer.CpuAddress();
 		}
-		if (dirty) {
+		if (dirty && !completed_in_place(buffer)) {
 			EXIT_NOT_IMPLEMENTED(!DownloadBufferMemory<true>(buffer, buffer.CpuAddress(), buffer.Size()));
 			dirty_buffers.push_back(id);
 		} else {
@@ -2784,6 +2847,13 @@ void BufferCache::RunGarbageCollector() {
 			     largest_size);
 		}
 	}
+    if (completed_dirty) {
+        static thread_local uint64_t count = 0;
+        const auto n = ++count;
+        if (n <= 8 || (n & (n-1)) == 0)
+            Log::WriteToConsoleAndLog(fmt::format(
+                "[DS_GC_COMPLETED_WRITERS] buffers={} count={}\n",completed_dirty,n));
+    }
 	if (dirty_buffers.empty()) {
 		return;
 	}

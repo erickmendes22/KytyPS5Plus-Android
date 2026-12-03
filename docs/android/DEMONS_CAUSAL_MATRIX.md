@@ -4,6 +4,19 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Contrato local após #917 (03/12/2026)
+
+| Aresta local | Evidência e controle | Estado |
+|---|---|---|
+| 22e0328668b00aa3 → 180 DWORDs → ced3513fca739c65 0x15/0x20ed7fdf0 | Espelho singleton registrado writer 55; endereço/consumidor hot recorrente, mas sem todos os valores das versões posteriores | MATCH de identidade inicial; INCOMPLETE de toda a espera |
+| Singleton S# → memo exato → backing CPU | Log ordinário dos 16 B substituído por testemunha do conjunto singleton atual; mapeamento, alteração de valor, múltiplos candidatos e ausência de autoridade controlados | DIVERGENCE de caminho corrigida; 100.000 comparações modeladas sem erro, CI integrada pendente |
+| Tabela 796 → folha exclusivamente shader | Recusas aritméticas reais; envelope de quocientes ambíguo. Não confundir folha com operando CPU. Caminho nativo mantém verificação de ownership/ordem e recusa clean slot | Conservação GPU condicional; INCOMPLETE de cobertura em gameplay |
+| Produção → preparação serial | Reusar domínio puro somente com entradas completas e período iguais; rejeição aritmética antes das consultas de posse | Teste integrado ampliado, sem tempo no aparelho |
+| Coleta → publicação → vida útil | Autoridade completa de writers concluídos, prioridade/publicação vazias e view host-visible; reusar in-place e vida útil diferida, fallback original | 524.288 decisões locais sem divergência; redução de espera ainda não medida |
+| Fault de escrita → publicação | Skip de lookup apenas quando página já limpa e sem bytes GPU/publicação pendente; witness limitado de dirty range/tick | INCOMPLETE: ainda não há prova de que fault com writer ativo possa dispensar publicação |
+
+Recorte somente session.log #917: 220,58 ms/flip, PM4 170,02, downloads 20,67, write 10,21, GC 6,05. Não somar contadores sobrepostos. Manter 0x16. Contrato ativo é singleton/versão da faixa; demais melhorias não provam corte do ramo. Próximo APK verifica no mesmo caso se desaparece a leitura ordinária recorrente ou se a autoridade/uso CPU muda.
+
 ## Candidato integrado após #914 (dados somente session.log)
 
 | Aresta local | Controle ou alteração | Estado antes da nova CI |

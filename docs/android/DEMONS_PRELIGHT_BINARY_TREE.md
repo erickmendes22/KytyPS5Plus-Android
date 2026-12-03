@@ -4,6 +4,12 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Contrato ativo após #917 — validação recorrente de S# singleton
+
+Produtor 22e0328668b00aa3 → faixa 0x20ed7fcb0/720 B → DWORD 80/descritor completo em 0x20ed7fdf0 → consumidor ced3513fca739c65 → memo/replay → espera 0x15. Captura 20261203-185348 (session.log somente) registra um espelho de um candidato no writer 55 e o mesmo leitor/endereço em eventos hot; não fixa a identidade de todas as versões futuras. O código da #917 volta a tratar os 16 B de singleton como leitura CPU ordinária. A correção troca essa dependência por testemunha do conjunto completo atual, sem afirmar que um conjunto múltiplo é único. MATCH: mesma saída de descritor e binding, sem reader de saída quando a autoridade e singleton se mantêm. DIVERGENCE: mudança de candidato, perda de authority ou uso CPU necessário, seguir primeiro estado divergente; reconstruir materialização ou recorrer ao reader autorizado. INCOMPLETE: falta da versão/valores da chamada, sem cortar a espera global. Teste local 100.000 casos modelados, integrado pendente.
+
+Controles complementares: tabela 796 tem quociente ambíguo; preservar folha exclusivamente shader na GPU sem adivinhar valores. Manter publicação do writer ativo, usar coleta in-place só com writer exato concluído; teste de decisão 524.288 casos modelados. Falha de escrita só evita lookup se já limpa; testemunha limitada registra a transferência remanescente. Nenhuma eliminação real de ramo, redução temporal ou ganho de FPS ainda demonstrado. Referência histórica #902, comparação apenas session.log; preservar 0x16, assinatura e política original de build.
+
 ## Contratos locais do candidato integrado após #914
 
 Primeira aresta: mutação de mapeamento → versão da faixa do produtor → uso da folha/especialização. Provar ausência de alteração virtual e física, ausência de alias concorrente e writer exato; rejeitar quando o histórico não cobre a transição. Teste local do histórico: 10.000 casos modelados aprovados. Não certifica todas as versões reais do jogo.
