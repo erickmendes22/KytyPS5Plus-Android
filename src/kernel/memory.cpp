@@ -1516,18 +1516,18 @@ bool CanCaptureNativeShaderWord(uint64_t guest) {
         IsGpuAddressRange(address,4) && IsMappedRange(guest,4) &&
         GetGpuResources().GetBufferCache().CanCaptureNativeShaderWord(guest);
 }
-bool CanCaptureProfiledSrtLeaf(uint64_t guest) {
+static bool ProfiledSrtAllowsNativeWord(uint64_t guest) {
     using namespace Graphics::DemonsSrtHot;
     const auto address = Kernel::AddressFold::Fold(guest);
     const auto use = slow_srt_pages.Lookup(address);
+    if (use == SlowSrtPages::Use::ShaderScalar) return true;
     const bool observed = ObservedSlowScalar(Common::PerfStats::CurrentTraceShader());
-    // A host operand elsewhere on this page is not a CPU use of this
-    // independently classified shader-only leaf. Preserve a genuinely
-    // ambiguous producer word by the existing ordered native copy path.
-    const bool ambiguous_leaf = use == SlowSrtPages::Use::HostOperand && observed &&
+    const bool ambiguous = use == SlowSrtPages::Use::HostOperand && observed &&
         g_gpu_resources && GetGpuResources().GetBufferCache().HasAmbiguousProducerWord(address);
-    return (SlowSrtPages::CanDefer(use, use == SlowSrtPages::Use::Unseen && observed) ||
-            ambiguous_leaf) && CanCaptureNativeShaderWord(guest);
+    return SlowSrtPages::CanDefer(use, observed, ambiguous);
+}
+bool CanCaptureProfiledSrtLeaf(uint64_t guest) {
+    return ProfiledSrtAllowsNativeWord(guest) && CanCaptureNativeShaderWord(guest);
 }
 bool GetProducerSamplerMirror(uint64_t guest, Graphics::ProducerSamplerDomain::Samplers& output) {
     uint64_t address=0;
@@ -1565,11 +1565,11 @@ std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderWords(
 
 std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureProfiledShaderWords(
         std::span<const uint32_t> flat, std::span<const Graphics::NativeSrtWord> words) {
-    using namespace Graphics::DemonsSrtHot;
     // A later read in the same walk can discover that the CPU needs a page
-    // after an earlier leaf on that page was selected for a GPU copy.
+    // after a leaf was selected. Use the same policy at commit, then prove
+    // the native owner again before recording any copy.
     if (std::ranges::any_of(words, [](const auto& word) {
-        return slow_srt_pages.Lookup(Kernel::AddressFold::Fold(word.address)) == SlowSrtPages::Use::HostOperand;
+        return !ProfiledSrtAllowsNativeWord(word.address);
     })) return {};
     return CaptureNativeShaderWords(flat, words);
 }
