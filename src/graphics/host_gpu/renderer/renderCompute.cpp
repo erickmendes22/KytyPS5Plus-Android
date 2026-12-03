@@ -6932,9 +6932,13 @@ const char* RenderExecutor::TryRecordDsNativeBufferClear(CommandBuffer& buffer, 
 	if (!MatchesCode(params.hash, params.code)) return "shader_code";
 	if (LiveKnobs::SkipShader(params.hash) || DemonsCausalMatrix::Mode() != DemonsCausalMatrix::Control ||
 	    ShaderDump::DsLightingCapture() || DemonsPrelightTrace::Enabled()) return "diagnostic_mode";
-	if (params.user_data_count != 2 || input.async_compute || !input.group_id[0] ||
+	if (params.user_data_count != 2 || !input.group_id[0] ||
 	    input.threads_num[0] != LocalSize || input.threads_num[1] != 1 || input.threads_num[2] != 1 ||
 	    input.workgroup_counts[1] != 1 || input.workgroup_counts[2] != 1) return "dispatch_shape";
+	// Guest graphics and async compute packets share this Vulkan recorder.
+	// The writer ticks and barriers are valid only on the same scheduler.
+	auto& scheduler = m_context.GetCommandScheduler();
+	if (!scheduler.Active() || &buffer != &scheduler.Current()) return "different_recorder";
 	const auto groups = input.workgroup_counts[0];
 	const auto invocations = DispatchInvocations(mode, dispatch_x, groups,
 	    m_context.GetGraphics().GetPhysicalDeviceProperties().limits.maxComputeWorkGroupCount[0]);
@@ -6946,7 +6950,6 @@ const char* RenderExecutor::TryRecordDsNativeBufferClear(CommandBuffer& buffer, 
 	const auto descriptor_base = ScalarAddress(table[2], table[3]);
 	if (descriptor_base == 0 || descriptor_base > AddressMask - FirstWord * 4) return "descriptor_address";
 
-	auto& scheduler = m_context.GetCommandScheduler();
 	auto& cache = m_context.GetBufferCache();
 	Bindings bindings;
 	const auto preparation_tick = scheduler.CurrentTick();
@@ -6962,8 +6965,9 @@ const char* RenderExecutor::TryRecordDsNativeBufferClear(CommandBuffer& buffer, 
 	const auto count = ++admissions;
 	if (count <= 8 || (count & (count - 1)) == 0) {
 		Log::WriteToConsoleAndLog(fmt::format(
-		    "[DS_SRT_NATIVE_BUFFER_CLEAR] count={} dest=0x{:x} records={} groups={} invocations={} native_limits={}\n",
-		    count, bindings.guest_destination, bindings.expected[2], groups, invocations, bindings.limits.native != 0));
+		    "[DS_SRT_NATIVE_BUFFER_CLEAR] count={} dest=0x{:x} records={} groups={} invocations={} native_limits={} async={}\n",
+		    count, bindings.guest_destination, bindings.expected[2], groups, invocations,
+		    bindings.limits.native != 0, input.async_compute));
 	}
 	ResetBindings();
 	return nullptr;
