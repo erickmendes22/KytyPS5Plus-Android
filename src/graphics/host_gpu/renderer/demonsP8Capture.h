@@ -26,9 +26,8 @@ inline std::atomic<bool> boundary_reached{false};
 inline uint64_t boundary_submit=0,boundary_version=0,boundary_owner=0,boundary_order=0;
 inline DemonsP8CapturePolicy::SustainedDark dark_selection;
 inline bool EvidenceFrame(int32_t frame){
-    if (!available.load() || stopped.load()) return false;
     const auto f=target.load();
-    return f>0&&frame>=f-1&&frame<=f;
+    return available.load()&&!stopped.load()&&f>0&&frame>=f-1&&frame<=f;
 }
 inline bool BeginEvidence(int32_t frame){
     if(!EvidenceFrame(frame))return false;

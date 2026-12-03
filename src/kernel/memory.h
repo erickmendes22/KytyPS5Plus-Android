@@ -144,17 +144,12 @@ bool                   TryReadCleanShaderResourceBacking(uint64_t vaddr, void* d
 bool                   TryReadCompletedShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size);
 bool                   TryReadMixedShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size);
 bool GetShaderResourceMappingStamp(uint64_t& backing,uint64_t& virtual_mapping);
-bool RefreshShaderResourceMappingStamp(uint64_t address, uint64_t bytes,
-                                       uint64_t& backing, uint64_t& virtual_mapping);
 std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderTable(uint64_t vaddr, uint64_t size);
 bool CanCaptureNativeShaderWord(uint64_t address);
 bool CanCaptureProfiledSrtLeaf(uint64_t address);
 std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureProfiledShaderWords(
     std::span<const uint32_t> flat, std::span<const Graphics::NativeSrtWord> words);
 bool GetProducerSamplerMirror(uint64_t address, Graphics::ProducerSamplerDomain::Samplers& output);
-bool GetLiveScalarTable(uint64_t address, uint64_t bytes, Graphics::ProducerSamplerDomain::LiveTable& table);
-bool HasLiveScalarTable();
-Graphics::ProducerSamplerDomain::LiveTableRanges GetLiveScalarRanges();
 bool GetProducerWritableCandidate(uint64_t address, std::array<uint32_t, 4>& expected);
 const char* DeferredDsCounterRefusal(const Graphics::ShaderRecompiler::IR::CompiledShaderInfo& program,
     const Graphics::ShaderRecompiler::IR::ResourceSnapshot& snapshot,uint64_t counter);

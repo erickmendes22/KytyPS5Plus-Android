@@ -1178,14 +1178,13 @@ void CommandProcessor::ProcessPm4(Pm4Execution& execution) {
 		const auto        packet_header = packet[0];
 		const auto        opcode        = (packet_header >> 8u) & 0xffu;
 		EXIT_NOT_IMPLEMENTED(remaining_dw > total_dw);
-        const bool evidence_available = DemonsP8Capture::available.load();
-        if (evidence_available && opcode==Pm4::IT_DISPATCH_DIRECT && remaining_dw>=5 &&
-            packet[1]==44 && packet[2]==1 && packet[3]==1 &&
+        if (opcode==Pm4::IT_DISPATCH_DIRECT && remaining_dw>=5 &&
+            packet[1]==44 && packet[2]==1 && packet[3]==1 && DemonsP8Capture::available.load() &&
             Pm4::PacketSizeDw(packet_header)==5)
             DemonsP8Capture::RememberCountCommands(m_submit_id,cursor.offset_dw,cursor.commands);
-        const bool count_dispatch=evidence_available &&
-            (opcode==Pm4::IT_DISPATCH_DIRECT || opcode==Pm4::IT_DISPATCH_INDIRECT);
-        const bool p8_census=evidence_available && DemonsP8Capture::EvidenceFrame(m_renderer.GetGpu().GetFrameNum());
+        const bool count_dispatch=(opcode==Pm4::IT_DISPATCH_DIRECT || opcode==Pm4::IT_DISPATCH_INDIRECT) &&
+            DemonsP8Capture::available.load();
+        const bool p8_census=DemonsP8Capture::EvidenceFrame(m_renderer.GetGpu().GetFrameNum());
         const uint32_t p8_declared=p8_census?Pm4::PacketSizeDw(packet_header):0;
         const uint64_t p8_packet=p8_census?DemonsP8Capture::RecordGuestPacket(
             m_renderer.GetGpu().GetFrameNum(),m_submit_id,reinterpret_cast<uint64_t>(this),

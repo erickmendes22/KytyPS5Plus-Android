@@ -69,12 +69,10 @@ struct SlowSrtPages {
         return Lookup(address) != Use::Unseen;
     }
 
-    // Keep the page-level guard unless this shader-only leaf has its own
-    // observed consumer and a producer with no exact CPU reconstruction.
-    [[nodiscard]] static constexpr bool CanDefer(Use use, bool observed_shader,
-                                                bool ambiguous_producer_word = false) {
-        if (use == Use::HostOperand) return observed_shader && ambiguous_producer_word;
-        return use == Use::ShaderScalar || observed_shader;
+    // A blocking host operand on this page has demonstrated that deferring
+    // shader leaves alone can move the wait and add a GPU snapshot copy.
+    [[nodiscard]] static constexpr bool CanDefer(Use use, bool observed_shader) {
+        return use != Use::HostOperand && (use == Use::ShaderScalar || observed_shader);
     }
 
 private:

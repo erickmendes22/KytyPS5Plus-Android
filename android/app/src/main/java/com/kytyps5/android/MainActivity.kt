@@ -627,16 +627,18 @@ class MainActivity : Activity() {
         // title-scoped, managed guest engine config block which is reversible.
         if (game.titleId.equals("PPSA01341", ignoreCase = true)) {
             val firstBoot = perGame.demonsSoulsSkipPrompts && !perGame.demonsSoulsNexusRoute
-            if (firstBoot || perGame.demonsSouls720p) {
+            val effects = perGame.dsNoSpotShadows || perGame.dsNoParticles
+            if (firstBoot || perGame.demonsSouls720p || effects) {
                 val prepared = DemonsSoulsFirstBootPatch.prepare(File(game.path),
-                    File(filesDir, "game-patches"), firstBoot, perGame.demonsSouls720p)
+                    File(filesDir, "game-patches"), firstBoot, perGame.demonsSouls720p,
+                    perGame.dsNoSpotShadows, perGame.dsNoParticles)
                 dsPatchFile = prepared.path
                 if (dsPatchFile == null) {
                     val reason = "Demon's Souls memory patch not applied: " +
                         (prepared.error ?: "unknown error")
                     Log.w("KytyDSBoot", reason)
                     showMessage(reason)
-                    if (perGame.demonsSouls720p) return
+                    if (perGame.demonsSouls720p || effects) return
                 } else {
                     Log.i("KytyDSBoot", "Verified memory patch: " + prepared.verifiedMapping)
                 }

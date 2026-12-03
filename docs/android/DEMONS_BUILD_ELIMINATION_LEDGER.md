@@ -1,5 +1,10 @@
 # Demon's Souls — registro de eliminação causal por build
 
+## Launcher sobre a base #902
+
+PPSA01341 1.07. Controle: 144 flips em 30,265 s na captura 110207. Dois cortes independentes em RAM, cinco comparadores de sombras locais e quatro de partículas. Cada um usa o zero verificado em rodata e o desvio original. O teste x86-64 confirmou os flags da opção desligada nos nove pontos. Comparar PM4 e ms/flip no mesmo save; nenhum ganho em gameplay certificado.
+
+
 > **Diretriz vigente — confirmação explícita do usuário, 27/11/2026:** P8/P(8) foi descartado como modelo de investigação. O único método operacional é V4, por contratos causais locais. Não há obrigação de decidir uma divisão global nem reportar seu intervalo ou status. A documentação histórica abaixo conserva evidências e decisões anteriores, mas seus roteiros, prioridades e estados globais antigos não são instruções vigentes. Os identificadores P8_USE são apenas marcadores técnicos de captura.
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).

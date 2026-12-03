@@ -44,6 +44,8 @@ data class GameSettings(
     val demonsSoulsIsolateDepthOccluders: Boolean = false,
     val demonsSoulsMatrix: Int = 0, // A/B1/B2/C1/C2/D1/D2/E/F
     val demonsSoulsDepthEqualRelax: Int = 0, // 0=guest, 1=LE (optional), 2=GE (optional), 3=guest
+    val dsNoSpotShadows: Boolean = false,
+    val dsNoParticles: Boolean = false,
     val demonsSouls720p: Boolean = false,
     val readbackLead: Boolean = false,
     val deferCounterGate: Boolean = true,
@@ -72,6 +74,8 @@ data class GameSettings(
         .put("projectSrt", projectSrt)
         .put("scalarReadback", scalarReadback)
         .put("demonsSouls1080p", demonsSouls1080p)
+        .put("dsNoSpotShadows", dsNoSpotShadows)
+        .put("dsNoParticles", dsNoParticles)
         .put("demonsSouls720p", demonsSouls720p)
         .put("readbackLead", readbackLead)
         .put("deferCounterGate", deferCounterGate)
@@ -117,6 +121,8 @@ data class GameSettings(
                     projectSrt = obj.optBoolean("projectSrt", false),
                     scalarReadback = obj.optBoolean("scalarReadback", false),
                     demonsSouls1080p = obj.optBoolean("demonsSouls1080p", true),
+                    dsNoSpotShadows = obj.optBoolean("dsNoSpotShadows", false),
+                    dsNoParticles = obj.optBoolean("dsNoParticles", false),
                     demonsSouls720p = obj.optBoolean("demonsSouls720p", false),
                     readbackLead = obj.optBoolean("readbackLead", false),
                     deferCounterGate = obj.optBoolean("deferCounterGate", true),

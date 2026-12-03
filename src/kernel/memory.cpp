@@ -21,7 +21,6 @@
 #include "cpu/guestCpu.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
 #include "kernel/addressFold.h"
-#include "kernel/producerMappingHistory.h"
 #include "kernel/demonsRayOriginWatch.h"
 #include "kernel/sarosHostBankPolicy.h"
 #include "kernel/sarosLazyFoldPolicy.h"
@@ -277,7 +276,7 @@ public:
 	bool Add(uint64_t start, uint64_t size, uint64_t offset, int protection, int memory_type,
 	         VirtualRangeType type, const char* name, bool disallow_merge = false) {
 		Common::LockGuard lock(m_mutex);
-		Bump(start, size);
+		Bump();
 
 		if (start == 0 || size == 0 || size > UINT64_MAX - start) {
 			return false;
@@ -308,7 +307,7 @@ public:
 
 	bool Remove(uint64_t start, uint64_t size) {
 		Common::LockGuard lock(m_mutex);
-		Bump(start, size);
+		Bump();
 
 		auto position = m_ranges.find(start);
 		if (position != m_ranges.end() && position->second.size == size) {
@@ -338,7 +337,7 @@ public:
 
 	bool ReleaseReserved(uint64_t start, uint64_t size) {
 		Common::LockGuard lock(m_mutex);
-		Bump(start, size);
+		Bump();
 
 		auto position = m_ranges.find(start);
 		if (position != m_ranges.end() && position->second.size == size &&
@@ -352,7 +351,7 @@ public:
 	                 int protection, int memory_type, VirtualRangeType type, const char* name,
 	                 bool disallow_merge = false) {
 		Common::LockGuard lock(m_mutex);
-		Bump(start, size);
+		Bump();
 
 		if (start == 0 || size == 0 || size > UINT64_MAX - start) {
 			return false;
@@ -399,7 +398,7 @@ public:
 
 	void Rename(uint64_t start, uint64_t size, const char* name) {
 		Common::LockGuard lock(m_mutex);
-		Bump(start, size);
+		Bump();
 
 		auto position = m_ranges.find(start);
 		if (position != m_ranges.end() && position->second.size == size) {
@@ -412,7 +411,7 @@ public:
 
 	void Protect(uint64_t start, uint64_t size, int protection) {
 		Common::LockGuard lock(m_mutex);
-		Bump(start, size);
+		Bump();
 
 		EditUnlocked(start, size, [protection](Range* r) { r->protection = protection; });
 	}
@@ -474,12 +473,6 @@ public:
 	}
 
 	uint64_t MappingGeneration()const{return m_generation.load(std::memory_order_acquire);}
-    bool ProducerMappingUnchanged(uint64_t previous, uint64_t current, uint64_t address, uint64_t size) {
-        Common::LockGuard lock(m_mutex);
-        return current == m_generation.load(std::memory_order_acquire) &&
-            m_producer_mapping_history.Unchanged(previous, current,
-                Kernel::ProducerMappingHistory::Span::From(address, size));
-    }
 	uint64_t ClampRangeSize(uint64_t virtual_addr, uint64_t size) {
 		if (virtual_addr == 0 || size == 0 || size > UINT64_MAX - virtual_addr) {
 			return 0;
@@ -704,11 +697,7 @@ private:
 	}
 
 	// Every edit of the map, before it starts (under m_mutex): invalidates the threads' span caches.
-	void Bump(uint64_t start, uint64_t size) {
-        const auto before = m_generation.fetch_add(1, std::memory_order_acq_rel);
-        m_producer_mapping_history.Record(before, before + 1,
-            Kernel::ProducerMappingHistory::Span::From(start, size));
-    }
+	void Bump() { m_generation.fetch_add(1, std::memory_order_acq_rel); }
 
 	struct CommittedSpan {
 		const VirtualRanges* owner      = nullptr;
@@ -721,7 +710,6 @@ private:
 	RangeMap              m_ranges;
 	Common::Mutex         m_mutex;
 	std::atomic<uint64_t> m_generation {1};
-    Kernel::ProducerMappingHistory::Journal<> m_producer_mapping_history;
 	uint64_t              m_cpu_page_table_entries = 0;
 	uint64_t              m_gpu_page_table_entries = 0;
 };
@@ -1291,27 +1279,6 @@ bool GetShaderResourceMappingStamp(uint64_t& backing,uint64_t& virtual_mapping) 
     return backing && virtual_mapping && virtual_mapping==g_virtual_ranges->MappingGeneration();
 }
 
-// Revalidate an existing certificate only. The producer still snapshots its
-// inputs with the original full global-stamp equality. The fallback is
-// limited to non-folded, uniquely backed ranges; a missing history refuses.
-bool RefreshShaderResourceMappingStamp(uint64_t address, uint64_t bytes,
-                                       uint64_t& backing, uint64_t& virtual_mapping) {
-    uint64_t now_backing = 0, now_virtual = 0;
-    if (!backing || !virtual_mapping || !GetShaderResourceMappingStamp(now_backing, now_virtual)) return false;
-    if (backing == now_backing && virtual_mapping == now_virtual) return true;
-    if (Kernel::AddressFold::IsEnabled() || !bytes ||
-        address >= Kernel::AddressFold::kFoldSize || bytes > Kernel::AddressFold::kFoldSize - address)
-        return false;
-    if (!g_virtual_ranges->ProducerMappingUnchanged(virtual_mapping, now_virtual, address, bytes) ||
-        !g_guest_address_space->ProducerMappingUnchanged(backing, now_backing, address, bytes)) return false;
-    uint64_t after_backing = 0, after_virtual = 0;
-    if (!GetShaderResourceMappingStamp(after_backing, after_virtual) ||
-        after_backing != now_backing || after_virtual != now_virtual) return false;
-    backing = now_backing;
-    virtual_mapping = now_virtual;
-    return true;
-}
-
 bool TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,
                                   bool image_sync, ShaderResourceRead read_mode) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::CoherentRead);
@@ -1516,42 +1483,18 @@ bool CanCaptureNativeShaderWord(uint64_t guest) {
         IsGpuAddressRange(address,4) && IsMappedRange(guest,4) &&
         GetGpuResources().GetBufferCache().CanCaptureNativeShaderWord(guest);
 }
-static bool ProfiledSrtAllowsNativeWord(uint64_t guest) {
+bool CanCaptureProfiledSrtLeaf(uint64_t guest) {
     using namespace Graphics::DemonsSrtHot;
     const auto address = Kernel::AddressFold::Fold(guest);
     const auto use = slow_srt_pages.Lookup(address);
-    if (use == SlowSrtPages::Use::ShaderScalar) return true;
-    const bool observed = ObservedSlowScalar(Common::PerfStats::CurrentTraceShader());
-    const bool ambiguous = use == SlowSrtPages::Use::HostOperand && observed &&
-        g_gpu_resources && GetGpuResources().GetBufferCache().HasAmbiguousProducerWord(address);
-    return SlowSrtPages::CanDefer(use, observed, ambiguous);
-}
-bool CanCaptureProfiledSrtLeaf(uint64_t guest) {
-    return ProfiledSrtAllowsNativeWord(guest) && CanCaptureNativeShaderWord(guest);
+    return SlowSrtPages::CanDefer(use, use == SlowSrtPages::Use::Unseen &&
+        ObservedSlowScalar(Common::PerfStats::CurrentTraceShader())) && CanCaptureNativeShaderWord(guest);
 }
 bool GetProducerSamplerMirror(uint64_t guest, Graphics::ProducerSamplerDomain::Samplers& output) {
     uint64_t address=0;
     return g_gpu_resources && Kernel::AddressFold::FoldSpan(guest,16,&address) &&
         IsGpuAddressRange(address,16) && IsMappedRange(guest,16) &&
         GetGpuResources().GetBufferCache().GetProducerSamplerMirror(address,output);
-}
-bool GetLiveScalarTable(uint64_t guest, uint64_t bytes, Graphics::ProducerSamplerDomain::LiveTable& table) {
-    uint64_t folded = 0;
-    if (!g_gpu_resources || !Kernel::AddressFold::FoldSpan(guest, bytes, &folded) ||
-        !IsGpuAddressRange(folded, bytes) ||
-        !GetGpuResources().GetBufferCache().GetLiveScalarTable(folded, bytes, table)) return false;
-    const auto offset = folded - table.address;
-    if (offset > guest) return false;
-    table.address = guest - offset;
-    return true;
-}
-bool HasLiveScalarTable() {
-    return g_gpu_resources && GetGpuResources().GetBufferCache().HasLiveScalarTable();
-}
-Graphics::ProducerSamplerDomain::LiveTableRanges GetLiveScalarRanges() {
-    Graphics::ExactSmallProducer::MappingStamp mapping{};
-    if (!g_gpu_resources || !GetShaderResourceMappingStamp(mapping.backing, mapping.virtual_mapping)) return {};
-    return GetGpuResources().GetBufferCache().LiveScalarRanges(mapping);
 }
 bool GetProducerWritableCandidate(uint64_t address, std::array<uint32_t, 4>& expected) {
     return g_gpu_resources && GetGpuResources().GetBufferCache().GetProducerWritableCandidate(address, expected) != 0;
@@ -1565,11 +1508,11 @@ std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderWords(
 
 std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureProfiledShaderWords(
         std::span<const uint32_t> flat, std::span<const Graphics::NativeSrtWord> words) {
+    using namespace Graphics::DemonsSrtHot;
     // A later read in the same walk can discover that the CPU needs a page
-    // after a leaf was selected. Use the same policy at commit, then prove
-    // the native owner again before recording any copy.
+    // after an earlier leaf on that page was selected for a GPU copy.
     if (std::ranges::any_of(words, [](const auto& word) {
-        return !ProfiledSrtAllowsNativeWord(word.address);
+        return slow_srt_pages.Lookup(Kernel::AddressFold::Fold(word.address)) == SlowSrtPages::Use::HostOperand;
     })) return {};
     return CaptureNativeShaderWords(flat, words);
 }

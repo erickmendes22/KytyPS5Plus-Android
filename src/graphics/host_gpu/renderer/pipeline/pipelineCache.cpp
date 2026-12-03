@@ -593,12 +593,6 @@ struct PipelineCache::ProgramCache {
 					return MatchPermutation<HasCalls>(push_data_cursor);
 				}
 				auto execution=runtime;
-                if (resource_plan.LiveScalarEligible() && runtime.read_clean_memory &&
-                    DemonsSrtHot::Enabled() && Libs::LibKernel::Memory::HasLiveScalarTable() &&
-                    !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled()) {
-                    execution.get_live_scalar_table = Libs::LibKernel::Memory::GetLiveScalarTable;
-                    execution.get_live_scalar_ranges = Libs::LibKernel::Memory::GetLiveScalarRanges;
-                }
                 // One authoritative walk for a GPU-owned S#. Preserve the proven
                 // legacy mixed path for plans where no direct sampler is eligible.
                 const bool producer_sampler_path=(DemonsMixedPixel::Consumer(resource_plan.shader_hash) || DemonsSrtHot::Enabled()) &&
@@ -649,7 +643,7 @@ struct PipelineCache::ProgramCache {
 		unsigned counter_admits=0,counter_refusals=0;
 		DemonsSrtRetry counter_retry;
 		void RememberCounterWitness(){
-			if(!resource_plan.ds_counter_gate||resources.native_srt||specialization.live_srt_buffer!=UINT32_MAX||
+			if(!resource_plan.ds_counter_gate||resources.native_srt||
 			   std::ranges::any_of(counter_witnesses,[&](const auto& w){return w.Matches(resources,specialization);}))return;
 			if(counter_witnesses.size()==8)counter_witnesses.pop_front();
 			counter_witnesses.push_back({resources.buffers,resources.images,resources.samplers,specialization});
@@ -692,8 +686,6 @@ struct PipelineCache::ProgramCache {
 			trial.read_clean_run=nullptr;trial.read_scalar_run=nullptr;trial.compare_clean_batch=nullptr;
 			trial.read_completed_ordinary=nullptr;trial.capture_native_srt=nullptr;
 			trial.native_words=nullptr;trial.can_native_word=nullptr;
-			trial.get_live_scalar_table = nullptr;
-			trial.get_live_scalar_ranges = nullptr;
 			trial.elide_invariant_guards=false;
 			ResourceSnapshot candidate;ResourceSpecialization candidate_spec;
 			const bool walked=MaterializeResources(resource_plan,counter_scratch,trial,candidate,candidate_spec);
@@ -794,8 +786,6 @@ struct PipelineCache::ProgramCache {
 			trial.elide_invariant_guards=false;
 			std::vector<NativeSrtWord> words;
 			trial.native_words=&words;trial.can_native_word=Libs::LibKernel::Memory::CanCaptureNativeShaderWord;
-			trial.get_live_scalar_table = nullptr;
-			trial.get_live_scalar_ranges = nullptr;
 			ResourceSnapshot candidate;ResourceSpecialization candidate_spec;
 			const bool walked=MaterializeResources(resource_plan,mixed_scratch,trial,candidate,candidate_spec);
 			// For the newly observed shader, a native snapshot is useful only if the

@@ -1885,11 +1885,6 @@ uint32_t EmitReadConst(ValueEmitContext& ctx, const IR::Inst& inst) {
     auto& state = ctx.state;
     const auto slot=inst.Arg(1).Resolve();
     if(slot.IsImmediate() && slot.GetType()==IR::Type::U32) {
-        const auto& info = state.program.info;
-        if (info.live_srt_buffer != UINT32_MAX && slot.U32() < info.live_srt_words.size()) {
-            const auto word = info.live_srt_words[slot.U32()];
-            if (word != UINT32_MAX) return LoadProducerSamplerWord(state, info.live_srt_buffer, word);
-        }
         for(const auto& sampler:state.program.info.samplers) {
             if(sampler.producer_buffer==UINT32_MAX)continue;
             const auto found=std::ranges::find(sampler.producer_slots,slot.U32());

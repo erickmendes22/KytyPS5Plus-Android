@@ -43,6 +43,21 @@ object DemonsSoulsFirstBootPatch {
         Site("720p mode-1 display constructor", 0x90b1c0L, 16,
              "c5fb100d48c6be01c5fb100560e0be01", 12, hexBytes("a099be01")),
     )
+    private val sombrasSites = listOf(
+        Site("Desativar sombras de luzes locais 1", 0xa0b2e9L, 16, "80b8f0000000014c89ad80feffff0f85", 0, hexBytes("803d36afab0101")),
+        Site("Desativar sombras de luzes locais 2", 0xa0c1edL, 16, "80b8f00000000175aa496387201a0000", 0, hexBytes("803d32a0ab0101")),
+        Site("Desativar sombras de luzes locais 3", 0xa10e46L, 16, "80b8f0000000010f85a00300004889bd", 0, hexBytes("803dd953ab0101")),
+        Site("Desativar sombras de luzes locais 4", 0xaafb75L, 16, "80b8f0000000017538c4c17a10873002", 0, hexBytes("803daa66a10101")),
+        Site("Desativar sombras de luzes locais 5", 0xaafe48L, 16, "80b8f0000000010f85a8000000c4c17a", 0, hexBytes("803dd763a10101")),
+    )
+
+    private val particulasSites = listOf(
+        Site("Desativar passes de partículas 1", 0xa980a7L, 16, "80b870080000010f858c010000488d05", 0, hexBytes("803d2263990101")),
+        Site("Desativar passes de partículas 2", 0xa98297L, 16, "80b870080000010f859c010000488d05", 0, hexBytes("803d3261990101")),
+        Site("Desativar passes de partículas 3", 0xa9af85L, 16, "80bb70080000010f85820a00004489c0", 0, hexBytes("803d4434990101")),
+        Site("Desativar passes de partículas 4", 0xa9c7f5L, 16, "80b870080000010f858501000080b882", 0, hexBytes("803dd41b990101")),
+    )
+
     private val resolutionData = listOf(
         Ps5ExecutableMapping.Probe(0x24f4b70L, hexBytes("00050000d0020000")),
         Ps5ExecutableMapping.Probe(0x24f9230L, hexBytes("4006000084030000")),
@@ -54,9 +69,12 @@ object DemonsSoulsFirstBootPatch {
     data class Result(val path: File? = null, val error: String? = null, val verifiedMapping: String? = null)
 
     fun prepare(gameDir: File, outputDir: File, firstBoot: Boolean = true,
-                internal720p: Boolean = false): Result {
+                internal720p: Boolean = false, noSpotShadows: Boolean = false,
+                noParticles: Boolean = false): Result {
         val sites = (if (firstBoot) firstBootSites else emptyList()) +
-            (if (internal720p) internal720Sites else emptyList())
+            (if (internal720p) internal720Sites else emptyList()) +
+            (if (noSpotShadows) sombrasSites else emptyList()) +
+            (if (noParticles) particulasSites else emptyList())
         if (sites.isEmpty()) return Result(error = "No selected Demon's Souls memory patches")
         val candidates = listOf(File(gameDir, "decrypted/eboot.bin"), File(gameDir, "eboot.bin"))
         val errors = mutableListOf<String>()
@@ -69,6 +87,11 @@ object DemonsSoulsFirstBootPatch {
                     val mapping = Ps5ExecutableMapping.locate(
                         raf, sites.map { Ps5ExecutableMapping.Probe(it.va, hexBytes(it.signature)) }
                     )
+                    val constants = buildList {
+                        if (noSpotShadows) add(Ps5ExecutableMapping.Probe(0x24c621bL, "SpotShadows\u0000".toByteArray()))
+                        if (noParticles) add(Ps5ExecutableMapping.Probe(0x242e3c0L, "ParticleLighting\u0000".toByteArray()))
+                    }
+                    if (constants.isNotEmpty()) Ps5ExecutableMapping.locate(raf, constants, 4L)
                     if (internal720p) Ps5ExecutableMapping.locate(raf, resolutionData, 4L)
                     verifiedMapping = mapping.format + ", executable file base 0x" +
                         mapping.fileBase.toString(16) + " (${sites.size} verified code signatures" +

@@ -656,8 +656,6 @@ void TestProducerSamplerMaterialization() {
       std::ranges::equal(std::span(snapshot.flattened_srt).subspan(4,4),state.candidates[0]) &&
       std::ranges::equal(std::span(snapshot.flattened_srt).subspan(8,4),state.candidates[1]),
       "full 128-bit candidate mapping not retained");
-  const auto* scratch_candidates = plan.scratch.producer_sampler_uses[0].descriptors.data();
-  const auto scratch_capacity = plan.scratch.producer_sampler_uses[0].descriptors.capacity();
   state.authoritative=false;
   state.reads=0;
   Check(MaterializeResources(plan,runtime,snapshot,spec) && state.reads>0 &&
@@ -665,10 +663,6 @@ void TestProducerSamplerMaterialization() {
       spec.samplers[0].producer_buffer==UINT32_MAX &&
       std::ranges::equal(std::span(snapshot.samplers[0].dwords).first(4),state.words),
       "refused authority did not retain the authoritative scalar path");
-  Check(plan.scratch.producer_sampler_uses[0].descriptors.empty() &&
-        plan.scratch.producer_sampler_uses[0].descriptors.data() == scratch_candidates &&
-        plan.scratch.producer_sampler_uses[0].descriptors.capacity() == scratch_capacity,
-        "refused authority retained stale sampler candidates or discarded scratch capacity");
   state.authoritative=true;
   state.reads=0;
   runtime.producer_sampler_limit=1;
@@ -704,30 +698,14 @@ void TestProducerSamplerMaterialization() {
     if (draw == 0) Check(state.reads == 0, "singleton downloaded producer words");
   }
   const auto hits = ResourceMemo::TakeStats();
-  Check(hits.retained == draws - 1 && state.mirrors == draws && state.reads == 0,
-        "stable singleton downloaded output or repeated the materialization");
-  // A new authoritative writer with the same complete descriptor preserves
-  // the memo. A changed descriptor, multi-candidate domain or unavailable
-  // owner may not reuse the old value merely because the SGPR key matches.
+  Check(hits.retained == draws - 1 && state.mirrors == 1 && state.reads == draws - 1,
+        "stable singleton repeated materialization or used more than one exact probe per draw");
   state.words[0] ^= 0x80u;
   state.candidates = {state.words};
-  Check(memo.Materialize(plan, runtime, snapshot, spec, retain) && state.mirrors == draws + 2 &&
-        state.reads == 0 && std::ranges::equal(snapshot.flattened_srt, state.words) &&
+  Check(memo.Materialize(plan, runtime, snapshot, spec, retain) && state.mirrors == 2 &&
+        std::ranges::equal(snapshot.flattened_srt, state.words) &&
         snapshot.samplers[0].dwords[0] == state.words[0],
         "memo retained the old sampler after a writer changed the descriptor");
-  state.authoritative=false;
-  runtime.read_clean_memory=read;
-  Check(memo.Materialize(plan, runtime, snapshot, spec, retain) &&
-        state.reads == 1 && std::ranges::equal(snapshot.flattened_srt, state.words),
-        "published singleton could not use exact clean fallback");
-  state.authoritative=true;
-  runtime.read_clean_memory=+[](void*,uint64_t,std::span<uint32_t>){return false;};
-  runtime.producer_sampler_limit=32;
-  state.candidates={state.words,{9,10,11,12}};
-  state.reads=0;
-  Check(memo.Materialize(plan, runtime, snapshot, spec, retain) && state.reads==0 &&
-        snapshot.samplers.size()==2 && spec.samplers[0].producer_buffer==0,
-        "multi-candidate domain incorrectly retained a singleton sampler");
   ResourceMemo::SetEnabled(memo_enabled);
 }
 
@@ -1001,10 +979,6 @@ void TestCoherentScalarRuns() {
     program.srt_reads.push_back({Value(&inst), i});
   }
   auto plan = ExtractResourcePlan(program);
-  // Simulate one independently eligible leaf outside the registered range.
-  // The CPU-owned prefix must retain the exact batch path.
-  plan.srt_native_leaf_slots.assign(16, 0);
-  plan.srt_native_leaf_slots.back() = 1;
   struct State { uint32_t scalar{}, bulk{}; bool dirty{}; } state;
   auto scalar = +[](void* ptr, uint64_t addr, std::span<uint32_t> out) {
     ++static_cast<State*>(ptr)->scalar;
@@ -1027,9 +1001,6 @@ void TestCoherentScalarRuns() {
     SrtRuntime rt{.user_data=user,.read_memory=scalar,.userdata=&state,
                   .mapped=+[](uint64_t, uint64_t) { return true; },
                   .read_clean_memory=scalar,.read_scalar_run=bulk};
-    LiveSrtWalk unrelated_live;
-    unrelated_live.probe.ranges[0] = {reinterpret_cast<uint64_t>(memory.data()+offset), 1, 4};
-    rt.live_srt = &unrelated_live;
     ResourceSnapshot snap;
     ResourceSpecialization spec;
     SrtReadLog log;
@@ -2849,154 +2820,7 @@ static void TestUnusedIndirectFillAndMemoPolicy() {
         direct.flattened_srt == indirect.flattened_srt, "unused fill changed shader resources or specialization");
 }
 
-template<uint32_t words, uint64_t table>
-static void TestAuthoritativeLiveScalarTable() {
-  using namespace Libs::Graphics;
-  using namespace Libs::Graphics::ShaderRecompiler::IR;
-  constexpr uint64_t outside = 0x220000000ull;
-  auto program = SrtProgram(table);
-  program.descriptor_sources.clear();
-  auto& block = *program.blocks.front();
-  auto& first = *program.srt_reads.front().value.Instruction();
-  first.SetArg(1, Value(48u * 4u));
-  auto& external_handle = block.AppendNewInst(ValueOpcode::GetAddressResource,
-      {Value(uint32_t(outside)), Value(uint32_t(outside >> 32u))});
-  auto& external = block.AppendNewInst(ValueOpcode::LoadAddressU32,
-      {Value(&external_handle), Value(0u), Value(0u), Value(true)});
-  external.SetFlags(MemoryFlags{.index = 0});
-  program.srt_reads.push_back({Value(&external), 1u});
-  auto plan = ExtractResourcePlan(program);
-  // This fixture has no descriptor, predicate, pointer, or other CPU
-  // consumer of either flattened word. Use the same structural proof
-  // as the production plan, regardless of the DS environment flag.
-  Check(plan.srt_reads.size() == 2 && plan.srt_direct_reads.size() == 2 &&
-        plan.srt_direct_reads[0].inst && !plan.srt_direct_reads[0].inst->HasUses() &&
-        plan.descriptor_sources.empty() && plan.control_flow.empty(),
-        "scalar leaf fixture has a host consumer");
-  plan.srt_native_leaf_slots = {1, 1};
-
-  struct State {
-    unsigned table_reads = 0, external_reads = 0, proofs = 0;
-        uint32_t table_value = 0x12345678u;
-    uint32_t external_value = 0xaabbccddu;
-    uint64_t writer = 10;
-    bool reject = false, stale = false, hide_table = false;
-    bool external_mapped = true;
-  } state;
-  static State* test;
-  test = &state;
-  const auto read = +[](void* ptr, uint64_t address, std::span<uint32_t> output) {
-    auto& state = *static_cast<State*>(ptr);
-    if (output.size() != 1) return false;
-    if (address == outside) {
-      ++state.external_reads;
-      output[0] = state.external_value;
-      return true;
-    }
-    if (address == table + 48 * 4u) {
-      ++state.table_reads;
-      output[0] = state.table_value;
-      return true;
-    }
-    return false;
-  };
-  SrtRuntime runtime {.read_memory = read, .userdata = &state, .read_specialization_memory = read};
-  runtime.read_clean_memory = +[](void*, uint64_t, std::span<uint32_t>) { return false; };
-  runtime.mapped = +[](uint64_t address, uint64_t bytes) {
-    return (address == outside && bytes == 4) ||
-        ProducerSamplerDomain::LiveTable{table, 10, words}.Contains(address, bytes);
-  };
-  runtime.get_live_scalar_ranges = +[] {
-    ProducerSamplerDomain::LiveTableRanges ranges{};
-    if (!test->hide_table) ranges[0] = {table, test->writer, words};
-    return ranges;
-  };
-  runtime.get_live_scalar_table = +[](uint64_t address, uint64_t bytes, ProducerSamplerDomain::LiveTable& out) {
-    ++test->proofs;
-    out = {table, test->writer + uint64_t(test->stale && test->proofs > 1), words};
-    return !test->reject && out.Contains(address, bytes);
-  };
-  ResourceSnapshot snapshot;
-  ResourceSpecialization spec;
-  Check(plan.LiveScalarEligible(), "read-only scalar plan not classified");
-  plan.live_scalar_read_only = false;
-  Check(MaterializeResources(plan, runtime, snapshot, spec) &&
-        state.table_reads == 1 && state.external_reads == 1 && state.proofs == 0 &&
-        spec.live_srt_buffer == UINT32_MAX,
-        "unrelated plan entered live-table proof or skipped a CPU leaf");
-  plan.live_scalar_read_only = true;
-  state = {};
-  Check(MaterializeResources(plan, runtime, snapshot, spec) &&
-        state.table_reads == 0 && state.external_reads == 1 && state.proofs == 2 &&
-        spec.live_srt_buffer == 0 && spec.live_srt_words == std::vector<uint32_t>{48, UINT32_MAX} &&
-        snapshot.flattened_srt == std::vector<uint32_t>{0, 0xaabbccddu} &&
-        snapshot.buffers.size() == 1 && snapshot.buffers[0].dwords[2] == words,
-        "single authoritative walk failed to bind the table with a dirty external input");
-  state = {.reject = true};
-  Check(MaterializeResources(plan, runtime, snapshot, spec) &&
-        state.table_reads == 1 && state.external_reads == 1 && state.proofs == 1 &&
-        spec.live_srt_buffer == UINT32_MAX &&
-        snapshot.flattened_srt == std::vector<uint32_t>{0x12345678u, 0xaabbccddu},
-        "refused owner retried the resource walk or exposed a placeholder");
-  state = {.stale = true};
-  Check(MaterializeResources(plan, runtime, snapshot, spec) &&
-        state.table_reads == 1 && state.external_reads == 1 && state.proofs == 2 &&
-        spec.live_srt_buffer == UINT32_MAX && snapshot.buffers.empty() &&
-        snapshot.flattened_srt == std::vector<uint32_t>{0x12345678u, 0xaabbccddu},
-        "changed owner did not restore only the deferred leaf");
-
-  ResourceMemo::SetEnabled(true);
-  auto retained_runtime = runtime;
-  retained_runtime.mapped = +[](uint64_t address, uint64_t bytes) {
-    if (address == outside && bytes == 4) return test->external_mapped;
-    return ProducerSamplerDomain::LiveTable{table, 10, words}.Contains(address, bytes);
-  };
-  retained_runtime.read_clean_memory = +[](void* ptr, uint64_t address, std::span<uint32_t> output) {
-    if (address != outside || output.size() != 1) return false;
-    output[0] = static_cast<const State*>(ptr)->external_value;
-    return true;
-  };
-  ResourceMemo retained;
-  const auto prepare = [&] {
-    return retained.Materialize(plan, retained_runtime, snapshot, spec, ResourceMemo::Output::Retain);
-  };
-  state = {};
-  (void)ResourceMemo::TakeStats();
-  constexpr unsigned repetitions = 1000;
-  for (unsigned i = 0; i < repetitions; ++i) {
-    state.writer = i + 10;
-    Check(prepare() && spec.live_srt_buffer == 0 &&
-          snapshot.flattened_srt == std::vector<uint32_t>{0, state.external_value},
-          "a new writer with the same live table binding forced a CPU table read");
-  }
-  Check(state.external_reads == 1 && state.table_reads == 0 && state.proofs == repetitions + 1 &&
-        retained.Size() == 0 && ResourceMemo::TakeStats().retained == repetitions - 1,
-        "stable read-only native table repeated host preparation or took a CPU memo slot");
-  state.external_value ^= 1;
-  Check(prepare() && snapshot.flattened_srt.back() == state.external_value && state.external_reads == 2,
-        "live replay reused changed host input");
-  retained.InvalidateOutput();
-  snapshot.flattened_srt.back() = 0;
-  Check(prepare() && snapshot.flattened_srt.back() == state.external_value && state.external_reads == 3,
-        "live replay reused invalidated output");
-  state.external_mapped = false;
-  (void)ResourceMemo::TakeStats();
-  Check(prepare() && snapshot.flattened_srt.back() == 0 &&
-        prepare() && snapshot.flattened_srt.back() == 0 && ResourceMemo::TakeStats().retained == 1,
-        "live replay failed to retain a verified unmapped zero");
-  state.external_mapped = true;
-  Check(prepare() && snapshot.flattened_srt.back() == state.external_value && state.external_reads == 4,
-        "live replay kept an unmapped zero after the address was mapped");
-  state.reject = true;
-  Check(prepare() && spec.live_srt_buffer == UINT32_MAX && state.table_reads == 1 &&
-        snapshot.flattened_srt.front() == state.table_value,
-        "live replay retained a buffer after the current owner was refused");
-
-}
-
 int main() {
-  TestAuthoritativeLiveScalarTable<796, 0x208880010ull>();
-  TestAuthoritativeLiveScalarTable<180, 0x20ed7fcb0ull>();
   TestUnusedIndirectFillAndMemoPolicy();
   TestMappedSrtUsesDirectReaderByDefault();
   TestNullPageSrtReadsZero();

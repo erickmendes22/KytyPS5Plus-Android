@@ -82,78 +82,6 @@ struct MappingStamp {
     [[nodiscard]] bool Valid() const {return backing!=0 && virtual_mapping!=0;}
     bool operator==(const MappingStamp&) const = default;
 };
-// Native ownership of the destination is independent of the ability to
-// reconstruct its contents from host-visible producer inputs. Keep only
-// identity metadata here; no CPU table values or descriptor candidates.
-struct LiveScalarTableRegistry {
-    struct Entry {
-        ProducerSamplerDomain::LiveTable table{};
-        MappingStamp mapping{};
-    };
-    std::array<Entry, 4> entries{};
-    size_t active = 0;
-    [[nodiscard]] bool Active() const { return active != 0; }
-    void Invalidate(uint64_t address, uint64_t bytes) {
-        if (!Active()) return;
-        for (auto& entry : entries) {
-            const auto& t = entry.table;
-            const auto size = uint64_t{t.words} * sizeof(uint32_t);
-            if (!t.writer) continue;
-            if (!bytes || bytes > UINT64_MAX - address ||
-                (address < t.address + size && t.address < address + bytes)) {
-                entry = {};
-                --active;
-            }
-        }
-    }
-    bool Arm(const Shape& shape, MappingStamp mapping, uint64_t writer) {
-        if (!shape.Valid() || !mapping.Valid() || !writer)
-            return false;
-        Invalidate(shape.destination.address, shape.destination.bytes);
-        for (auto& entry : entries) {
-            if (entry.table.writer && entry.mapping != mapping) {
-                entry = {};
-                --active;
-            }
-        }
-        for (auto& entry : entries) {
-            if (entry.table.writer) continue;
-            entry = {{shape.destination.address, writer, shape.words}, mapping};
-            ++active;
-            return true;
-        }
-        return false;
-    }
-    template<class Refresh>
-    void RefreshMappings(MappingStamp current, Refresh refresh) {
-        for (auto& entry : entries) {
-            if (!entry.table.writer || entry.mapping == current) continue;
-            if (!refresh(entry.table.address, uint64_t{entry.table.words} * 4, entry.mapping) ||
-                entry.mapping != current) {
-                entry = {};
-                --active;
-            }
-        }
-    }
-    [[nodiscard]] Entry* Find(uint64_t address, uint64_t bytes) {
-        if (!Active()) return nullptr;
-        for (auto& entry : entries)
-            if (entry.table.Contains(address, bytes)) return &entry;
-        return nullptr;
-    }
-    [[nodiscard]] const Entry* Find(uint64_t address, uint64_t bytes) const {
-        if (!Active()) return nullptr;
-        for (const auto& entry : entries)
-            if (entry.table.Contains(address, bytes)) return &entry;
-        return nullptr;
-    }
-    [[nodiscard]] ProducerSamplerDomain::LiveTableRanges Ranges(MappingStamp mapping) const {
-        ProducerSamplerDomain::LiveTableRanges ranges{};
-        for (size_t i = 0; i < entries.size(); ++i)
-            if (entries[i].mapping == mapping) ranges[i] = entries[i].table;
-        return ranges;
-    }
-};
 struct ReadRecord {
     Range destination{};
     MappingStamp mapping{};
@@ -235,37 +163,16 @@ public:
                 --m_active;
             }
         }
-        // Preserve pure candidate domains across new writer versions only when
-        // their complete source bytes and period are identical. Prefer the
-        // same retired destination slot; never evict another active writer.
-        auto slot = std::ranges::find_if(m_entries, [&](const ReadRecord& r) {
-            return !r.writer && r.destination.address == shape.destination.address &&
-                   r.destination.bytes == shape.destination.bytes;
-        });
-        if (slot == m_entries.end()) slot = std::ranges::find(m_entries, uint64_t{0}, &ReadRecord::writer);
+        auto slot = std::ranges::find(m_entries, uint64_t{0}, &ReadRecord::writer);
         if (slot == m_entries.end()) return false;
         auto& r = *slot;
-        const bool identical = r.destination.bytes == shape.destination.bytes &&
-            r.proof.period == proof.period && std::equal(source.begin(), source.end(), r.source.begin());
         ++m_active;
         r.destination=shape.destination;r.mapping=mapping;r.writer=writer;r.unregister_epoch=unregister_epoch;
         r.proof=proof;r.successful_reads=0;
-        if (!identical) {
-            std::copy(source.begin(),source.end(),r.source.begin());
-            r.sampler_mirrors.clear();
-        }
+        std::copy(source.begin(),source.end(),r.source.begin());
+        // Only materialize mirrors for actually consumed S# descriptors.
+        r.sampler_mirrors.clear();
         return true;
-    }
-    template<class Refresh>
-    void RefreshMappings(MappingStamp current, Refresh refresh) {
-        for (auto& record : m_entries) {
-            if (!record.writer || record.mapping == current) continue;
-            if (!refresh(record.destination.address, record.destination.bytes, record.mapping) ||
-                record.mapping != current) {
-                record.writer = 0;
-                --m_active;
-            }
-        }
     }
     // Atomic result: a refused lane cannot leak a partial descriptor.
     [[nodiscard]] bool Read(ReadRecord& record,uint64_t hash,uint64_t address,
@@ -276,21 +183,14 @@ public:
     }
     // Producer identity and ownership are checked by BufferCache. Here every
     // requested DWORD must have one value for the complete reciprocal envelope.
-    [[nodiscard]] static bool PrepareRange(const ReadRecord& record,uint64_t address,std::span<uint32_t> output) {
+    [[nodiscard]] bool ReadRange(ReadRecord& record,uint64_t address,std::span<uint32_t> output) {
         if(output.empty() || output.size()>4 || !record.Covers(address,4) ||
            output.size_bytes()>record.destination.bytes-(address-record.destination.address))return false;
         std::array<uint32_t,4> values{};
         for(size_t i=0;i<output.size();++i)
             if(!record.Word(address+4*i,values[i]))return false;
         std::copy_n(values.begin(),output.size(),output.begin());
-        return true;
-    }
-    static void CountRead(ReadRecord& record) {
         if(record.successful_reads!=UINT32_MAX)++record.successful_reads;
-    }
-    [[nodiscard]] bool ReadRange(ReadRecord& record,uint64_t address,std::span<uint32_t> output) {
-        if (!PrepareRange(record, address, output)) return false;
-        CountRead(record);
         return true;
     }
     [[nodiscard]] ReadRecord* FindSamplerMirror(uint64_t address) {

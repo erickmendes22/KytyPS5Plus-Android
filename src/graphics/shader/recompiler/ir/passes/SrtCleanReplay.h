@@ -24,8 +24,8 @@ bool MatchCleanSrtLog(const Log& log, Read&& read, Mapped&& mapped) {
             e.bytes <= log.values.size() - e.value_offset;
     };
     const auto valid_map = [&](const auto& e) {
-        return e.bytes != 0 && e.address <= UINT64_MAX - e.bytes &&
-            mapped(e.address, e.bytes) == e.ok;
+        return e.ok && e.bytes != 0 && e.address <= UINT64_MAX - e.bytes &&
+            mapped(e.address, e.bytes);
     };
     std::array<uint32_t, 16> words {};
     for (size_t i = 0; i < log.entries.size();) {

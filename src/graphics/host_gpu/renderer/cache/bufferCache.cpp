@@ -138,19 +138,17 @@ void BufferCache::WriteDataBuffer(Buffer& buffer, uint64_t address, const void* 
 void BufferCache::Register(BufferId id) {
     // A new native owner invalidates only overlapping producer certificates.
     // No proof may outlive reuse of its actual destination range.
-    if(m_exact_producer_reads.Active() || m_live_scalar_tables.Active()) {
+    if(m_exact_producer_reads.Active()) {
         const auto& buffer=m_slot_buffers[id];
         m_exact_producer_reads.Invalidate(buffer.CpuAddress(),buffer.Size());
-        m_live_scalar_tables.Invalidate(buffer.CpuAddress(),buffer.Size());
     }
 	ChangeRegister<true>(id);
 }
 
 void BufferCache::Unregister(BufferId id) {
-    if(m_exact_producer_reads.Active() || m_live_scalar_tables.Active()) {
+    if(m_exact_producer_reads.Active()) {
         const auto& buffer=m_slot_buffers[id];
         m_exact_producer_reads.Invalidate(buffer.CpuAddress(),buffer.Size());
-        m_live_scalar_tables.Invalidate(buffer.CpuAddress(),buffer.Size());
     }
 	++m_unregister_epoch;
 	ChangeRegister<false>(id);
@@ -292,7 +290,6 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			    copies.emplace_back(start - buffer_address, total_size, end - start);
 			    // Keep packed ranges on separate cache lines, as in shadPS4.
 			    total_size += Common::AlignUp(end - start, 64);
-			    m_live_scalar_tables.Invalidate(start, end - start);
 		    });
 		    {
 			    const std::unique_lock lock(m_gpu_modified_mutex);
@@ -318,19 +315,6 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			const auto current = m_scheduler.CurrentTick();
 			lag = current - (writer != 0 ? writer : m_scheduler.GetMasterSemaphore().KnownGpuTick());
 		}
-        // Bounded fault witness: record the actual dirty transfer and writer
-        // version, not just the aggregate wait family. No new read or submit.
-        if (m_readback_reader == Common::PerfStats::kReaderGuestWrite && DemonsSrtHot::Enabled()) {
-            static thread_local uint32_t write_fault_reports = 0;
-            if (write_fault_reports < 64) {
-                ++write_fault_reports;
-                Log::WriteToConsoleAndLog(fmt::format(
-                    "[DS_WRITE_FAULT_OWNER] addr=0x{:x} bytes={} dirty_begin=0x{:x} dirty_bytes={} ranges={} packed_bytes={} writer={} current={} known={} in_place={}\n",
-                    vaddr,size,buffer_address+copies.front().srcOffset,copies.front().size,
-                    copies.size(),total_size,writer,m_scheduler.CurrentTick(),
-                    m_scheduler.GetMasterSemaphore().KnownGpuTick(),!buffer.ReadbackView().empty()));
-            }
-        }
 		profile_srt = UfcPerf::ProfileSrtDownload(m_readback_reader) &&
 		              size != 0 && size <= UINT64_MAX - vaddr;
 		if (profile_srt) {
@@ -621,7 +605,6 @@ bool BufferCache::ConsumeReadbackLead() {
 
 void BufferCache::MarkWritten(uint64_t vaddr, uint64_t size) {
     if (m_exact_producer_reads.Active()) m_exact_producer_reads.Invalidate(vaddr,size);
-    if (m_live_scalar_tables.Active()) m_live_scalar_tables.Invalidate(vaddr, size);
 	PipelineProbe::OnGpuWrite(vaddr, size);
 	if (!m_targeted_readback && !Common::PerfStats::Enabled() &&
 	    !ShaderWriteRetickEnabled()) {
@@ -1120,12 +1103,6 @@ uint64_t BufferCache::PrepareGuestRead(uint64_t vaddr, uint64_t size) {
 	return writer;
 }
 
-namespace {
-bool RefreshProducerMapping(uint64_t address, uint64_t bytes, ExactSmallProducer::MappingStamp& mapping) {
-    return LibKernel::Memory::RefreshShaderResourceMappingStamp(address, bytes,
-        mapping.backing, mapping.virtual_mapping);
-}
-}
 bool BufferCache::HasExactProducerWriter(uint64_t address, uint64_t bytes, uint64_t writer) const {
     const std::shared_lock lock(m_gpu_modified_mutex);
     return m_gpu_modified_ranges.Contains(address, bytes) &&
@@ -1172,9 +1149,9 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
        output.size()>ExactSmallProducer::MaxWords || m_scheduler.HasOutstandingPriorityOperations() ||
        HasPendingBackingPublication(address,bytes) || IsRegionCpuModified(address,bytes) ||
        !IsRegionGpuModified(address,bytes) || m_texture_cache.HasCachedImageOverlap(address,bytes))return false;
-    if (!RefreshProducerMapping(record->destination.address, record->destination.bytes, record->mapping))
-        return false;
-    const auto mapping = record->mapping;
+    ExactSmallProducer::MappingStamp mapping{};
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
+       !(record->mapping==mapping))return false;
     if (!HasExactProducerWriter(address, bytes, record->writer)) return false;
     std::array<uint32_t,ExactSmallProducer::MaxWords> exact{};
     for(size_t i=0;i<output.size();++i)
@@ -1210,9 +1187,6 @@ bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
     ExactSmallProducer::MappingStamp current{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(current.backing,current.virtual_mapping) ||
        !(current==mapping))return false;
-    m_live_scalar_tables.RefreshMappings(mapping, RefreshProducerMapping);
-    m_exact_producer_reads.RefreshMappings(mapping, RefreshProducerMapping);
-    (void)m_live_scalar_tables.Arm(shape, mapping, tick);
     return m_exact_producer_reads.Arm(shape,source,params,mapping,tick,UnregisterEpoch());
 }
 
@@ -1238,14 +1212,9 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
             "[DS_EXACT_PRODUCER_READ] admitted=0 shader={:016x} count={} reason={}\n",shader,n,reason));
         return false;
     };
-    // The candidate's arithmetic can refuse without taking any mapping,
-    // image, publication or writer locks. No result is exposed until all
-    // existing ownership checks succeed. A stale candidate can only refuse.
-    std::array<uint32_t,4> values{};
-    if(!ExactSmallProducer::ReadTable::PrepareRange(*record,address,std::span(values).first(bytes/4)))
-        return refuse("candidate_arithmetic");
-    if(!RefreshProducerMapping(record->destination.address, record->destination.bytes, record->mapping) ||
-       !LibKernel::Memory::IsMappedRange(address,bytes))
+    ExactSmallProducer::MappingStamp mapping{};
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
+       !(record->mapping==mapping) || !LibKernel::Memory::IsMappedRange(address,bytes))
         return refuse("mapping_or_owner_epoch");
     if(m_scheduler.HasOutstandingPriorityBackingWrite(address, bytes) || HasPendingBackingPublication(address,bytes) ||
        IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes) ||
@@ -1256,7 +1225,10 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
     const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
     if(!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(address,bytes))
         return refuse("native_owner");
-    ExactSmallProducer::ReadTable::CountRead(*record);
+    std::array<uint32_t,4> values{};
+    if(!(generic ? m_exact_producer_reads.ReadRange(*record,address,std::span(values).first(bytes/4))
+                  : m_exact_producer_reads.Read(*record,shader,address,std::span(values).first(bytes/4))))
+        return refuse("arithmetic");
     std::memcpy(data,values.data(),bytes);
     static thread_local uint64_t count=0;
     const auto n=++count;
@@ -1280,8 +1252,9 @@ ExactSmallProducer::ReadRecord* BufferCache::CertifiedProducerDescriptor(uint64_
        m_scheduler.Current().IsInvalid() || (address&3u))return refuse("descriptor_scope");
     auto* record=m_exact_producer_reads.FindSamplerMirror(address);
     if(!record)return refuse("descriptor_no_record");
-    if(!RefreshProducerMapping(record->destination.address, record->destination.bytes, record->mapping) ||
-       !LibKernel::Memory::IsMappedRange(address,bytes))
+    ExactSmallProducer::MappingStamp mapping{};
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
+       !(record->mapping==mapping) || !LibKernel::Memory::IsMappedRange(address,bytes))
         return refuse("descriptor_mapping");
     if(HasPendingBackingPublication(address,bytes)) return refuse("descriptor_buffer_publication");
     if(m_scheduler.HasOutstandingPriorityBackingWrite(address, bytes)) return refuse("descriptor_priority_publication");
@@ -1359,34 +1332,6 @@ bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDoma
         "[DS_GPU_SAMPLER_MIRROR] shader={:016x} addr=0x{:x} candidates={} writer={} words={} count={}\n",
         Common::PerfStats::CurrentTraceShader(),address,output.size(),record->writer,
         record->destination.bytes/4,n));
-    return true;
-}
-
-ProducerSamplerDomain::LiveTableRanges BufferCache::LiveScalarRanges(ExactSmallProducer::MappingStamp mapping) {
-    m_live_scalar_tables.RefreshMappings(mapping, RefreshProducerMapping);
-    return m_live_scalar_tables.Ranges(mapping);
-}
-
-bool BufferCache::GetLiveScalarTable(uint64_t address, uint64_t bytes,
-                                      ProducerSamplerDomain::LiveTable& table) {
-    auto* entry = m_live_scalar_tables.Find(address, bytes);
-    if (!entry || !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() ||
-        GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
-        m_scheduler.Current().IsInvalid() || ((address | bytes) & 3u)) return false;
-    const auto& candidate = entry->table;
-    const auto begin = candidate.address;
-    const auto size = uint64_t{candidate.words} * sizeof(uint32_t);
-    if (!RefreshProducerMapping(begin, size, entry->mapping) || !LibKernel::Memory::IsMappedRange(begin,size))
-        return false;
-    if (HasPendingBackingPublication(begin,size) ||
-        m_scheduler.HasOutstandingPriorityBackingWrite(begin,size)) return false;
-    if (IsRegionCpuModified(begin,size) || !IsRegionGpuModified(begin,size) ||
-        m_texture_cache.HasCachedImageOverlap(begin,size)) return false;
-    const auto* id = m_page_table.Find(begin >> PageTable::kPageBits);
-    if (!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(begin,size))
-        return false;
-    if (!HasExactProducerWriter(begin,size,candidate.writer)) return false;
-    table = candidate;
     return true;
 }
 
@@ -1604,14 +1549,6 @@ bool BufferCache::CanPreserveDeferredBuffer(uint64_t guest,uint64_t size) {
     const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
     return id&&*id&&!IsBufferInvalid(*id)&&m_slot_buffers[*id].IsInBounds(address,size);
 }
-bool BufferCache::HasAmbiguousProducerWord(uint64_t address) {
-    if (!GuestGpu::IsGpuThread() || GpuPipeline::Enabled() || GpuPipeline::BackIfCreated() != nullptr) return false;
-    // Hint only. The native copy still proves mapping, current ownership,
-    // writer order and lack of pending publication through its normal path.
-    const auto* record = m_exact_producer_reads.Find(address, 4);
-    uint32_t ignored = 0;
-    return record && !record->Word(address, ignored);
-}
 bool BufferCache::CanCaptureNativeShaderWord(uint64_t guest) {
     uint64_t address=0;return NativeSrtWordSource(guest,address)!=nullptr;
 }
@@ -1746,19 +1683,6 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 		if(is_write && m_exact_producer_reads.Active())m_exact_producer_reads.Invalidate(vaddr,size);
 		const UfcPerf::ScopedDownloadReader download_reader(reader);
 		m_readback_reader = reader;
-        // A previous serial publication may have satisfied this fault while
-        // its callback was queued. Claim clean pages without finding/merging
-        // a native buffer, but do not bypass any pending producer or publisher.
-        if (is_write && DemonsSrtHot::Enabled() && GuestGpu::IsGpuThread() &&
-            !GpuPipeline::Enabled() && GpuPipeline::BackIfCreated() == nullptr &&
-            !m_memory_tracker.IsRegionGpuModified(vaddr,size) &&
-            !HasGpuDirtyBytes(vaddr,size) && !HasPendingBackingPublication(vaddr,size) &&
-            !m_scheduler.HasOutstandingPriorityOperations()) {
-            m_memory_tracker.TakeGpuPagesForCpu(vaddr,size);
-            DemonsIndirectWitness::Signal(DemonsIndirectWitness::SignalKind::ReadMemory,
-                vaddr,size,true,2ull);
-            return;
-        }
 		auto& buffer = m_slot_buffers[FindBuffer(vaddr, size)];
 
 		static uint32_t diff_logged = 0;
@@ -2761,42 +2685,6 @@ void BufferCache::RunGarbageCollector() {
 	uint64_t              retired_bytes = 0;
 	uint64_t              largest_addr  = 0;
 	uint64_t              largest_size  = 0;
-    size_t completed_dirty = 0;
-    const auto completed_in_place = [&](Buffer& buffer) {
-        if (!clean_first || !DemonsSrtHot::Enabled() || !m_targeted_readback ||
-            !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() ||
-            GpuPipeline::BackIfCreated() != nullptr || !m_scheduler.Active() ||
-            buffer.ReadbackView().empty() || m_scheduler.HasOutstandingPriorityOperations() ||
-            HasPendingBackingPublication(buffer.CpuAddress(),buffer.Size())) return false;
-        const auto current = m_scheduler.CurrentTick();
-        const auto known = m_scheduler.GetMasterSemaphore().KnownGpuTick();
-        bool ready = true, any = false;
-        m_memory_tracker.ForEachDownloadRange<false>(buffer.CpuAddress(),buffer.Size(),
-            [&](uint64_t address,uint64_t bytes) noexcept {
-                m_gpu_modified_ranges.ForEachInRange(address,bytes,[&](uint64_t begin,uint64_t end) {
-                    if (!ready) return;
-                    any = true;
-                    const auto writer = WriterTick(begin,end);
-                    ready = GpuBudget::CompletedDirtyWriter(writer,known,current,
-                        HasExactWriterCoverage(m_write_ticks,m_pending_writes,current,begin,end,writer));
-                });
-            });
-        if (!ready || !any) return false;
-        // Reuse the established in-place publication; every dirty writer
-        // has already completed. Retire the handle using the same deferred
-        // lifetime as a clean buffer, never erase it before queued readers.
-        const Common::PerfStats::ScopedWaitSite wait_site(Common::PerfStats::Wait::SemGcBuffer);
-        const auto previous_reader = m_readback_reader;
-        m_readback_reader = Common::PerfStats::kReaderOther;
-        const bool downloaded = DownloadBufferMemory<false>(buffer,buffer.CpuAddress(),buffer.Size());
-        m_readback_reader = previous_reader;
-        EXIT_IF(!downloaded);
-        m_memory_tracker.UnmarkRegionAsGpuModified(buffer.CpuAddress(),buffer.Size());
-        EXIT_IF(m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(),buffer.Size()) ||
-                m_gpu_modified_ranges.Intersects(buffer.CpuAddress(),buffer.Size()));
-        ++completed_dirty;
-        return true;
-    };
 	const auto retire = [&](BufferId id, bool dirty) {
 		auto& buffer = m_slot_buffers[id];
 		retired_bytes += buffer.Size();
@@ -2804,7 +2692,7 @@ void BufferCache::RunGarbageCollector() {
 			largest_size = buffer.Size();
 			largest_addr = buffer.CpuAddress();
 		}
-		if (dirty && !completed_in_place(buffer)) {
+		if (dirty) {
 			EXIT_NOT_IMPLEMENTED(!DownloadBufferMemory<true>(buffer, buffer.CpuAddress(), buffer.Size()));
 			dirty_buffers.push_back(id);
 		} else {
@@ -2831,9 +2719,8 @@ void BufferCache::RunGarbageCollector() {
 	});
 	if (clean_first &&
 	    !GpuBudget::CleanRetirementCovers(used_memory, m_critical_gc_memory, retired_bytes)) {
-        for (size_t i = 0; i < dirty_candidate_count && retire_count < limit &&
-             GpuBudget::DirtyRetirementNeeded(used_memory, m_critical_gc_memory, retired_bytes); ++i)
-            retire(dirty_candidates[i], true);
+		for (size_t i = 0; i < dirty_candidate_count && retire_count < limit; ++i)
+			retire(dirty_candidates[i], true);
 	}
 	if (retire_count != 0) {
 		// Device-loss diagnostics: which guest buffers the collector retired, and when.
@@ -2847,13 +2734,6 @@ void BufferCache::RunGarbageCollector() {
 			     largest_size);
 		}
 	}
-    if (completed_dirty) {
-        static thread_local uint64_t count = 0;
-        const auto n = ++count;
-        if (n <= 8 || (n & (n-1)) == 0)
-            Log::WriteToConsoleAndLog(fmt::format(
-                "[DS_GC_COMPLETED_WRITERS] buffers={} count={}\n",completed_dirty,n));
-    }
 	if (dirty_buffers.empty()) {
 		return;
 	}

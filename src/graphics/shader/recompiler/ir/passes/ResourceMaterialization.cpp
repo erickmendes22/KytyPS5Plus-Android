@@ -1836,12 +1836,6 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 		if(std::ranges::none_of(plan.srt_native_leaf_slots,[](uint8_t v){return v!=0;}))
 			plan.srt_native_leaf_slots.clear();
 	}
-    // Read-only status is immutable for an extracted plan. Avoid registry
-    // callbacks and native replay policy on unrelated shaders.
-    plan.live_scalar_read_only = !plan.info.bda_writes &&
-        std::ranges::none_of(plan.info.buffers, &BufferResource::written) &&
-        std::ranges::none_of(plan.info.images, [](const auto& i) { return i.written || i.atomic; }) &&
-        plan.info.buffers.size() < ShaderInfo::MaxBufferRoots;
 	// Every memo slot now, so walks only read the indices (they may run concurrently).
 	plan.resource_user_data_mask = 0;
 	for (const auto& inst: plan.value_storage) {
@@ -1905,8 +1899,6 @@ bool MaterializeGatedWriteDescriptor(const ResourcePlan& program, ResourcePlan::
 	pure.can_native_word = nullptr;
 	pure.capture_mixed_srt = nullptr;
 	pure.get_producer_sampler_mirror = nullptr;
-	pure.get_live_scalar_table = nullptr;
-	pure.get_live_scalar_ranges = nullptr;
 	pure.native_words = nullptr;
 	pure.elide_invariant_guards = false;
 	uint64_t address = 0;
@@ -1942,26 +1934,10 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 		diagnostic_scope.emplace(diagnostic_log, incoming_runtime, true);
 	}
 	auto runtime = diagnostic ? diagnostic_scope->Runtime() : incoming_runtime;
-    specialization.live_srt_buffer = UINT32_MAX;
-    specialization.live_srt_words.clear();
-    LiveSrtWalk authoritative_leaves;
-    if (!diagnostic && !runtime.native_words && runtime.get_live_scalar_table &&
-        runtime.get_live_scalar_ranges && runtime.read_memory && program.LiveScalarEligible() &&
-        !program.info.bda_writes &&
-        std::ranges::none_of(program.info.buffers, &BufferResource::written) &&
-        std::ranges::none_of(program.info.images, [](const auto& i) { return i.written || i.atomic; }) &&
-        program.info.buffers.size() < ShaderInfo::MaxBufferRoots) {
-        authoritative_leaves.probe.ranges = runtime.get_live_scalar_ranges();
-        if (std::ranges::any_of(authoritative_leaves.probe.ranges, [](const auto& r) { return r.writer != 0; }))
-            runtime.live_srt = &authoritative_leaves;
-    }
-    std::span<ProducerSamplerUse> producer_uses;
+    std::vector<ProducerSamplerUse> producer_uses;
     if(!diagnostic && runtime.get_producer_sampler_mirror && runtime.producer_sampler_limit && !program.producer_sampler_slots.empty()) {
-        auto& storage = scratch.producer_sampler_uses;
-        storage.resize(program.info.samplers.size());
-        for (auto& use : storage) use.Reset();
-        producer_uses = storage;
-        runtime.producer_sampler_uses = &storage;
+        producer_uses.resize(program.info.samplers.size());
+        runtime.producer_sampler_uses=&producer_uses;
         // No CPU replay may consume placeholders. The four live words are
         // read from the native storage binding by the generated shader.
         runtime.capture_native_srt=nullptr;
@@ -2356,42 +2332,6 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 	}
 	snapshot.user_data.assign(runtime.user_data.begin(), runtime.user_data.end());
 	if(!BuildResourceSpecialization(program, snapshot, specialization))return false;
-    if (authoritative_leaves.table.writer && !authoritative_leaves.slots.empty()) {
-        const auto& table = authoritative_leaves.table;
-        const auto bytes = uint64_t{table.words} * sizeof(uint32_t);
-        ProducerSamplerDomain::LiveTable verified;
-        if (snapshot.buffers.size() < ShaderInfo::MaxBufferRoots &&
-            runtime.get_live_scalar_table(table.address, bytes, verified) && verified == table) {
-            specialization.live_srt_buffer = static_cast<uint32_t>(snapshot.buffers.size());
-            specialization.live_srt_words = std::move(authoritative_leaves.slots);
-            DescriptorValue buffer{.dword_count = 4};
-            buffer.dwords[0] = uint32_t(table.address);
-            buffer.dwords[1] = uint32_t(table.address >> 32) | (4u << 16);
-            buffer.dwords[2] = table.words;
-            buffer.dwords[3] = 0x00014004u;
-            snapshot.buffers.push_back(buffer);
-            ResourceSpecialization::Buffer native;
-            native.packed_stride = 4;
-            native.producer_sampler_words = true;
-            specialization.buffers.push_back(native);
-            snapshot.specialization_reads.emplace_back(table.address, bytes);
-            if (runtime.retained_live_scalar) *runtime.retained_live_scalar = table;
-        } else {
-            // A genuine owner/capacity change restores only the affected
-            // leaves. Never repeat the resource graph, descriptor work or
-            // already-consumed external reads.
-            for (size_t slot = 0; slot < authoritative_leaves.slots.size(); ++slot) {
-                const auto word = authoritative_leaves.slots[slot];
-                if (word == UINT32_MAX) continue;
-                const auto address = table.address + uint64_t{word} * sizeof(uint32_t);
-                uint32_t value = 0;
-                if ((!runtime.mapped || runtime.mapped(address, sizeof(value))) &&
-                    !runtime.read_memory(runtime.userdata, address, std::span<uint32_t>{&value, 1}))
-                    return false;
-                snapshot.flattened_srt.at(slot) = value;
-            }
-        }
-    }
     if(!deferred_leaves.empty()) {
         namespace Commit=DemonsNativeLeafCommit;
         const ScopedSpecializationSite native_site("srt");
@@ -2423,8 +2363,6 @@ void ApplyResourceSpecialization(Program& program, const ResourceSpecialization&
 	        program.info.images.size() > specialization.images.size() ||
 	        program.info.samplers.size() > specialization.samplers.size());
 
-	program.info.live_srt_buffer = specialization.live_srt_buffer;
-	program.info.live_srt_words = specialization.live_srt_words;
 	auto& buffers = program.info.buffers;
 	const auto original_buffer_count = buffers.size();
 	buffers.reserve(specialization.buffers.size());

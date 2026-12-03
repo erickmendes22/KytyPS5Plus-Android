@@ -1,4 +1,3 @@
-#include "kernel/addressFold.h"
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
 #include "graphics/shader/recompiler/ir/passes/srtInvariantGuards.h"
@@ -73,10 +72,9 @@ void LogAccess(SrtReadLog::Kind kind, uint64_t address, const void* data, size_t
 	if (log == nullptr || !log->complete) return;
 	const bool has_values = ok && kind != SrtReadLog::Kind::Mapped;
 	// Exact replay can never validate failed/host reads or oversized scalar
-	// accesses. A replay can opt in to checking unmapped reads that returned zero.
+	// accesses. Stop recording the unusable log now, not in a second pass.
 	if (!log->merge_adjacent &&
-	    ((!ok && !(kind == SrtReadLog::Kind::Mapped && log->capture_unmapped)) ||
-	     kind == SrtReadLog::Kind::Host || address > UINT64_MAX - bytes ||
+	    (!ok || kind == SrtReadLog::Kind::Host || address > UINT64_MAX - bytes ||
 	     (has_values && (bytes > 64 || (bytes & 3u) != 0)))) {
 		log->complete = false;
 		return;
@@ -200,7 +198,6 @@ bool ScopedSrtThreadReader::Failed() const {
 void SrtReadLog::Clear() {
 	entries.clear();
 	values.clear();
-    producer_samplers.clear();
 	user_data_words.clear();
 	exact_user_data_mask = 0;
 	last_entry.fill(NoEntry);
@@ -239,23 +236,7 @@ SrtRuntime ScopedSrtReadLog::Runtime() const {
 
 bool SrtReadLogMatches(const SrtReadLog& log, const SrtRuntime& runtime,
                        const CleanSrtReplayPlan* compiled, bool* clean_read_refused) {
-	if (!log.complete || (log.capture_unmapped && !runtime.mapped)) return false;
-    // Check the current certified singleton, not the producer's output via
-    // a dirty backing reader. Keep independent CPU reads in the ordinary
-    // compiled batch. Missing/changed certificates never reuse stale values.
-    if (!log.producer_samplers.empty()) {
-        if (!runtime.read_clean_memory || !runtime.mapped || log.merge_adjacent) return false;
-        thread_local ProducerSamplerDomain::Samplers candidates;
-        for (const auto& witness : log.producer_samplers) {
-            if (!witness.Matches(runtime.mapped,
-                    [&](uint64_t address, auto& output) {
-                        return runtime.get_producer_sampler_mirror &&
-                            runtime.get_producer_sampler_mirror(address, output);
-                    }, [&](uint64_t address, auto& output) {
-                        return runtime.read_clean_memory(runtime.userdata, address, output);
-                    }, candidates)) return false;
-        }
-    }
+	if (!log.complete) return false;
 	if (runtime.read_clean_memory != nullptr) {
 		bool refused_for_replay = false;
 		auto* refusal = clean_read_refused;
@@ -2290,20 +2271,6 @@ size_t SrtWalker::RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot,
 				     (m_context.values[index].generation & ~uint64_t{3}) == m_context.generation)) break;
 				bytes = extent;
 			}
-            bool native_overlap = false;
-            if (batch >= 2 && m_runtime.live_srt &&
-                ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>::Intersects(
-                    m_runtime.live_srt->probe.ranges, address, bytes, Kernel::AddressFold::FoldSpan)) {
-                for (size_t j = 0; j < batch && slot + j < m_program.srt_native_leaf_slots.size(); ++j) {
-                    if (!m_program.srt_native_leaf_slots[slot + j]) continue;
-                    const auto offset = uint64_t(m_program.srt_direct_reads[slot + j].relative - first.relative);
-                    if (ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>::Intersects(
-                        m_runtime.live_srt->probe.ranges, address + offset, 4u, Kernel::AddressFold::FoldSpan)) {
-                        native_overlap = true;
-                        break;
-                    }
-                }
-            }
 			// A logged proof is not itself a guest access. Log the original
 			// fields below, preserving their order and excluding the gaps.
 			const auto mapped = m_runtime.mapped == LoggedMapped && t_read_source
@@ -2312,7 +2279,6 @@ size_t SrtWalker::RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot,
 			if (batch >= 2) ::Libs::Graphics::UfcPerf::NoteFastPath(
 			    ::Libs::Graphics::UfcPerf::FastPath::SrtMissWideAttempts);
 			if (batch >= 2 && SrtReadCapture::CanBatchOrdinaryReads(m_runtime) &&
-                !native_overlap &&
 			    mapped && mapped(address, bytes) &&
 			    m_runtime.read_clean_run(m_runtime.userdata, address, {words.data(), bytes / 4u})) {
 				::Libs::Graphics::UfcPerf::NoteFastPath(::Libs::Graphics::UfcPerf::FastPath::SrtMissWideReads);
@@ -2431,36 +2397,6 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 		auto& evaluator = clean ? *m_clean_evaluator : *this;
 		const ScopedSpecializationSite site(clean ? "srt-clean" : "srt");
 		if (read.flat_offset >= flat.size()) return false;
-        if (!clean && m_runtime.live_srt &&
-            slot < m_program.srt_native_leaf_slots.size() && m_program.srt_native_leaf_slots[slot]) {
-            const auto direct = slot < m_program.srt_direct_reads.size() &&
-                                 m_program.srt_direct_reads[slot].inst
-                ? m_program.srt_direct_reads[slot]
-                : DecodeDirectSrtRead(m_program, read.value.ResolveInstruction());
-            uint64_t address = 0;
-            auto& live = *m_runtime.live_srt;
-            const bool resolved = evaluator.ResolveDirectAddress(direct, address) &&
-                                  address % sizeof(uint32_t) == 0;
-            if (resolved && !live.table.writer) {
-                ProducerSamplerDomain::LiveTable candidate;
-                if (live.probe.Lookup(address, sizeof(uint32_t), candidate,
-                                     Kernel::AddressFold::FoldSpan, m_runtime.get_live_scalar_table))
-                    live.table = candidate;
-            }
-            if (resolved && live.table.Contains(address, sizeof(uint32_t))) {
-                if (direct.user_pair != UINT32_MAX) {
-                    NoteUserDataRead(direct.user_pair);
-                    NoteUserDataRead(direct.user_pair + 1u);
-                }
-                if (live.slots.empty()) live.slots.assign(m_program.srt_reads.size(), UINT32_MAX);
-                if (read.flat_offset >= live.slots.size()) return false;
-                if (t_read_log && !m_runtime.retained_live_scalar)
-                    t_read_log->complete = false;
-                live.slots[read.flat_offset] = static_cast<uint32_t>((address - live.table.address) / 4);
-                flat[read.flat_offset] = 0;
-                return true;
-            }
-        }
         if(!clean && is_producer_word(slot)) {
             const auto sampler=m_program.producer_sampler_slot_owner[slot];
             auto& use=m_runtime.producer_sampler_uses->at(sampler);
@@ -2474,30 +2410,15 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
                     base=((hi<<32u)|static_cast<uint32_t>(lo))&AddressMask;
                     have_base=true;
                 }
-                // The singleton witness checks its own mapping during exact
-                // replay. Do not insert an orphan map into the CPU batch log.
-                const bool exact_log = t_read_log && !t_read_log->merge_adjacent;
-                const auto mapped = exact_log && m_runtime.mapped == LoggedMapped && t_read_source
-                    ? t_read_source->mapped : m_runtime.mapped;
                 if(have_base && base>=GUEST_MEMORY_MIN &&
                     AddSignedAddress(base&~uint64_t{3},direct.relative,address) &&
-                    mapped && mapped(address,16) &&
+                    m_runtime.mapped && m_runtime.mapped(address,16) &&
                     m_runtime.get_producer_sampler_mirror(address,use.descriptors)) {
                     use.address=address;
-                    if (direct.user_pair != UINT32_MAX) {
-                        NoteUserDataRead(direct.user_pair);
-                        NoteUserDataRead(direct.user_pair + 1u);
-                    }
                     if (use.descriptors.size() == 1) {
                         const auto& words = use.descriptors.front();
                         SrtReadCapture::ObserveOrdinaryRead(m_runtime, address, sizeof(words));
-                        if (exact_log) {
-                            if (t_read_log->producer_samplers.size() >= 64) t_read_log->complete=false;
-                            else if (t_read_log->complete)
-                                t_read_log->producer_samplers.push_back({address, words});
-                        } else {
-                            LogAccess(SrtReadLog::Kind::Ordinary, address, words.data(), sizeof(words), true);
-                        }
+                        LogAccess(SrtReadLog::Kind::Ordinary, address, words.data(), sizeof(words), true);
                     }
                 } else use.descriptors.clear();
             }
@@ -2612,22 +2533,8 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 							     (m_context.values[index].generation & ~uint64_t{3}) == m_context.generation))
 								break;
 						}
-                        bool native_overlap = false;
-                        if (batch >= 2 && m_runtime.live_srt &&
-                            ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>::Intersects(
-                                m_runtime.live_srt->probe.ranges, addr, batch * 4u, Kernel::AddressFold::FoldSpan)) {
-                            for (size_t j = 0; j < batch && slot + j < m_program.srt_native_leaf_slots.size(); ++j) {
-                                if (m_program.srt_native_leaf_slots[slot + j] &&
-                                    ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>::Intersects(
-                                        m_runtime.live_srt->probe.ranges, addr + j * 4u, 4u, Kernel::AddressFold::FoldSpan)) {
-                                    native_overlap = true;
-                                    break;
-                                }
-                            }
-                        }
 						std::array<uint32_t, 16> words;
 						if (batch >= 2 && SrtReadCapture::CanBatchOrdinaryReads(m_runtime) &&
-                            !native_overlap &&
 						    m_runtime.read_scalar_run(m_runtime.userdata, addr, {words.data(), batch})) {
 							m_context.values.resize(m_program.evaluation_value_count);
 							if (first.user_pair != UINT32_MAX) {
