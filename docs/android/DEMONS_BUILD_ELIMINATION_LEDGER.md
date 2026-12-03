@@ -4,6 +4,12 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Captura #907 (20261203-131946) — identidade nativa versus reconstrução CPU
+
+Nas seis janelas finais de alta carga, #907: 236,99 ms/flip, PM4 ativo 192,81, download 17,77, página 0x208880000 16,34, write-fault 8,69. #904: 291,90, 248,85, 18,75, 16,16, 2,90 respectivamente; #902: 210,17 ms/flip. Testemunha #907: leitor aff9c7ef505c6253, 0x2088800d0, 4 bytes, escritor 22e0328668b00aa3 e tick 23072, intervalo 0x208880010+3184, 65.692.292 ns em três cobranças da janela. O produtor também registra source_not_authoritative para 796 palavras no tick 1128; a recusa específica do tick 23072 não foi gravada.
+
+A admissão de folhas GPU-only dependia do espelho CPU S#/T# e da capacidade de indexação de imagens. A correção separa identidade do destino nativo e espelho, mantendo validações de propriedade, versão, mapeamento, publicação e escritas sobrepostas. Fixtures cobrem registro integral de 796 e 180 DWORDs e materialização sem espelho ou indexação de imagens. Ainda não há prova de equivalência de todos os consumidores V#/T#/S#, nem resultado de gameplay. Nenhum corte causal global novo; verificar espera de toda a faixa, motivos limitados DS_LIVE_SCALAR e custo PM4.
+
 ## APK #907 / 51b57f0 — entrega assinada e verificada (03/12/2026)
 
 [Execução #907](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/47146645710), [artefato APK](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/47146645710/artifacts/15747342392). Revisão integral `51b57f0b607db5e763d77fe24957729b58d61343`, confirmada no manifesto e em libmain.so. APK de 18.902.306 bytes, versionCode 1007, pacote com.kytyps5.plus, minSdk 31, ABI ARM64. SHA-256 `749e423b8a87b60abd326c65a69e48fbd27ee68743d5439e09891efd24d6730e`. Assinatura V2 e digest do pacote verificados independentemente, além do apksigner no CI. Mesmo certificado SHA-256 da #904: `8f5f176fc9fc9654de485ac73a8d1873ceb2b61122fd93f9da95717aa1309ee0`.

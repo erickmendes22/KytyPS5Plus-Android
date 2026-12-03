@@ -3022,6 +3022,13 @@ static void TestAuthoritativeLiveScalarTable() {
     out = {table, test->stale && test->proofs > 1 ? 11u : 10u, words};
     return !test->reject && out.Contains(address, bytes);
   };
+  // Raw GPU-only input does not require a host descriptor mirror or
+  // sampled-image descriptor indexing.
+  runtime.get_live_scalar_table = runtime.get_live_producer_table;
+  runtime.get_live_scalar_ranges = runtime.get_live_producer_ranges;
+  runtime.get_live_producer_table = nullptr;
+  runtime.get_live_producer_ranges = nullptr;
+  runtime.live_image_limit = 0;
   runtime.live_leaves_single_pass = true;
 
   ResourceSnapshot snapshot;

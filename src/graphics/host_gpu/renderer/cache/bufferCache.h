@@ -102,6 +102,11 @@ public:
     [[nodiscard]] bool GetLiveProducerTable(uint64_t address, uint64_t bytes,
                                             ProducerSamplerDomain::LiveTable& table);
     [[nodiscard]] bool HasLiveProducerTable() const { return m_exact_producer_reads.HasWholeTable(); }
+    [[nodiscard]] bool GetLiveScalarTable(uint64_t address, uint64_t bytes, ProducerSamplerDomain::LiveTable& table);
+    [[nodiscard]] bool HasLiveScalarTable() const { return m_live_scalar_tables.Active(); }
+    [[nodiscard]] ProducerSamplerDomain::LiveTableRanges LiveScalarRanges() const {
+        return m_live_scalar_tables.Ranges();
+    }
     [[nodiscard]] ProducerSamplerDomain::LiveTableRanges LiveProducerRanges() const {
         return m_exact_producer_reads.WholeTableRanges();
     }
@@ -357,6 +362,7 @@ private:
 	// changes take the lock exclusively, the front's queries shared (record-thread reads need none).
 	RangeSet                                          m_gpu_modified_ranges;
     ExactSmallProducer::ReadTable m_exact_producer_reads;
+    ExactSmallProducer::LiveScalarTableRegistry m_live_scalar_tables;
 	// Unique across BufferCache lifetimes and topology expansions. Guarded by
 	// m_gpu_modified_mutex; distinct from the existing write generation.
 	inline static std::atomic<uint64_t>                s_dirty_gap_epoch {1};

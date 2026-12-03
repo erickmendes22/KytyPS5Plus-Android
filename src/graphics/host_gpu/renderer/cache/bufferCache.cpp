@@ -138,17 +138,19 @@ void BufferCache::WriteDataBuffer(Buffer& buffer, uint64_t address, const void* 
 void BufferCache::Register(BufferId id) {
     // A new native owner invalidates only overlapping producer certificates.
     // No proof may outlive reuse of its actual destination range.
-    if(m_exact_producer_reads.Active()) {
+    if(m_exact_producer_reads.Active() || m_live_scalar_tables.Active()) {
         const auto& buffer=m_slot_buffers[id];
         m_exact_producer_reads.Invalidate(buffer.CpuAddress(),buffer.Size());
+        m_live_scalar_tables.Invalidate(buffer.CpuAddress(),buffer.Size());
     }
 	ChangeRegister<true>(id);
 }
 
 void BufferCache::Unregister(BufferId id) {
-    if(m_exact_producer_reads.Active()) {
+    if(m_exact_producer_reads.Active() || m_live_scalar_tables.Active()) {
         const auto& buffer=m_slot_buffers[id];
         m_exact_producer_reads.Invalidate(buffer.CpuAddress(),buffer.Size());
+        m_live_scalar_tables.Invalidate(buffer.CpuAddress(),buffer.Size());
     }
 	++m_unregister_epoch;
 	ChangeRegister<false>(id);
@@ -605,6 +607,7 @@ bool BufferCache::ConsumeReadbackLead() {
 
 void BufferCache::MarkWritten(uint64_t vaddr, uint64_t size) {
     if (m_exact_producer_reads.Active()) m_exact_producer_reads.Invalidate(vaddr,size);
+    if (m_live_scalar_tables.Active()) m_live_scalar_tables.Invalidate(vaddr,size);
 	PipelineProbe::OnGpuWrite(vaddr, size);
 	if (!m_targeted_readback && !Common::PerfStats::Enabled() &&
 	    !ShaderWriteRetickEnabled()) {
@@ -1187,6 +1190,10 @@ bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
     ExactSmallProducer::MappingStamp current{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(current.backing,current.virtual_mapping) ||
        !(current==mapping))return false;
+    // Raw shader leaves do not depend on a CPU reconstruction of the
+    // producer input. Publish native identity even if the exact mirror
+    // cannot be built. The descriptor certificate remains independent.
+    (void)m_live_scalar_tables.Arm(shape,mapping,tick);
     return m_exact_producer_reads.Arm(shape,source,params,mapping,tick,UnregisterEpoch());
 }
 
@@ -1343,6 +1350,46 @@ bool BufferCache::GetLiveProducerTable(uint64_t address, uint64_t bytes,
     if (CertifiedProducerDescriptor(record->destination.address, nullptr,
                                     record->destination.bytes) != record) return false;
     table = {record->destination.address, record->writer, ExactSmallProducer::MaxWords};
+    return true;
+}
+
+bool BufferCache::GetLiveScalarTable(uint64_t address, uint64_t bytes,
+                                      ProducerSamplerDomain::LiveTable& table) {
+    const auto* entry = m_live_scalar_tables.Find(address, bytes);
+    if (!entry || !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() ||
+        GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
+        m_scheduler.Current().IsInvalid() || ((address | bytes) & 3u)) return false;
+    const auto& candidate = entry->table;
+    const auto begin = candidate.address;
+    const auto size = uint64_t{candidate.words} * sizeof(uint32_t);
+    const auto refuse = [&](const char* reason) {
+        static thread_local uint64_t refused = 0;
+        const auto n = ++refused;
+        if (n <= 8 || (n & (n-1)) == 0)
+            Log::WriteToConsoleAndLog(fmt::format(
+                "[DS_LIVE_SCALAR] admitted=0 count={} address=0x{:x} writer={} reason={}\n",
+                n, begin, candidate.writer, reason));
+        return false;
+    };
+    ExactSmallProducer::MappingStamp mapping{};
+    if (!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
+        entry->mapping != mapping || !LibKernel::Memory::IsMappedRange(begin,size))
+        return refuse("mapping");
+    if (HasPendingBackingPublication(begin,size) ||
+        m_scheduler.HasOutstandingPriorityBackingWrite(begin,size)) return refuse("publication");
+    if (IsRegionCpuModified(begin,size) || !IsRegionGpuModified(begin,size) ||
+        m_texture_cache.HasCachedImageOverlap(begin,size)) return refuse("ownership");
+    const auto* id = m_page_table.Find(begin >> PageTable::kPageBits);
+    if (!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(begin,size))
+        return refuse("native_owner");
+    if (!HasExactProducerWriter(begin,size,candidate.writer)) return refuse("writer");
+    table = candidate;
+    static thread_local uint64_t admitted = 0;
+    const auto n = ++admitted;
+    if (n <= 8 || (n & (n-1)) == 0)
+        Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_LIVE_SCALAR] admitted=1 count={} address=0x{:x} writer={} words={}\n",
+            n, begin, candidate.writer, candidate.words));
     return true;
 }
 

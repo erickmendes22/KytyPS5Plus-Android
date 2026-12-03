@@ -4,6 +4,14 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## #907 — publicação da faixa de recursos
+
+| Aresta | Evidência | Estado |
+|---|---|---|
+| Produtor → matriz | ZIP 131946: aff9c7ef505c6253, tick 23072, 0x2088800d0, 4 bytes, produtor 22e0328668b00aa3, faixa 3184; espera da página 16,34 ms/flip. | INCOMPLETE: motivo individual de recusa não gravado. |
+| Identidade nativa → folha GPU | Código exige espelho CPU e capacidade de indexação de imagens; recusa de entrada CPU no tick 1128. Separar identidade e espelho, testar propriedade e materialização. | DIVERGENCE estrutural; efeito em gameplay não medido. |
+| Faixa integral → zero download | Sem prova para todos os consumidores. | INCOMPLETE. |
+
 ## APK #907 — evidência de entrega, sem resultado de gameplay
 
 | Aresta | Evidência | Estado |

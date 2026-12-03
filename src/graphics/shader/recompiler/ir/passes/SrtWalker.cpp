@@ -2243,8 +2243,10 @@ bool SelectLiveProducerTable(const SrtRuntime& runtime, uint64_t address, uint64
     auto& live = *runtime.live_srt;
     if (live.table.Contains(address, bytes)) return true;
     ProducerSamplerDomain::LiveTable table;
+    const auto lookup = live.authoritative_leaves && runtime.get_live_scalar_table
+        ? runtime.get_live_scalar_table : runtime.get_live_producer_table;
     if (!live.probe.Lookup(address, bytes, table, Kernel::AddressFold::FoldSpan,
-                           runtime.get_live_producer_table) || !table.Contains(address, bytes))
+                           lookup) || !table.Contains(address, bytes))
         return false;
     if (live.table.writer && live.table != table) {
         // A second buffer cannot use offsets in the first. The ordinary

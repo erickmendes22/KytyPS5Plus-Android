@@ -2037,13 +2037,17 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
     specialization.live_srt_buffer = UINT32_MAX;
     specialization.live_srt_words.clear();
     LiveSrtWalk authoritative_leaves;
+    const auto scalar_owner = runtime.get_live_scalar_table
+        ? runtime.get_live_scalar_table : runtime.get_live_producer_table;
+    const auto scalar_ranges = runtime.get_live_scalar_ranges
+        ? runtime.get_live_scalar_ranges : runtime.get_live_producer_ranges;
     if (!diagnostic && !runtime.live_srt && runtime.live_leaves_single_pass &&
-        runtime.get_live_producer_table && runtime.get_live_producer_ranges &&
+        scalar_owner && scalar_ranges && !program.info.bda_writes &&
         runtime.read_memory && program.srt_plan_complete && program.resource_tracking_complete &&
         program.source_reads.empty() && !program.srt_native_leaf_slots.empty() &&
         std::ranges::none_of(program.info.images, [](const auto& i) { return i.written || i.atomic; })) {
         authoritative_leaves.authoritative_leaves = true;
-        authoritative_leaves.probe.ranges = runtime.get_live_producer_ranges();
+        authoritative_leaves.probe.ranges = scalar_ranges();
         authoritative_leaves.probe.indexed = true;
         if (std::ranges::any_of(authoritative_leaves.probe.ranges, [](const auto& r) { return r.writer != 0; }))
             runtime.live_srt = &authoritative_leaves;
@@ -2560,7 +2564,7 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
         ProducerSamplerDomain::LiveTable verified;
         uint64_t begin = 0;
         bool usable = Kernel::AddressFold::FoldSpan(table.address, bytes, &begin) &&
-            runtime.get_live_producer_table(table.address, bytes, verified) && verified == table;
+            scalar_owner(table.address, bytes, verified) && verified == table;
         // Audit the actual writable V# candidates after all resource
         // preparation, not a shader hash or a guess at a hot address.
         for (size_t i = 0; usable && i < snapshot.buffers.size(); ++i) {

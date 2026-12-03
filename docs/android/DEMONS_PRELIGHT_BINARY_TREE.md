@@ -4,6 +4,10 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Contrato ativo após #907
+
+A mesma faixa de 3184 bytes permanece com 16,34 ms/flip de espera. Testemunha 0x2088800d0, produtor 22e0328668b00aa3, tick 23072. Separar identidade nativa do destino e reconstrução CPU do espelho S#/T#, preservando as provas de propriedade e sem condicionar folhas escalares à indexação de imagens. Exercitar aceitação, perda de propriedade, alias e publicação. Próxima decisão: medir espera da faixa inteira e PM4, ou identificar motivo de recusa associado à versão e consumidor. A correção de folhas escalares não demonstra por si a equivalência de todos os recursos. Nenhum corte global novo confirmado.
+
 ## APK #907 — contrato ativo após entrega
 
 APK da revisão 51b57f0 compilado, assinado e verificado; controles sintéticos anteriores aprovados na #906, testes rápidos e Android aprovados na #907. O leitor da matriz 1114dd977f3d0adb foi novamente decodificado da captura 120808: seus 21 DWORDs nos PCs 0x74/0x7c/0x84/0x8c são usados em cálculos vetoriais, não nos descritores de buffer. A próxima comparação da mesma faixa/tick e cena deve medir readback de toda a tabela, custo PM4, saída e tempo/flip. A entrega não certifica ganho real nem fecha a causa global. Ver [registro de eliminação](DEMONS_BUILD_ELIMINATION_LEDGER.md).

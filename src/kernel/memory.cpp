@@ -1513,6 +1513,23 @@ Graphics::ProducerSamplerDomain::LiveTableRanges GetLiveProducerRanges() {
     if (!g_gpu_resources) return {};
     return GetGpuResources().GetBufferCache().LiveProducerRanges();
 }
+bool GetLiveScalarTable(uint64_t guest, uint64_t bytes, Graphics::ProducerSamplerDomain::LiveTable& table) {
+    uint64_t folded = 0;
+    if (!g_gpu_resources || !Kernel::AddressFold::FoldSpan(guest, bytes, &folded) ||
+        !IsGpuAddressRange(folded, bytes) ||
+        !GetGpuResources().GetBufferCache().GetLiveScalarTable(folded, bytes, table)) return false;
+    const auto offset = folded - table.address;
+    if (offset > guest) return false;
+    table.address = guest - offset;
+    return true;
+}
+bool HasLiveScalarTable() {
+    return g_gpu_resources && GetGpuResources().GetBufferCache().HasLiveScalarTable();
+}
+Graphics::ProducerSamplerDomain::LiveTableRanges GetLiveScalarRanges() {
+    if (!g_gpu_resources) return {};
+    return GetGpuResources().GetBufferCache().LiveScalarRanges();
+}
 bool GetLiveProducerImages(uint64_t guest, const Graphics::ProducerSamplerDomain::LiveTable& table,
                             Graphics::ProducerSamplerDomain::RecordDomain<8>& output) {
     constexpr uint64_t bytes = sizeof(std::array<uint32_t, 8>);

@@ -595,7 +595,7 @@ struct PipelineCache::ProgramCache {
 
         bool MaterializeInitial(const ShaderRecompiler::IR::SrtRuntime& runtime) {
             auto execution = runtime;
-            execution.live_leaves_single_pass = runtime.get_live_producer_ranges != nullptr;
+            execution.live_leaves_single_pass = runtime.get_live_scalar_ranges != nullptr || runtime.get_live_producer_ranges != nullptr;
             return TryLiveProducerTable(execution) ||
                 ShaderRecompiler::IR::MaterializeResources(resource_plan, execution, resources, specialization);
         }
@@ -619,7 +619,7 @@ struct PipelineCache::ProgramCache {
 					return MatchPermutation<HasCalls>(push_data_cursor);
 				}
 				auto execution=runtime;
-                execution.live_leaves_single_pass = runtime.get_live_producer_ranges != nullptr;
+                execution.live_leaves_single_pass = runtime.get_live_scalar_ranges != nullptr || runtime.get_live_producer_ranges != nullptr;
                 // One authoritative walk for a GPU-owned S#. Preserve the proven
                 // legacy mixed path for plans where no direct sampler is eligible.
                 const bool producer_sampler_path=(DemonsMixedPixel::Consumer(resource_plan.shader_hash) || DemonsSrtHot::Enabled()) &&
@@ -1429,6 +1429,10 @@ struct PipelineCache::ProgramCache {
                 const char* v=std::getenv("KYTY_DS_SRT_BATCH_COMPARE");return !v||std::strcmp(v,"1")==0;
             }();
             if(batch_replay&&!diagnostic)runtime.compare_clean_batch=Libs::LibKernel::Memory::CompareCleanShaderResourceBatch;
+            if (!diagnostic && DemonsSrtHot::Enabled() && Libs::LibKernel::Memory::HasLiveScalarTable()) {
+                runtime.get_live_scalar_table = Libs::LibKernel::Memory::GetLiveScalarTable;
+                runtime.get_live_scalar_ranges = Libs::LibKernel::Memory::GetLiveScalarRanges;
+            }
             if (!diagnostic && graphics.optional_features.sampled_image_array_non_uniform_indexing &&
                 DemonsSrtHot::Enabled() && Libs::LibKernel::Memory::HasLiveProducerTable()) {
                 runtime.get_live_producer_table = Libs::LibKernel::Memory::GetLiveProducerTable;

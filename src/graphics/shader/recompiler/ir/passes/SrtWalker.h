@@ -121,6 +121,10 @@ struct SrtRuntime {
     // The authoritative walk may bind proven GPU-only leaves directly.
     // It must never retry the resource walk after a rejected native owner.
     bool live_leaves_single_pass = false;
+    // Raw scalar leaves need native ownership, not a host descriptor mirror
+    // or sampled-image nonuniform indexing. Keep these capabilities separate.
+    bool (*get_live_scalar_table)(uint64_t, uint64_t, ProducerSamplerDomain::LiveTable&) = nullptr;
+    ProducerSamplerDomain::LiveTableRanges (*get_live_scalar_ranges)() = nullptr;
     // Finalize native leaves inside the authoritative walk, never in a second
     // speculative materialization. The callback records no GPU work on failure.
     std::shared_ptr<const NativeSrtSnapshot> (*capture_mixed_srt)(

@@ -82,6 +82,60 @@ struct MappingStamp {
     [[nodiscard]] bool Valid() const {return backing!=0 && virtual_mapping!=0;}
     bool operator==(const MappingStamp&) const = default;
 };
+// Native ownership of the destination is independent of the ability to
+// reconstruct its contents from host-visible producer inputs. Keep only
+// identity metadata here; no CPU table values or descriptor candidates.
+struct LiveScalarTableRegistry {
+    struct Entry {
+        ProducerSamplerDomain::LiveTable table{};
+        MappingStamp mapping{};
+    };
+    std::array<Entry, 4> entries{};
+    size_t active = 0;
+    [[nodiscard]] bool Active() const { return active != 0; }
+    void Invalidate(uint64_t address, uint64_t bytes) {
+        if (!Active()) return;
+        for (auto& entry : entries) {
+            const auto& t = entry.table;
+            const auto size = uint64_t{t.words} * sizeof(uint32_t);
+            if (!t.writer) continue;
+            if (!bytes || bytes > UINT64_MAX - address ||
+                (address < t.address + size && t.address < address + bytes)) {
+                entry = {};
+                --active;
+            }
+        }
+    }
+    bool Arm(const Shape& shape, MappingStamp mapping, uint64_t writer) {
+        if (!shape.Valid() || !mapping.Valid() || !writer)
+            return false;
+        Invalidate(shape.destination.address, shape.destination.bytes);
+        for (auto& entry : entries) {
+            if (entry.table.writer && entry.mapping != mapping) {
+                entry = {};
+                --active;
+            }
+        }
+        for (auto& entry : entries) {
+            if (entry.table.writer) continue;
+            entry = {{shape.destination.address, writer, shape.words}, mapping};
+            ++active;
+            return true;
+        }
+        return false;
+    }
+    [[nodiscard]] const Entry* Find(uint64_t address, uint64_t bytes) const {
+        if (!Active()) return nullptr;
+        for (const auto& entry : entries)
+            if (entry.table.Contains(address, bytes)) return &entry;
+        return nullptr;
+    }
+    [[nodiscard]] ProducerSamplerDomain::LiveTableRanges Ranges() const {
+        ProducerSamplerDomain::LiveTableRanges ranges{};
+        for (size_t i = 0; i < entries.size(); ++i) ranges[i] = entries[i].table;
+        return ranges;
+    }
+};
 struct ReadRecord {
     Range destination{};
     MappingStamp mapping{};
