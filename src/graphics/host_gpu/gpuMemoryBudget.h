@@ -64,6 +64,17 @@ inline constexpr uint64_t        kWrittenChunkBytes = 8 * MiB;
     return threshold != 0 && live - std::min(live, queued_clean) < threshold;
 }
 
+// Re-evaluate after each selected dirty buffer. Its publication still
+// precedes deletion; this merely avoids scheduling surplus downloads.
+[[nodiscard]] constexpr bool DirtyRetirementNeeded(uint64_t live, uint64_t threshold,
+                                                     uint64_t queued_retirement) {
+    return !CleanRetirementCovers(live, threshold, queued_retirement);
+}
+static_assert(DirtyRetirementNeeded(6000 * MiB, 5000 * MiB, 999 * MiB));
+static_assert(DirtyRetirementNeeded(6000 * MiB, 5000 * MiB, 1000 * MiB));
+static_assert(!DirtyRetirementNeeded(6000 * MiB, 5000 * MiB, 1001 * MiB));
+static_assert(!DirtyRetirementNeeded(6000 * MiB, 5000 * MiB, 7000 * MiB));
+
 // PPSA24156: the two Android REASON_LOW_MEMORY sessions (09:54 / 09:58)
 // exhausted shared RAM while creating hundreds of sampled images. Vulkan
 // vmaCreateImage had not yet returned OOM, so the existing allocation-failure

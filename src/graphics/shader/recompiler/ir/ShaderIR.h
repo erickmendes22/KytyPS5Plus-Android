@@ -33,6 +33,18 @@ namespace Libs::Graphics::ShaderRecompiler::IR {
 
 class SrtWalker;
 
+// Caller-owned transient candidates; preserve only allocation capacity.
+struct ProducerSamplerUse {
+    uint64_t address = 0;
+    bool examined = false;
+    std::vector<std::array<uint32_t, 4>> descriptors;
+    void Reset() {
+        address = 0;
+        examined = false;
+        descriptors.clear();
+    }
+};
+
 // Finite descriptor domains also bound the arithmetic used to prove their indices.
 constexpr uint32_t MaxIndirectDescriptorProbes = 65536u;
 
@@ -949,6 +961,11 @@ struct ResourcePlan {
 	// A contiguous flat table whose values have no host materialization consumers.
 	bool                                srt_native_snapshot = false;
 	std::vector<uint8_t>                srt_native_leaf_slots;
+    bool live_scalar_read_only = false;
+    bool LiveScalarEligible() const {
+        return live_scalar_read_only && srt_plan_complete && resource_tracking_complete &&
+               source_reads.empty() && !srt_native_leaf_slots.empty();
+    }
     // Direct complete S# roots with no other host consumer. Indexed by S# / SRT slot.
     std::vector<std::array<uint32_t,4>> producer_sampler_slots;
     std::vector<uint32_t> producer_sampler_slot_owner;
@@ -987,6 +1004,7 @@ struct ResourcePlan {
 		std::vector<uint8_t>          reachable_blocks;
 		std::vector<uint32_t>         pending_blocks;
 		std::vector<uint32_t>         material_keys;
+        std::vector<ProducerSamplerUse> producer_sampler_uses;
 		std::vector<SelectorKeys>     selector_keys; // copies of the plan's groups (sources), per walk
 	};
 	// Evaluation memo slots: every planning value gets its index when the plan is built

@@ -44,12 +44,6 @@ using SrtThreadReader = bool (*)(void* userdata, uint64_t address, void* data, s
 // Reports whether [address, address + size) is mapped guest memory.
 using SrtAddressProbe = bool (*)(uint64_t address, uint64_t size);
 
-struct ProducerSamplerUse {
-    uint64_t address = 0;
-    bool examined = false;
-    ProducerSamplerDomain::Samplers descriptors;
-};
-
 struct LiveSrtWalk {
     ProducerSamplerDomain::LiveTable table;
     std::vector<uint32_t> slots;

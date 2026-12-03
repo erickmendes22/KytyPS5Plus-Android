@@ -1836,6 +1836,12 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 		if(std::ranges::none_of(plan.srt_native_leaf_slots,[](uint8_t v){return v!=0;}))
 			plan.srt_native_leaf_slots.clear();
 	}
+    // Read-only status is immutable for an extracted plan. Avoid registry
+    // callbacks and native replay policy on unrelated shaders.
+    plan.live_scalar_read_only = !plan.info.bda_writes &&
+        std::ranges::none_of(plan.info.buffers, &BufferResource::written) &&
+        std::ranges::none_of(plan.info.images, [](const auto& i) { return i.written || i.atomic; }) &&
+        plan.info.buffers.size() < ShaderInfo::MaxBufferRoots;
 	// Every memo slot now, so walks only read the indices (they may run concurrently).
 	plan.resource_user_data_mask = 0;
 	for (const auto& inst: plan.value_storage) {
@@ -1940,9 +1946,8 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
     specialization.live_srt_words.clear();
     LiveSrtWalk authoritative_leaves;
     if (!diagnostic && !runtime.native_words && runtime.get_live_scalar_table &&
-        runtime.get_live_scalar_ranges && runtime.read_memory && program.srt_plan_complete &&
-        program.resource_tracking_complete && program.source_reads.empty() && !program.info.bda_writes &&
-        !program.srt_native_leaf_slots.empty() &&
+        runtime.get_live_scalar_ranges && runtime.read_memory && program.LiveScalarEligible() &&
+        !program.info.bda_writes &&
         std::ranges::none_of(program.info.buffers, &BufferResource::written) &&
         std::ranges::none_of(program.info.images, [](const auto& i) { return i.written || i.atomic; }) &&
         program.info.buffers.size() < ShaderInfo::MaxBufferRoots) {
@@ -1950,10 +1955,13 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
         if (std::ranges::any_of(authoritative_leaves.probe.ranges, [](const auto& r) { return r.writer != 0; }))
             runtime.live_srt = &authoritative_leaves;
     }
-    std::vector<ProducerSamplerUse> producer_uses;
+    std::span<ProducerSamplerUse> producer_uses;
     if(!diagnostic && runtime.get_producer_sampler_mirror && runtime.producer_sampler_limit && !program.producer_sampler_slots.empty()) {
-        producer_uses.resize(program.info.samplers.size());
-        runtime.producer_sampler_uses=&producer_uses;
+        auto& storage = scratch.producer_sampler_uses;
+        storage.resize(program.info.samplers.size());
+        for (auto& use : storage) use.Reset();
+        producer_uses = storage;
+        runtime.producer_sampler_uses = &storage;
         // No CPU replay may consume placeholders. The four live words are
         // read from the native storage binding by the generated shader.
         runtime.capture_native_srt=nullptr;

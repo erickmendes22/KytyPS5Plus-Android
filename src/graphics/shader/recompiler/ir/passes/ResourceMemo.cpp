@@ -401,7 +401,8 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		if (m_exact_cooldown != 0) {
 			--m_exact_cooldown;
 			collect = false;
-			if (m_index.empty()) {
+			if (m_index.empty() && !(last_live_scalar && plan.LiveScalarEligible() &&
+                    runtime.get_live_scalar_table && runtime.get_live_scalar_ranges)) {
 				Bump(g_cooldown_skips);
 				Bump(g_uncached);
 				return materialize_uncached();
@@ -441,7 +442,8 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	                             plan.resource_uses_dispatch_counts ? runtime.workgroup_counts : std::span<const uint32_t>{},
 	                             user_data_mask, materialize_policy};
 	const auto scalar_owner = runtime.get_live_scalar_table;
-	const bool retain_live_scalar = retain && scalar_owner && runtime.get_live_scalar_ranges &&
+	const bool retain_live_scalar = retain && plan.LiveScalarEligible() &&
+        scalar_owner && runtime.get_live_scalar_ranges &&
 	    runtime.mapped && !runtime.current_resource_branch && !runtime.native_words &&
 	    !runtime.get_producer_sampler_mirror && !root_rebase && !base_rebase;
 	if (last_live_scalar && retain_live_scalar && exact_key.Matches(m_live_scalar->key)) {

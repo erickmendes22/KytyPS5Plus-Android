@@ -2758,8 +2758,9 @@ void BufferCache::RunGarbageCollector() {
 	});
 	if (clean_first &&
 	    !GpuBudget::CleanRetirementCovers(used_memory, m_critical_gc_memory, retired_bytes)) {
-		for (size_t i = 0; i < dirty_candidate_count && retire_count < limit; ++i)
-			retire(dirty_candidates[i], true);
+        for (size_t i = 0; i < dirty_candidate_count && retire_count < limit &&
+             GpuBudget::DirtyRetirementNeeded(used_memory, m_critical_gc_memory, retired_bytes); ++i)
+            retire(dirty_candidates[i], true);
 	}
 	if (retire_count != 0) {
 		// Device-loss diagnostics: which guest buffers the collector retired, and when.

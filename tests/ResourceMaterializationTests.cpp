@@ -2820,12 +2820,11 @@ static void TestUnusedIndirectFillAndMemoPolicy() {
         direct.flattened_srt == indirect.flattened_srt, "unused fill changed shader resources or specialization");
 }
 
+template<uint32_t words, uint64_t table>
 static void TestAuthoritativeLiveScalarTable() {
   using namespace Libs::Graphics;
   using namespace Libs::Graphics::ShaderRecompiler::IR;
-  constexpr uint64_t table = 0x208880010ull;
   constexpr uint64_t outside = 0x220000000ull;
-  constexpr uint32_t words = 796;
   auto program = SrtProgram(table);
   program.descriptor_sources.clear();
   auto& block = *program.blocks.front();
@@ -2890,6 +2889,14 @@ static void TestAuthoritativeLiveScalarTable() {
   };
   ResourceSnapshot snapshot;
   ResourceSpecialization spec;
+  Check(plan.LiveScalarEligible(), "read-only scalar plan not classified");
+  plan.live_scalar_read_only = false;
+  Check(MaterializeResources(plan, runtime, snapshot, spec) &&
+        state.table_reads == 1 && state.external_reads == 1 && state.proofs == 0 &&
+        spec.live_srt_buffer == UINT32_MAX,
+        "unrelated plan entered live-table proof or skipped a CPU leaf");
+  plan.live_scalar_read_only = true;
+  state = {};
   Check(MaterializeResources(plan, runtime, snapshot, spec) &&
         state.table_reads == 0 && state.external_reads == 1 && state.proofs == 2 &&
         spec.live_srt_buffer == 0 && spec.live_srt_words == std::vector<uint32_t>{48, UINT32_MAX} &&
@@ -2959,7 +2966,8 @@ static void TestAuthoritativeLiveScalarTable() {
 }
 
 int main() {
-  TestAuthoritativeLiveScalarTable();
+  TestAuthoritativeLiveScalarTable<796, 0x208880010ull>();
+  TestAuthoritativeLiveScalarTable<180, 0x20ed7fcb0ull>();
   TestUnusedIndirectFillAndMemoPolicy();
   TestMappedSrtUsesDirectReaderByDefault();
   TestNullPageSrtReadsZero();

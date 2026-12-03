@@ -2262,6 +2262,7 @@ size_t SrtWalker::RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot,
 		    AddSignedAddress(base & ~uint64_t{3}, first.relative, address)) {
 			size_t batch = 0;
 			uint64_t bytes = 0;
+            bool native_overlap = false;
 			const size_t limit = std::min<size_t>(first.clean_run_length, count);
 			for (; batch < limit; ++batch) {
 				const auto& read = m_program.srt_direct_reads[slot + batch];
@@ -2272,6 +2273,11 @@ size_t SrtWalker::RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot,
 				    (index < m_context.values.size() &&
 				     (m_context.values[index].generation & ~uint64_t{3}) == m_context.generation)) break;
 				bytes = extent;
+                if (!native_overlap && m_runtime.live_srt &&
+                    slot + batch < m_program.srt_native_leaf_slots.size() &&
+                    m_program.srt_native_leaf_slots[slot + batch])
+                    native_overlap = ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>::Intersects(
+                        m_runtime.live_srt->probe.ranges, address + extent - 4u, 4u, Kernel::AddressFold::FoldSpan);
 			}
 			// A logged proof is not itself a guest access. Log the original
 			// fields below, preserving their order and excluding the gaps.
@@ -2281,9 +2287,7 @@ size_t SrtWalker::RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot,
 			if (batch >= 2) ::Libs::Graphics::UfcPerf::NoteFastPath(
 			    ::Libs::Graphics::UfcPerf::FastPath::SrtMissWideAttempts);
 			if (batch >= 2 && SrtReadCapture::CanBatchOrdinaryReads(m_runtime) &&
-                (!m_runtime.live_srt ||
-                 !ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>::Intersects(
-                     m_runtime.live_srt->probe.ranges, address, bytes, Kernel::AddressFold::FoldSpan)) &&
+                !native_overlap &&
 			    mapped && mapped(address, bytes) &&
 			    m_runtime.read_clean_run(m_runtime.userdata, address, {words.data(), bytes / 4u})) {
 				::Libs::Graphics::UfcPerf::NoteFastPath(::Libs::Graphics::UfcPerf::FastPath::SrtMissWideReads);
@@ -2557,18 +2561,22 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 					if (base >= GUEST_MEMORY_MIN && AddSignedAddress(base & ~uint64_t{3}, first.relative, addr)) {
 						const auto limit = std::min<size_t>({first.run_length, count - i,
 						                                    (4096 - (addr & 4095)) / 4});
+                        bool native_overlap = false;
 						for (; batch < limit && slot_at(i + batch) == slot + batch && !is_producer_word(slot+static_cast<uint32_t>(batch)); ++batch) {
 							const auto index = m_program.srt_direct_reads[slot + batch].result_slot;
 							if (m_program.srt_reads[slot + batch].flat_offset >= flat.size() ||
 							    (index < m_context.values.size() &&
 							     (m_context.values[index].generation & ~uint64_t{3}) == m_context.generation))
 								break;
+                            if (!native_overlap && m_runtime.live_srt &&
+                                slot + batch < m_program.srt_native_leaf_slots.size() &&
+                                m_program.srt_native_leaf_slots[slot + batch])
+                                native_overlap = ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>::Intersects(
+                                    m_runtime.live_srt->probe.ranges, addr + batch * 4u, 4u, Kernel::AddressFold::FoldSpan);
 						}
 						std::array<uint32_t, 16> words;
 						if (batch >= 2 && SrtReadCapture::CanBatchOrdinaryReads(m_runtime) &&
-                            (!m_runtime.live_srt ||
-                             !ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>::Intersects(
-                                 m_runtime.live_srt->probe.ranges, addr, batch * sizeof(uint32_t), Kernel::AddressFold::FoldSpan)) &&
+                            !native_overlap &&
 						    m_runtime.read_scalar_run(m_runtime.userdata, addr, {words.data(), batch})) {
 							m_context.values.resize(m_program.evaluation_value_count);
 							if (first.user_pair != UINT32_MAX) {

@@ -593,6 +593,12 @@ struct PipelineCache::ProgramCache {
 					return MatchPermutation<HasCalls>(push_data_cursor);
 				}
 				auto execution=runtime;
+                if (resource_plan.LiveScalarEligible() && runtime.read_clean_memory &&
+                    DemonsSrtHot::Enabled() && Libs::LibKernel::Memory::HasLiveScalarTable() &&
+                    !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled()) {
+                    execution.get_live_scalar_table = Libs::LibKernel::Memory::GetLiveScalarTable;
+                    execution.get_live_scalar_ranges = Libs::LibKernel::Memory::GetLiveScalarRanges;
+                }
                 // One authoritative walk for a GPU-owned S#. Preserve the proven
                 // legacy mixed path for plans where no direct sampler is eligible.
                 const bool producer_sampler_path=(DemonsMixedPixel::Consumer(resource_plan.shader_hash) || DemonsSrtHot::Enabled()) &&
@@ -1403,11 +1409,6 @@ struct PipelineCache::ProgramCache {
                 const char* v=std::getenv("KYTY_DS_SRT_BATCH_COMPARE");return !v||std::strcmp(v,"1")==0;
             }();
             if(batch_replay&&!diagnostic)runtime.compare_clean_batch=Libs::LibKernel::Memory::CompareCleanShaderResourceBatch;
-            if (!diagnostic && DemonsSrtHot::Enabled() && Libs::LibKernel::Memory::HasLiveScalarTable() &&
-                !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled()) {
-                runtime.get_live_scalar_table = Libs::LibKernel::Memory::GetLiveScalarTable;
-                runtime.get_live_scalar_ranges = Libs::LibKernel::Memory::GetLiveScalarRanges;
-            }
             runtime.read_clean_run = +[](void*, uint64_t addr, std::span<uint32_t> words) {
                 return !words.empty() && Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(
                     addr, words.data(), words.size_bytes());
