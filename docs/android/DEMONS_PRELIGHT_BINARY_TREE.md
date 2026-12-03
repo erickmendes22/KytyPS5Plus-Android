@@ -4,6 +4,12 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Contratos locais do candidato integrado após #914
+
+Primeira aresta: mutação de mapeamento → versão da faixa do produtor → uso da folha/especialização. Provar ausência de alteração virtual e física, ausência de alias concorrente e writer exato; rejeitar quando o histórico não cobre a transição. Teste local do histórico: 10.000 casos modelados aprovados. Não certifica todas as versões reais do jogo.
+
+Aresta de custo: plano extraído → elegibilidade GPU → memo/lote coerente → preparação dos recursos. MATCH local exige a mesma saída, nenhum lookup de proprietário em plano inelegível e armazenamento de candidatos reinicializado sem perder capacidade. O controle da coleta limita vítimas sujas sem remover publicação. O controle PM4 evita consultas de captura desativada sem alterar o processamento do pacote. Os testes integrados e a observação de tempo no Android permanecem necessários; nenhuma redução em ms/flip ou eliminação total de espera está demonstrada. Preservar 0x16 e o caminho de falhas de escrita até testemunha causal suficiente. Comparação exclusivamente session.log (janelas 11–16) com os dados históricos da #902.
+
 ## Contrato ativo após captura #914 — DWORD 80 da tabela de 180 palavras
 
 Produtor 22e0328668b00aa3 → faixa 0x20ed7fcb0/720 B → DWORD 80 (0x20ed7fdf0) → ced3513fca739c65 / 0x15 → espera. A captura 20261203-174441 confirma ISA/forma inicial e o sintoma, não contém todos os operandos e versões de cada leitura quente. Nas duas sessões, a testemunha é pelo menos 12,70/8,04 ms/flip. A prova de seletividade global tem contraexemplo C++ isolado (mudança disjunta modelada); o controle de invalidação real passa. O código do sampler com um candidato conserva a materialização CPU. Único contrato ativo: separar mudança global de perda de autoridade local do mesmo intervalo, mantendo o mesmo produtor e consumidor. MATCH exige a mesma versão/saída e nenhuma espera de leitura quando apenas uma mutação alheia ocorre; DIVERGENCE identifica o primeiro estado de autoridade/binding divergente; INCOMPLETE exige reconstruir identidade e operandos antes de liberar uma correção. A tabela inteira, os demais consumidores, a espera de downloads e a PM4 continuam abertos; preservar 0x16. Nenhuma correção de produção ou APK novo nesta análise.

@@ -2262,7 +2262,6 @@ size_t SrtWalker::RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot,
 		    AddSignedAddress(base & ~uint64_t{3}, first.relative, address)) {
 			size_t batch = 0;
 			uint64_t bytes = 0;
-            bool native_overlap = false;
 			const size_t limit = std::min<size_t>(first.clean_run_length, count);
 			for (; batch < limit; ++batch) {
 				const auto& read = m_program.srt_direct_reads[slot + batch];
@@ -2273,12 +2272,21 @@ size_t SrtWalker::RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot,
 				    (index < m_context.values.size() &&
 				     (m_context.values[index].generation & ~uint64_t{3}) == m_context.generation)) break;
 				bytes = extent;
-                if (!native_overlap && m_runtime.live_srt &&
-                    slot + batch < m_program.srt_native_leaf_slots.size() &&
-                    m_program.srt_native_leaf_slots[slot + batch])
-                    native_overlap = ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>::Intersects(
-                        m_runtime.live_srt->probe.ranges, address + extent - 4u, 4u, Kernel::AddressFold::FoldSpan);
 			}
+            bool native_overlap = false;
+            if (batch >= 2 && m_runtime.live_srt &&
+                ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>::Intersects(
+                    m_runtime.live_srt->probe.ranges, address, bytes, Kernel::AddressFold::FoldSpan)) {
+                for (size_t j = 0; j < batch && slot + j < m_program.srt_native_leaf_slots.size(); ++j) {
+                    if (!m_program.srt_native_leaf_slots[slot + j]) continue;
+                    const auto offset = uint64_t(m_program.srt_direct_reads[slot + j].relative - first.relative);
+                    if (ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>::Intersects(
+                        m_runtime.live_srt->probe.ranges, address + offset, 4u, Kernel::AddressFold::FoldSpan)) {
+                        native_overlap = true;
+                        break;
+                    }
+                }
+            }
 			// A logged proof is not itself a guest access. Log the original
 			// fields below, preserving their order and excluding the gaps.
 			const auto mapped = m_runtime.mapped == LoggedMapped && t_read_source
@@ -2561,19 +2569,26 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 					if (base >= GUEST_MEMORY_MIN && AddSignedAddress(base & ~uint64_t{3}, first.relative, addr)) {
 						const auto limit = std::min<size_t>({first.run_length, count - i,
 						                                    (4096 - (addr & 4095)) / 4});
-                        bool native_overlap = false;
 						for (; batch < limit && slot_at(i + batch) == slot + batch && !is_producer_word(slot+static_cast<uint32_t>(batch)); ++batch) {
 							const auto index = m_program.srt_direct_reads[slot + batch].result_slot;
 							if (m_program.srt_reads[slot + batch].flat_offset >= flat.size() ||
 							    (index < m_context.values.size() &&
 							     (m_context.values[index].generation & ~uint64_t{3}) == m_context.generation))
 								break;
-                            if (!native_overlap && m_runtime.live_srt &&
-                                slot + batch < m_program.srt_native_leaf_slots.size() &&
-                                m_program.srt_native_leaf_slots[slot + batch])
-                                native_overlap = ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>::Intersects(
-                                    m_runtime.live_srt->probe.ranges, addr + batch * 4u, 4u, Kernel::AddressFold::FoldSpan);
 						}
+                        bool native_overlap = false;
+                        if (batch >= 2 && m_runtime.live_srt &&
+                            ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>::Intersects(
+                                m_runtime.live_srt->probe.ranges, addr, batch * 4u, Kernel::AddressFold::FoldSpan)) {
+                            for (size_t j = 0; j < batch && slot + j < m_program.srt_native_leaf_slots.size(); ++j) {
+                                if (m_program.srt_native_leaf_slots[slot + j] &&
+                                    ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>::Intersects(
+                                        m_runtime.live_srt->probe.ranges, addr + j * 4u, 4u, Kernel::AddressFold::FoldSpan)) {
+                                    native_overlap = true;
+                                    break;
+                                }
+                            }
+                        }
 						std::array<uint32_t, 16> words;
 						if (batch >= 2 && SrtReadCapture::CanBatchOrdinaryReads(m_runtime) &&
                             !native_overlap &&

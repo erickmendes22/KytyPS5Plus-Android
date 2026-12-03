@@ -656,6 +656,8 @@ void TestProducerSamplerMaterialization() {
       std::ranges::equal(std::span(snapshot.flattened_srt).subspan(4,4),state.candidates[0]) &&
       std::ranges::equal(std::span(snapshot.flattened_srt).subspan(8,4),state.candidates[1]),
       "full 128-bit candidate mapping not retained");
+  const auto* scratch_candidates = plan.scratch.producer_sampler_uses[0].descriptors.data();
+  const auto scratch_capacity = plan.scratch.producer_sampler_uses[0].descriptors.capacity();
   state.authoritative=false;
   state.reads=0;
   Check(MaterializeResources(plan,runtime,snapshot,spec) && state.reads>0 &&
@@ -663,6 +665,10 @@ void TestProducerSamplerMaterialization() {
       spec.samplers[0].producer_buffer==UINT32_MAX &&
       std::ranges::equal(std::span(snapshot.samplers[0].dwords).first(4),state.words),
       "refused authority did not retain the authoritative scalar path");
+  Check(plan.scratch.producer_sampler_uses[0].descriptors.empty() &&
+        plan.scratch.producer_sampler_uses[0].descriptors.data() == scratch_candidates &&
+        plan.scratch.producer_sampler_uses[0].descriptors.capacity() == scratch_capacity,
+        "refused authority retained stale sampler candidates or discarded scratch capacity");
   state.authoritative=true;
   state.reads=0;
   runtime.producer_sampler_limit=1;
@@ -979,6 +985,10 @@ void TestCoherentScalarRuns() {
     program.srt_reads.push_back({Value(&inst), i});
   }
   auto plan = ExtractResourcePlan(program);
+  // Simulate one independently eligible leaf outside the registered range.
+  // The CPU-owned prefix must retain the exact batch path.
+  plan.srt_native_leaf_slots.assign(16, 0);
+  plan.srt_native_leaf_slots.back() = 1;
   struct State { uint32_t scalar{}, bulk{}; bool dirty{}; } state;
   auto scalar = +[](void* ptr, uint64_t addr, std::span<uint32_t> out) {
     ++static_cast<State*>(ptr)->scalar;
@@ -1001,6 +1011,9 @@ void TestCoherentScalarRuns() {
     SrtRuntime rt{.user_data=user,.read_memory=scalar,.userdata=&state,
                   .mapped=+[](uint64_t, uint64_t) { return true; },
                   .read_clean_memory=scalar,.read_scalar_run=bulk};
+    LiveSrtWalk unrelated_live;
+    unrelated_live.probe.ranges[0] = {reinterpret_cast<uint64_t>(memory.data()+offset), 1, 4};
+    rt.live_srt = &unrelated_live;
     ResourceSnapshot snap;
     ResourceSpecialization spec;
     SrtReadLog log;

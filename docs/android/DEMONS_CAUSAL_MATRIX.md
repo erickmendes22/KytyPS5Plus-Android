@@ -4,6 +4,19 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Candidato integrado após #914 (dados somente session.log)
+
+| Aresta local | Controle ou alteração | Estado antes da nova CI |
+|---|---|---|
+| Mapeamento global → certificado de 180/796 palavras | Histórico delimitado de mutações disjuntas; controles de alias, remap, descarte e perda de histórico | MATCH no teste isolado de 10.000 casos modelados; execução integrada e incidência real ainda a confirmar |
+| Plano sem folha elegível → validação GPU | Classificação imutável; não habilitar callbacks sem elegibilidade; preservar batch coerente quando a interseção não contém folha GPU | Código integrado e teste de materialização pendente |
+| Descriptor S# → alocações transitórias | Scratch exclusivo por caminhada; zerar endereço e flag, limpar valores preservando capacidade | Código integrado e teste pendente |
+| PM4 sem captura ativa → consultas redundantes | Evitar consulta de frame e leituras extras de disponibilidade na rota desativada | Código integrado, custo real ainda não medido |
+| GC crítico → descarga de buffers sujos excedentes | Reavaliar limiar após cada vítima; manter publicação de todos os selecionados | Controle de limiar compilável; sem medição de redução no aparelho |
+| Falha de escrita → publicação do proprietário | Preservar caminho original até testemunha suficiente | INCOMPLETE, 6,41 ms/flip na #914 |
+
+Janela 11–16 da sessão atual: 133 flips/30,625 s, CPU PM4 179,37 ms/flip e downloads 24,87 ms/flip; referência histórica #902 160,65 e 23,83. Não somar métricas sobrepostas, não usar sessão anterior, não confundir testes sintéticos com redução medida.
+
 ## Após captura #914 — testemunha de espera da tabela de 180 palavras
 
 | Aresta | Evidência | Estado |
