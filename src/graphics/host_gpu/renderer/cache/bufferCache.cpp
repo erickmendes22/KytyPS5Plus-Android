@@ -292,6 +292,9 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			    copies.emplace_back(start - buffer_address, total_size, end - start);
 			    // Keep packed ranges on separate cache lines, as in shadPS4.
 			    total_size += Common::AlignUp(end - start, 64);
+			    // The whole-table binding requires every byte to remain GPU-dirty.
+			    // Per-span descriptor proofs can still use bytes outside this copy.
+			    m_live_scalar_tables.Invalidate(start, end - start);
 		    });
 		    {
 			    const std::unique_lock lock(m_gpu_modified_mutex);

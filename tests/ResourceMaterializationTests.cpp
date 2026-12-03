@@ -3057,7 +3057,10 @@ static void TestAuthoritativeLiveScalarTable() {
   struct State {
     unsigned table_reads = 0, external_reads = 0, proofs = 0;
     unsigned image_checks = 0;
+    unsigned strict_queries = 0;
+    uint32_t table_value = 0x12345678u;
     bool reject = false, stale = false, image_overlap = false, hide_table = false;
+    bool table_dirty = false;
   } state;
   static State* test;
   test = &state;
@@ -3071,7 +3074,7 @@ static void TestAuthoritativeLiveScalarTable() {
     }
     if (address == table + 48 * 4u) {
       ++state.table_reads;
-      output[0] = 0x12345678u;
+      output[0] = state.table_value;
       return true;
     }
     return false;
@@ -3159,13 +3162,36 @@ static void TestAuthoritativeLiveScalarTable() {
   ResourceMemo memo;
   ResourceMemo::SetEnabled(true);
   auto memo_runtime = runtime;
-  memo_runtime.read_clean_memory = read;
+  memo_runtime.read_clean_memory = +[](void* ptr, uint64_t address, std::span<uint32_t> value) {
+    const auto& s = *static_cast<const State*>(ptr);
+    if (value.size() != 1) return false;
+    if (address == outside) value[0] = 0xaabbccddu;
+    else if (address == table + 48 * 4u && !s.table_dirty) value[0] = s.table_value;
+    else return false;
+    return true;
+  };
+  memo_runtime.get_live_producer_table = runtime.get_live_scalar_table;
+  memo_runtime.get_live_producer_ranges = runtime.get_live_scalar_ranges;
+  const auto strict_trial = +[](void* ptr, const SrtRuntime&) {
+    ++static_cast<State*>(ptr)->strict_queries;
+    return false;
+  };
   state = {.hide_table = true};
   Check(memo.Materialize(plan, memo_runtime, snapshot, spec) && memo.Size() == 1,
         "CPU table control did not create its exact memo entry");
   (void)ResourceMemo::TakeStats();
-  state = {};
-  constexpr uint32_t calls = 256;
+  state = {.reject = true};
+  for (uint32_t call = 0; call < 10000; ++call) {
+    Check(memo.Materialize(plan, memo_runtime, snapshot, spec, ResourceMemo::Output::Retain,
+                           &state, strict_trial) && spec.live_srt_buffer == UINT32_MAX,
+          "published table cache hit depended on a pending native owner");
+  }
+  Check(state.proofs == 0 && state.strict_queries == 0 && state.table_reads == 0 &&
+        state.external_reads == 0 && ResourceMemo::TakeStats().hits == 10000,
+        "stale producer record forced a second walk of a coherent cached table");
+
+  state = {.table_dirty = true};
+  constexpr uint32_t calls = 32;
   for (uint32_t call = 0; call < calls; ++call) {
     state.reject = (call & 1) != 0;
     Check(memo.Materialize(plan, memo_runtime, snapshot, spec) &&
@@ -3178,6 +3204,10 @@ static void TestAuthoritativeLiveScalarTable() {
   Check(memo.Materialize(plan, memo_runtime, snapshot, spec) &&
         spec.live_srt_buffer == UINT32_MAX && ResourceMemo::TakeStats().hits == 1,
         "returning to coherent memory did not revalidate and reuse the CPU memo");
+  state.table_value = 0x87654321u;
+  Check(memo.Materialize(plan, memo_runtime, snapshot, spec) &&
+        snapshot.flattened_srt.front() == state.table_value && state.table_reads == 1,
+        "changed backing memory reused a stale snapshot after the producer retired");
   ResourceMemo::SetEnabled(false);
 }
 

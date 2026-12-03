@@ -2,7 +2,6 @@
 #include "graphics/shader/recompiler/ir/passes/ExactMemoKey.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMemoRebase.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
-#include "kernel/addressFold.h"
 
 #include <algorithm>
 #include <array>
@@ -505,68 +504,10 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		    m_exact_buffer_bases.Validate(entry.snapshot, runtime.user_data);
 		bool log_matches = false;
 		const bool relocated = root_rebase && entry.root_base != root_base;
-		// Do not replay CPU table values just because the writer completed.
-		// Only an intersecting witness can request native preparation here.
-		if (!memory_free && runtime.get_live_scalar_ranges && runtime.live_leaves_single_pass &&
-            !plan.srt_native_leaf_slots.empty()) {
-            const auto ranges = runtime.get_live_scalar_ranges();
-            using Probe = ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>;
-            const bool touches = relocated || std::ranges::any_of(entry.log.entries, [&](const auto& read) {
-                return read.kind != SrtReadLog::Kind::Mapped &&
-                    Probe::Intersects(ranges, read.address, read.bytes, Kernel::AddressFold::FoldSpan);
-            });
-            // CPU value witnesses cannot bypass a newly resident GPU scalar table.
-            // Do not validate the old log and then walk the same graph a second time.
-            if (touches) {
-                // A descriptor-only overlap must not evict an unrelated scalar
-                // memo on every draw. Resolve only immutable SGPR/immediate
-                // leaf bases here, never a guest memory pointer. Unknown nested
-                // bases conservatively defer to the authoritative walker.
-                const auto candidate = [&] {
-                    constexpr uint64_t mask = 0x0000ffffffffffffull;
-                    for (size_t i = 0; i < plan.srt_native_leaf_slots.size(); ++i) {
-                        if (!plan.srt_native_leaf_slots[i] || i >= plan.srt_direct_reads.size()) continue;
-                        const auto& direct = plan.srt_direct_reads[i];
-                        if (!direct.inst) continue;
-                        uint64_t low = 0, high = 0;
-                        if (direct.user_pair != UINT32_MAX &&
-                            size_t(direct.user_pair) + 1 < runtime.user_data.size()) {
-                            low = runtime.user_data[direct.user_pair];
-                            high = runtime.user_data[direct.user_pair + 1];
-                        } else if (direct.low.Resolve().IsImmediate() &&
-                                   direct.low.Resolve().GetType() == Type::U32 &&
-                                   direct.high.Resolve().IsImmediate() &&
-                                   direct.high.Resolve().GetType() == Type::U32) {
-                            low = direct.low.Resolve().U32();
-                            high = direct.high.Resolve().U32();
-                        } else return true;
-                        const uint64_t base = ((high << 32) | uint32_t(low)) & mask & ~uint64_t{3};
-                        const int64_t relative = direct.relative;
-                        const uint64_t magnitude = relative < 0 ? uint64_t{0} - uint64_t(relative)
-                                                                 : uint64_t(relative);
-                        if (relative < 0 ? magnitude > base : magnitude > mask - base) continue;
-                        const auto address = relative < 0 ? base - magnitude : base + magnitude;
-                        if (Probe::Intersects(ranges,address,4,Kernel::AddressFold::FoldSpan)) return true;
-                    }
-                    return false;
-                };
-                if (candidate()) {
-                    // The old CPU log is still eligible for revalidation when
-                    // the table stops being GPU-owned. Keep its memo entry.
-                    bypass_cpu_memo();
-                    return materialize_uncached();
-                }
-            }
-        }
-        if (!memory_free && runtime.get_live_producer_ranges && live_materialize) {
-			const auto ranges = runtime.get_live_producer_ranges();
-			using Probe = ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>;
-			const bool touches_live = relocated || std::ranges::any_of(entry.log.entries, [&](const auto& read) {
-				return read.kind != SrtReadLog::Kind::Mapped &&
-				    Probe::Intersects(ranges, read.address, read.bytes, Kernel::AddressFold::FoldSpan);
-			});
-			if (touches_live && try_live()) return true;
-		}
+		// A producer record can survive after its bytes have been published to
+		// backing memory. Reuse a validated coherent snapshot first. Exact log
+		// validation never downloads: a dirty/refused input takes the native
+		// materialization path below, with the complete ownership checks.
 		if (bases_valid) {
 			if (relocated) {
 				// Only the pure batch callback can validate a shifted log. Never
