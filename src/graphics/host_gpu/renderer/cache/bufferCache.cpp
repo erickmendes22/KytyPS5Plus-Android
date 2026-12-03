@@ -334,20 +334,28 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 				    m_write_ticks, m_pending_writes, read_tick, vaddr, vaddr + descriptor_bytes, exact_writer);
 				uint32_t reference = 0;
 				bool reference_available = false;
+				DemonsNativeBufferClear::Descriptor source_descriptor{};
+				bool source_descriptor_available = false;
 				const auto& candidate = DemonsSrtHot::dispatch_binding;
 				if (covered && !candidate.ambiguous && candidate.tick == exact_writer &&
 				    candidate.writer == ExactSmallProducer::Shader &&
-				    !m_scheduler.HasOutstandingPriorityOperations() && !HasPendingBackingPublication(vaddr, size) &&
-				    !IsRegionCpuModified(vaddr, size) && !m_texture_cache.HasCachedImageOverlap(vaddr, size)) {
+				    !m_scheduler.HasOutstandingPriorityBackingWrite(vaddr, descriptor_bytes) &&
+				    !HasPendingBackingPublication(vaddr, descriptor_bytes) &&
+				    !IsRegionCpuModified(vaddr, descriptor_bytes) && !m_texture_cache.HasCachedImageOverlap(vaddr, descriptor_bytes)) {
 					const auto* record = m_exact_producer_reads.Find(vaddr, size);
 					ExactSmallProducer::MappingStamp mapping{};
-					reference_available = record && record->writer == exact_writer &&
+					const bool exact_source = record && record->writer == exact_writer &&
 					    record->destination.address == candidate.begin && record->destination.bytes == candidate.size &&
 					    Libs::LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing, mapping.virtual_mapping) &&
-					    record->mapping == mapping && record->Word(vaddr, reference);
+					    record->mapping == mapping;
+					reference_available = exact_source && record->Word(vaddr, reference);
+					source_descriptor_available = exact_source && descriptor_covered &&
+					    DemonsNativeBufferClear::WritableCandidate(*record, vaddr, source_descriptor);
 				}
 				DemonsSrtHot::NoteDispatchRead(vaddr, size, exact_writer, read_tick, covered,
 				                              reference_available, reference, descriptor_covered);
+				DemonsSrtHot::dispatch_read.source_descriptor_available = source_descriptor_available;
+				DemonsSrtHot::dispatch_read.source_descriptor = source_descriptor;
 			}
 		}
 		if (m_targeted_readback) {
@@ -463,6 +471,10 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 	                copies = std::move(copies), owner = std::move(temporary)] {
 		(owner ? *owner : m_download_buffer).Invalidate(offset, total_size);
 		for (const auto& copy: copies) {
+			if constexpr (!async) {
+				DemonsSrtHot::NoteDispatchPublication(buffer_address + copy.srcOffset,
+				                                     mapped + (copy.dstOffset - offset), copy.size);
+			}
 			Libs::LibKernel::Memory::WriteBacking(buffer_address + copy.srcOffset,
 			                                      mapped + (copy.dstOffset - offset), copy.size);
 			WalkFan::NoteBackingWrite(Kernel::AddressFold::Fold(buffer_address + copy.srcOffset), copy.size);
@@ -542,6 +554,7 @@ BufferCache::ReadBackInPlace(Buffer& buffer, const std::vector<std::pair<uint64_
 	buffer.InvalidateReadback(lowest, highest - lowest);
 	const auto buffer_address = buffer.CpuAddress();
 	for (const auto& [offset, size]: ranges) {
+		DemonsSrtHot::NoteDispatchPublication(buffer_address + offset, view.data() + offset, size);
 		Libs::LibKernel::Memory::WriteBacking(buffer_address + offset, view.data() + offset, size);
 		WalkFan::NoteBackingWrite(Kernel::AddressFold::Fold(buffer_address + offset), size);
 	}

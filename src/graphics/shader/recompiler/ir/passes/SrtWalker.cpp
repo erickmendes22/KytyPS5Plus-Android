@@ -2466,6 +2466,13 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 				return true;
 			}
 		}
+		if (clean && m_program.shader_hash == DemonsSrtHot::DispatchReadShader) {
+			const auto before = DemonsSrtHot::dispatch_read_reports;
+			const bool evaluated = evaluator.Evaluate(read.value, flat[read.flat_offset]);
+			if (evaluated && DemonsSrtHot::dispatch_read_reports == before + 1)
+				DemonsSrtHot::dispatch_read.flat_slot = read.flat_offset;
+			return evaluated;
+		}
 		return evaluator.Evaluate(read.value, flat[read.flat_offset]);
 	};
 	// Only batch consecutive, reachable ordinary reads. Capture observers keep

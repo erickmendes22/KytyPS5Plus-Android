@@ -31,7 +31,7 @@ struct Reader {
 };
 // The normal-mode 0x15 witness. Its diagnostics do not grant admission to
 // any of the native SRT paths.
-inline constexpr uint64_t DispatchReadShader = 0x7cbb6b7bf8165d80ull;
+inline constexpr uint64_t DispatchReadShader = 0x699189988ff38285ull;
 inline constexpr uint64_t DispatchReadAddress = 0x20ed7ff50ull;
 inline constexpr unsigned DispatchReadBudget = 4;
 inline constexpr uint64_t DispatchDescriptorBytes = 16;
@@ -63,12 +63,39 @@ struct DispatchReadEvidence {
     bool descriptor_covered = false;
     bool read_ok = false;
     uint32_t observed_word = 0;
+    uint32_t flat_slot = UINT32_MAX;
+    bool published_descriptor_available = false;
+    bool source_descriptor_available = false;
+    std::array<uint32_t, 4> published_descriptor{};
+    std::array<uint32_t, 4> source_descriptor{};
 };
 inline thread_local Reader dispatch_binding;
 inline thread_local DispatchReadEvidence dispatch_read;
 inline thread_local unsigned dispatch_read_reports = 0;
 inline thread_local bool dispatch_read_pending = false;
 inline thread_local std::span<const uint32_t> dispatch_user_data;
+struct DispatchOperand {
+    uint64_t address = 0;
+    uint32_t count = 0;
+    bool ok = false;
+    std::array<uint32_t, 16> words{};
+};
+inline thread_local std::array<DispatchOperand, 64> dispatch_operands;
+inline thread_local size_t dispatch_operand_count = 0;
+inline thread_local bool dispatch_operands_complete = false;
+inline void NoteDispatchOperand(uint64_t address, std::span<const uint32_t> words, bool ok) {
+    if (dispatch_user_data.empty() || !dispatch_operands_complete) return;
+    if (words.empty() || words.size() > DispatchOperand{}.words.size() ||
+        dispatch_operand_count == dispatch_operands.size()) {
+        dispatch_operands_complete = false;
+        return;
+    }
+    auto& operand = dispatch_operands[dispatch_operand_count++];
+    operand.address = address;
+    operand.count = static_cast<uint32_t>(words.size());
+    operand.ok = ok;
+    for (size_t i = 0; i < words.size(); ++i) operand.words[i] = ok ? words[i] : 0;
+}
 
 inline bool BeginDispatchRead(uint64_t shader, uint32_t opcode, uint64_t address, uint64_t bytes) {
     if (address != DispatchReadAddress || bytes != 4 || opcode != 0x15 ||
@@ -90,6 +117,15 @@ inline void CompleteDispatchDownload(uint64_t address, uint64_t bytes, uint64_t 
     if (dispatch_read_pending && address == DispatchReadAddress && bytes == 4 &&
         dispatch_read.reader_tick != 0)
         dispatch_read.elapsed_ns = elapsed_ns;
+}
+// Observe bytes the existing readback publishes from its own mapped copy.
+inline void NoteDispatchPublication(uint64_t begin, const void* data, uint64_t bytes) {
+    auto& read = dispatch_read;
+    if (!dispatch_read_pending || !read.descriptor_covered || !data || begin > DispatchReadAddress ||
+        bytes < DispatchDescriptorBytes || DispatchReadAddress - begin > bytes - DispatchDescriptorBytes) return;
+    std::memcpy(read.published_descriptor.data(), static_cast<const uint8_t*>(data) + (DispatchReadAddress - begin),
+                DispatchDescriptorBytes);
+    read.published_descriptor_available = true;
 }
 inline bool FinishDispatchRead(bool read_ok, uint32_t observed_word) {
     if (!dispatch_read_pending) return false;

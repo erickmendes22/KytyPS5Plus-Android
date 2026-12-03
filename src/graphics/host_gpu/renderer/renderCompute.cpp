@@ -6974,6 +6974,70 @@ const char* RenderExecutor::TryRecordDsNativeBufferClear(CommandBuffer& buffer, 
 	return nullptr;
 }
 
+// The clean SRT witness can feed a writable binding or an indirect selector.
+// Record the existing publication and materialized resources without another GPU read.
+static void LogDsCleanDispatchUse(const ShaderComputeInputInfo& input, uint64_t submit, uint32_t mode) {
+	using namespace DemonsSrtHot;
+	const auto& program = *input.stage.program;
+	const auto& resources = *input.stage.resources;
+	const auto& read = dispatch_read;
+	const auto tag = fmt::format("shader={:016x} submit={} writer_tick={} reader_tick={}",
+	                            program.shader_hash, submit, read.writer_tick, read.reader_tick);
+	const auto hex_words = [](std::span<const uint32_t> words) {
+		std::string result;
+		for (const auto word: words) result += fmt::format("{:08x},", word);
+		return result;
+	};
+	const auto bindings_size = program.info.buffers.size() + program.info.images.size() + program.info.samplers.size();
+	constexpr size_t binding_budget = 32;
+	const bool complete = bindings_size <= binding_budget && program.info.buffers.size() == resources.buffers.size() &&
+	    program.info.images.size() == resources.images.size() &&
+	    std::ranges::all_of(program.info.samplers, [&](const auto& sampler) {
+		    return sampler.snapshot_index < resources.samplers.size();
+	    });
+	const bool flat_available = read.flat_slot < resources.flattened_srt.size();
+	Log::WriteToConsoleAndLog(fmt::format(
+	    "[DS_SRT_DISPATCH_USE] {} covered={} published={} raw={} source_ready={} source={} "
+	    "flat_slot={} flat_available={} flat_word={:08x} bindings={} complete={} operands={} operands_complete={} "
+	    "mode=0x{:x} async={} local={}x{}x{} groups={}x{}x{}\n",
+	    tag, read.descriptor_covered, read.published_descriptor_available, hex_words(read.published_descriptor),
+	    read.source_descriptor_available, hex_words(read.source_descriptor), read.flat_slot, flat_available,
+	    flat_available ? resources.flattened_srt[read.flat_slot] : 0u,
+	    bindings_size, complete, dispatch_operand_count, dispatch_operands_complete, mode, input.async_compute,
+	    input.threads_num[0], input.threads_num[1], input.threads_num[2], input.workgroup_counts[0],
+	    input.workgroup_counts[1], input.workgroup_counts[2]));
+	const auto binding = [&](const char* kind, size_t index, uint32_t pc, bool written,
+	                         const ShaderRecompiler::IR::DescriptorValue& value) {
+		const auto raw = std::span(value.dwords).first(std::min<size_t>(value.dword_count, value.dwords.size()));
+		Log::WriteToConsoleAndLog(fmt::format(
+		    "[DS_SRT_DISPATCH_BINDING] {} kind={} index={} pc=0x{:x} written={} raw={}\n",
+		    tag, kind, index, pc, written, hex_words(raw)));
+	};
+	if (complete) {
+		for (size_t i = 0; i < program.info.buffers.size(); ++i) {
+			const auto& buffer = program.info.buffers[i];
+			binding("buffer", i, buffer.first_use_pc, buffer.written, resources.buffers[i]);
+		}
+		for (size_t i = 0; i < program.info.images.size(); ++i) {
+			const auto& image = program.info.images[i];
+			binding("image", i, image.first_use_pc, image.written, resources.images[i]);
+		}
+		for (size_t i = 0; i < program.info.samplers.size(); ++i) {
+			const auto& sampler = program.info.samplers[i];
+			binding("sampler", i, sampler.first_use_pc, false, resources.samplers[sampler.snapshot_index]);
+		}
+	}
+	for (const auto& operand: std::span(dispatch_operands).first(dispatch_operand_count)) {
+		Log::WriteToConsoleAndLog(fmt::format("[DS_SRT_DISPATCH_OPERAND] {} address=0x{:x} ok={} raw={}\n",
+		    tag, operand.address, operand.ok, hex_words(std::span(operand.words).first(operand.count))));
+	}
+	if (const auto* producer = FindDispatchProducer(read.writer_tick)) {
+		Log::WriteToConsoleAndLog(fmt::format(
+		    "[DS_SRT_DISPATCH_PRODUCER] {} reason={} words={} period={} user={}\n",
+		    tag, producer->reason, producer->words, producer->period, hex_words(producer->user_data)));
+	}
+}
+
 void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
                                     uint32_t thread_group_x, uint32_t thread_group_y,
                                     uint32_t thread_group_z, uint32_t mode, bool async_compute) {
@@ -7030,7 +7094,6 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 	ShaderComputeInputInfo input_info {};
 	ShaderProgram          compute_program;
     bool exact_small_producer=false;
-	const char* native_clear_refusal = "serial_recorder";
 	const auto srt_reports_before = DemonsSrtHot::dispatch_read_reports;
 	if (auto* prepared = GpuPipeline::t_prepared_compute; prepared != nullptr) {
 		// KYTY_GPU_PIPELINE: the front walked this dispatch's SRT (PrefetchDispatchDirect).
@@ -7044,10 +7107,8 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 		    GpuPipeline::BackIfCreated() == nullptr) {
 			input_info.host_subgroup_size = m_context.GetGraphics().SupportsComputeWave64() ? 64u : 32u;
 			const auto params = PrepareProgram(cs_regs, sh_regs, input_info);
-			if (params.hash == DemonsNativeBufferClear::Shader) {
-				native_clear_refusal = TryRecordDsNativeBufferClear(buffer, params, input_info, mode, thread_group_x);
-				if (!native_clear_refusal) return;
-			}
+			if (params.hash == DemonsNativeBufferClear::Shader &&
+			    !TryRecordDsNativeBufferClear(buffer, params, input_info, mode, thread_group_x)) return;
 			PipelineProbe::BeginItem();
 			compute_program = m_context.GetPipelineCache().GetComputeProgram(
 			    cs_regs, sh_regs, input_info, nullptr, &exact_small_producer, &params);
@@ -7068,39 +7129,8 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 	const auto& program   = *input_info.stage.program;
 	const auto& resources = *input_info.stage.resources;
 	if (program.shader_hash == DemonsSrtHot::DispatchReadShader &&
-	    DemonsSrtHot::dispatch_read_reports != srt_reports_before &&
-	    program.info.buffers.size() == resources.buffers.size()) {
-		const auto bound = std::ranges::find(program.info.buffers, true,
-		                                     &ShaderRecompiler::IR::BufferResource::written);
-		if (bound != program.info.buffers.end() &&
-		    std::ranges::count(program.info.buffers, true, &ShaderRecompiler::IR::BufferResource::written) == 1) {
-			const auto& descriptor = resources.buffers[bound - program.info.buffers.begin()];
-			const auto raw = std::span(descriptor.dwords).first<4>();
-			if (descriptor.dword_count == 4 && DemonsSrtHot::MatchesDispatchDescriptor(srt_reports_before, raw)) {
-				const auto& read = DemonsSrtHot::dispatch_read;
-				const auto vsharp = DecodeNativeDescriptor<ShaderBufferResource>(descriptor);
-				Log::WriteToConsoleAndLog(fmt::format(
-				    "[DS_SRT_DISPATCH_DESCRIPTOR] shader={:016x} submit={} writer_tick={} reader_tick={} "
-				    "covered={} candidate={:016x} candidate_tick={} ambiguous={} "
-				    "raw={:08x},{:08x},{:08x},{:08x} base=0x{:x} stride={} records={} format={} oob={} "
-				    "native_refusal={} mode=0x{:x} async={} local={}x{}x{} groups={}x{}x{}\n",
-				    program.shader_hash, submit_id, read.writer_tick, read.reader_tick, read.descriptor_covered,
-				    read.candidate.writer, read.candidate.tick, read.candidate.ambiguous,
-				    raw[0], raw[1], raw[2], raw[3], vsharp.Base48(), vsharp.Stride(), vsharp.NumRecords(),
-				    vsharp.RawFormat(), vsharp.OutOfBounds(), native_clear_refusal, mode, input_info.async_compute,
-				    input_info.threads_num[0], input_info.threads_num[1], input_info.threads_num[2],
-				    input_info.workgroup_counts[0], input_info.workgroup_counts[1], input_info.workgroup_counts[2]));
-				if (const auto* producer = DemonsSrtHot::FindDispatchProducer(read.writer_tick)) {
-					std::string inputs;
-					for (const auto word: producer->user_data) inputs += fmt::format("{:08x},", word);
-					Log::WriteToConsoleAndLog(fmt::format(
-					    "[DS_SRT_DISPATCH_PRODUCER] shader={:016x} submit={} writer_tick={} reader_tick={} "
-					    "reason={} words={} period={} user={}\n",
-					    program.shader_hash, submit_id, producer->tick, read.reader_tick,
-					    producer->reason, producer->words, producer->period, inputs));
-				}
-			}
-		}
+	    DemonsSrtHot::dispatch_read_reports == srt_reports_before + 1) {
+		LogDsCleanDispatchUse(input_info, submit_id, mode);
 	}
 	LogHotSrtProducer(input_info,m_context.GetCommandScheduler().CurrentTick(),submit_id,0,true,
 	    input_info.workgroup_counts[0],input_info.workgroup_counts[1],input_info.workgroup_counts[2]);

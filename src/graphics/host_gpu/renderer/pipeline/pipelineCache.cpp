@@ -208,11 +208,33 @@ void ReportShaderTrial(const char* stage, bool omitted, uint64_t& count) {
 bool ReadShaderGuestMemory(void*, uint64_t address, std::span<uint32_t> values) {
 	if (values.empty()) return false;
 	const bool coherent = DsCoherentSrtEnabled() && GuestGpu::IsGpuThread();
-	return coherent
+	const char* site = ShaderRecompiler::IR::SpecializationTraceSite();
+	const bool collect = address == DemonsSrtHot::DispatchReadAddress && coherent && site &&
+	    std::strcmp(site, "srt-clean") == 0 && DemonsSrtHot::Enabled() &&
+	    DemonsSrtHot::BeginDispatchRead(Common::PerfStats::CurrentTraceShader(),
+	        Common::PerfStats::CurrentPm4Opcode(), address, values.size_bytes());
+	const bool ok = coherent
 	    ? Libs::LibKernel::Memory::TryReadShaderResourceBacking(
 	          address, values.data(), values.size_bytes(), true)
 	    : Libs::LibKernel::Memory::TryReadBufferBacking(
 	          address, values.data(), values.size_bytes());
+	DemonsSrtHot::NoteDispatchOperand(address, values, ok);
+	if (collect && DemonsSrtHot::FinishDispatchRead(ok, ok ? values.front() : 0u)) {
+		const auto& read = DemonsSrtHot::dispatch_read;
+		const auto& candidate = read.candidate;
+		std::string sgprs;
+		for (const auto word: DemonsSrtHot::dispatch_user_data) sgprs += fmt::format("{:08x},", word);
+		Log::WriteToConsoleAndLog(fmt::format(
+		    "[DS_SRT_DISPATCH_READ] shader={:016x} opcode=0x15 address=0x{:x} bytes=4 site=srt_clean "
+		    "read_ok={} word={:08x} writer_tick={} reader_tick={} covered={} ns={} "
+		    "candidate={:016x} candidate_tick={} begin=0x{:x} size={} ambiguous={} "
+		    "reference_available={} reference={:08x} sgprs={}\n",
+		    DemonsSrtHot::DispatchReadShader, address, ok, read.observed_word,
+		    read.writer_tick, read.reader_tick, read.covered, read.elapsed_ns,
+		    candidate.writer, candidate.tick, candidate.begin, candidate.size, candidate.ambiguous,
+		    read.reference_available, read.reference, sgprs));
+	}
+	return ok;
 }
 
 // Do not substitute old CPU-backed descriptor contents for a GPU-produced
@@ -220,22 +242,23 @@ bool ReadShaderGuestMemory(void*, uint64_t address, std::span<uint32_t> values) 
 // single-owner native images. Null/unmapped table addresses remain zero, as
 // the PS5 scalar read returns zero on missing pages.
 bool ReadShaderCleanReplay(void*, uint64_t address, std::span<uint32_t> values) {
-    return !values.empty() && Libs::LibKernel::Memory::TryReadCleanShaderResourceBacking(
+    if (values.empty()) return false;
+    const bool ok = Libs::LibKernel::Memory::TryReadCleanShaderResourceBacking(
         address, values.data(), values.size_bytes());
+    if (ok) DemonsSrtHot::NoteDispatchOperand(address, values, true);
+    return ok;
 }
 
 bool ReadShaderScalarMemory(void*, uint64_t address, std::span<uint32_t> values) {
 	if (values.empty()) return true; // an empty scalar read is a successful no-op
 	const bool coherent = DsCoherentSrtEnabled() && GuestGpu::IsGpuThread();
-	const bool collect = address == DemonsSrtHot::DispatchReadAddress && coherent && DemonsSrtHot::Enabled() &&
-	    DemonsSrtHot::BeginDispatchRead(Common::PerfStats::CurrentTraceShader(),
-	        Common::PerfStats::CurrentPm4Opcode(), address, values.size_bytes());
 	const bool ok = coherent
 	    ? Libs::LibKernel::Memory::TryReadShaderResourceBacking(
 	          address, values.data(), values.size_bytes(), true,
 		          Libs::LibKernel::Memory::ShaderResourceRead::OrdinaryScalar)
 	    : Libs::LibKernel::Memory::TryReadBacking(
 	          address, values.data(), values.size_bytes());
+	DemonsSrtHot::NoteDispatchOperand(address, values, ok);
 	if (!ok) {
 		std::ranges::fill(values, 0u);
 		if (coherent) {
@@ -246,21 +269,6 @@ bool ReadShaderScalarMemory(void*, uint64_t address, std::span<uint32_t> values)
 				                 n, address, values.size_bytes());
 			}
 		}
-	}
-	if (collect && DemonsSrtHot::FinishDispatchRead(ok, values.front())) {
-		const auto& read = DemonsSrtHot::dispatch_read;
-		const auto& candidate = read.candidate;
-		std::string sgprs;
-		for (const auto word: DemonsSrtHot::dispatch_user_data) sgprs += fmt::format("{:08x},", word);
-		Log::WriteToConsoleAndLog(fmt::format(
-		    "[DS_SRT_DISPATCH_READ] shader={:016x} opcode=0x15 address=0x{:x} bytes=4 "
-		    "read_ok={} word={:08x} writer_tick={} reader_tick={} covered={} ns={} "
-		    "candidate={:016x} candidate_tick={} begin=0x{:x} size={} ambiguous={} "
-		    "reference_available={} reference={:08x} sgprs={}\n",
-		    DemonsSrtHot::DispatchReadShader, address, ok, values.front(),
-		    read.writer_tick, read.reader_tick, read.covered, read.elapsed_ns,
-		    candidate.writer, candidate.tick, candidate.begin, candidate.size, candidate.ambiguous,
-		    read.reference_available, read.reference, sgprs));
 	}
 	return true;
 }
@@ -1293,10 +1301,13 @@ struct PipelineCache::ProgramCache {
 			std::span<const uint32_t> previous;
 			DispatchInputScope(uint64_t hash, std::span<const uint32_t> sgprs)
 			    : active(hash == DemonsSrtHot::DispatchReadShader &&
+			             Common::PerfStats::CurrentPm4Opcode() == 0x15u && DemonsSrtHot::Enabled() &&
 			             DemonsSrtHot::dispatch_read_reports < DemonsSrtHot::DispatchReadBudget) {
 				if (active) {
 					previous = DemonsSrtHot::dispatch_user_data;
 					DemonsSrtHot::dispatch_user_data = sgprs;
+					DemonsSrtHot::dispatch_operand_count = 0;
+					DemonsSrtHot::dispatch_operands_complete = true;
 				}
 			}
 			~DispatchInputScope() { if (active) DemonsSrtHot::dispatch_user_data = previous; }

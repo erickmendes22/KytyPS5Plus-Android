@@ -74,15 +74,21 @@ int main() {
     Hot::Claim(writer ^ 1, address + 12, 4, 32);
     assert(Hot::dispatch_binding.ambiguous); // a write to the last DWORD matters
     Hot::Claim(writer, address - 16, 32, 32 + 1);
+    const std::array<uint32_t, 4> operand {0x0907b020u, 0x00040002u, 9000u, 0x00014004u};
     assert(Hot::BeginDispatchRead(witness, 0x15, address, 4));
     Hot::NoteDispatchRead(address, 4, 33, 38, true, true, 0, true);
+    Hot::NoteDispatchPublication(address + 4, operand.data(), sizeof(operand));
+    Hot::NoteDispatchPublication(address, operand.data(), sizeof(operand) - 4);
+    assert(!Hot::dispatch_read.published_descriptor_available);
+    Hot::NoteDispatchPublication(address, operand.data(), sizeof(operand));
+    assert(Hot::dispatch_read.published_descriptor_available);
+    assert(Hot::dispatch_read.published_descriptor == operand);
     Hot::Claim(writer ^ 1, address - 16, 32, 37);
     Hot::CompleteDispatchDownload(address, 4, 2'000'000);
     assert(Hot::FinishDispatchRead(true, 0x0907b020u));
     assert(!Hot::FinishDispatchRead(true, 0x0907b020u));
     assert(Hot::dispatch_read.covered && Hot::dispatch_read.writer_tick == 33);
     assert(Hot::dispatch_read.descriptor_covered);
-    const std::array<uint32_t, 4> operand {0x0907b020u, 0x00040002u, 9000u, 0x00014004u};
     const std::array<uint32_t, 4> stale {0x0907b021u, 0x00040002u, 9000u, 0x00014004u};
     assert(Hot::MatchesDispatchDescriptor(0, operand));
     assert(!Hot::MatchesDispatchDescriptor(1, operand));
@@ -107,6 +113,7 @@ int main() {
         assert(!Hot::dispatch_read.covered);
         assert(!Hot::dispatch_read.descriptor_covered);
         assert(!Hot::dispatch_read.reference_available);
+        assert(!Hot::dispatch_read.published_descriptor_available);
         assert(!Hot::MatchesDispatchDescriptor(sample, operand));
     }
     assert(!Hot::BeginDispatchRead(witness, 0x15, address, 4));
@@ -114,11 +121,20 @@ int main() {
     namespace Clear = Libs::Graphics::DemonsNativeBufferClear;
     namespace Producer = Libs::Graphics::ExactSmallProducer;
     namespace Domain = Libs::Graphics::ProducerSamplerDomain;
-    assert(Clear::MatchesCode(witness, Clear::Code));
+    assert(Clear::MatchesCode(Clear::Shader, Clear::Code));
+    assert(!Clear::MatchesCode(witness, Clear::Code));
     auto changed = Clear::Code;
     changed[9] ^= 4;
-    assert(!Clear::MatchesCode(witness, changed));
-    assert(!Clear::MatchesCode(witness, std::span(Clear::Code).first(27)));
+    assert(!Clear::MatchesCode(Clear::Shader, changed));
+    assert(!Clear::MatchesCode(Clear::Shader, std::span(Clear::Code).first(27)));
+    Hot::dispatch_user_data = std::span(operand);
+    Hot::dispatch_operands_complete = true;
+    for (size_t i = 0; i < Hot::dispatch_operands.size(); ++i) Hot::NoteDispatchOperand(address, operand, true);
+    assert(Hot::dispatch_operands_complete && Hot::dispatch_operand_count == Hot::dispatch_operands.size());
+    assert(Hot::dispatch_operands.back().address == address && Hot::dispatch_operands.back().words[3] == operand[3]);
+    Hot::NoteDispatchOperand(address, operand, true);
+    assert(!Hot::dispatch_operands_complete && Hot::dispatch_operand_count == Hot::dispatch_operands.size());
+    Hot::dispatch_user_data = {};
     for (auto flags : {0u, 8u, 16u, 24u, 0x2000u, 0x2008u, 0x2010u, 0x2018u}) {
         for (uint32_t x = 1; x <= 256; ++x) {
             const auto groups = (x + 63) / 64;
