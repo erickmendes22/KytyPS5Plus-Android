@@ -4,6 +4,14 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Validação nativa da correção #904 (revisões e156fab e e283b46)
+
+| Aresta | Evidência | Estado |
+|---|---|---|
+| Memo → consulta de proprietário | #905: testes rápidos passaram, incluindo a fixture de intervalos e recusa por alias. | MATCH local do roteamento; efeito em PM4 no aparelho não medido. |
+| Tabela → folhas exclusivamente GPU com leitura externa suja | #906: caminho autoritativo implementado, testes rápidos passaram; teste integrado de aceitação/recusa/mudança de versão ainda aguarda resultado da regressão completa. | INCOMPLETE; não fechar a aresta. |
+| Tabela → demais recursos e decisões de todos os consumidores | ZIP atual sem ISA/operandos completos; acesso aos bytes dos ZIPs históricos negado nesta sessão. | INCOMPLETE; não liberar APK como solução integral. |
+
 ## #904 — regressao de preparacao da tabela, sem nova APK
 
 | Aresta | Evidencia | Estado |

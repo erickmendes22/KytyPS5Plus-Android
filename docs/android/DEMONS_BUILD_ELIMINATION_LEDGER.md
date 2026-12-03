@@ -4,6 +4,12 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Validação nativa #905 e #906 — sem APK
+
+- `e156fab` / [#905](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/47142208389): testes rápidos de renderer e domínio de samplers concluídos com sucesso. Admissão por intervalo e versão, memo antes da tentativa e uma consulta de proprietário recusado por alias durante a caminhada pura.
+- `e283b46` / [#906](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/47144315683): testes rápidos concluídos com sucesso. Regressão nativa completa em execução na última consulta; o novo teste `TestAuthoritativeLiveScalarTable` ainda não tem resultado confirmado. O caminho de folhas exclusivamente GPU usa a caminhada autoritativa, não depende de todas as leituras externas estarem limpas e restaura somente as folhas diferidas em caso de perda de versão ou capacidade. O teste exige zero leituras CPU da tabela na admissão, uma leitura externa, e restauração localizada nas duas recusas.
+- Limite de evidência: no ZIP 120808 a mesma faixa de 3184 bytes aparece com escritor e tick exatos; os planos `aff9c7ef505c6253` e `1114dd977f3d0adb` têm respectivamente 18 e 21 folhas mistas de 32 e 39 slots. Isso não demonstra que todas as folhas da faixa foram ligadas no GPU. Os ZIPs históricos 110207, 095039, 083017 e 182219 não puderam ser materializados (acesso aos bytes do arquivo do projeto indisponível). O ZIP atual contém logs, sem ISA/operandos de todos os leitores. Não há resultado de gameplay novo, nem certificado de remoção de todos os downloads da faixa. Não liberar APK até satisfazer o requisito explícito do usuário; nenhuma espera em ms/flip é contabilizada como eliminada.
+
 ## #904 / 5438b3f — regressoes e correcao em validacao (sem APK)
 
 Captura `20261203-120808`, duas sessoes. Referencia #902: 210,17 ms/flip;
