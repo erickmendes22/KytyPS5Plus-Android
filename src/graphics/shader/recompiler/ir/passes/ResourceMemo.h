@@ -10,6 +10,7 @@
 #include "graphics/shader/recompiler/ir/passes/SrtCleanReplay.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -44,7 +45,10 @@ public:
 	// between calls. InvalidateOutput() before replacing or editing either output.
 	bool Materialize(const ResourcePlan& plan, const SrtRuntime& runtime, ResourceSnapshot& snapshot,
 	                 ResourceSpecialization& specialization, Output output = Output::Copy);
-	void InvalidateOutput() { m_retained_slot = NoSlot; }
+	void InvalidateOutput() {
+		m_retained_slot = NoSlot;
+		m_live_scalar_retained = false;
+	}
 
 	[[nodiscard]] size_t Size() const { return m_entries.size(); }
 
@@ -99,6 +103,15 @@ private:
 	std::unordered_map<uint64_t, uint32_t> m_index;
 	uint32_t               m_hand  = 0;
 	uint32_t               m_retained_slot = NoSlot;
+	// One retained output, outside the CPU entry table. Its CPU read log
+	// stays in m_log until another materialization replaces the output.
+	struct RetainedLiveScalar {
+		ProducerSamplerDomain::LiveTable table;
+		std::vector<uint32_t> key;
+		CleanSrtReplayPlan clean;
+	};
+	std::unique_ptr<RetainedLiveScalar> m_live_scalar;
+	bool m_live_scalar_retained = false;
 	std::vector<uint32_t>  m_key;
 	uint64_t               m_hash  = 0;
 	SrtReadLog             m_log;

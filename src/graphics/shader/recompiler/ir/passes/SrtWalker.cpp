@@ -1,3 +1,4 @@
+#include "kernel/addressFold.h"
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
 #include "graphics/shader/recompiler/ir/passes/srtInvariantGuards.h"
@@ -72,9 +73,10 @@ void LogAccess(SrtReadLog::Kind kind, uint64_t address, const void* data, size_t
 	if (log == nullptr || !log->complete) return;
 	const bool has_values = ok && kind != SrtReadLog::Kind::Mapped;
 	// Exact replay can never validate failed/host reads or oversized scalar
-	// accesses. Stop recording the unusable log now, not in a second pass.
+	// accesses. A replay can opt in to checking unmapped reads that returned zero.
 	if (!log->merge_adjacent &&
-	    (!ok || kind == SrtReadLog::Kind::Host || address > UINT64_MAX - bytes ||
+	    ((!ok && !(kind == SrtReadLog::Kind::Mapped && log->capture_unmapped)) ||
+	     kind == SrtReadLog::Kind::Host || address > UINT64_MAX - bytes ||
 	     (has_values && (bytes > 64 || (bytes & 3u) != 0)))) {
 		log->complete = false;
 		return;
@@ -236,7 +238,7 @@ SrtRuntime ScopedSrtReadLog::Runtime() const {
 
 bool SrtReadLogMatches(const SrtReadLog& log, const SrtRuntime& runtime,
                        const CleanSrtReplayPlan* compiled, bool* clean_read_refused) {
-	if (!log.complete) return false;
+	if (!log.complete || (log.capture_unmapped && !runtime.mapped)) return false;
 	if (runtime.read_clean_memory != nullptr) {
 		bool refused_for_replay = false;
 		auto* refusal = clean_read_refused;
@@ -2279,6 +2281,9 @@ size_t SrtWalker::RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot,
 			if (batch >= 2) ::Libs::Graphics::UfcPerf::NoteFastPath(
 			    ::Libs::Graphics::UfcPerf::FastPath::SrtMissWideAttempts);
 			if (batch >= 2 && SrtReadCapture::CanBatchOrdinaryReads(m_runtime) &&
+                (!m_runtime.live_srt ||
+                 !ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>::Intersects(
+                     m_runtime.live_srt->probe.ranges, address, bytes, Kernel::AddressFold::FoldSpan)) &&
 			    mapped && mapped(address, bytes) &&
 			    m_runtime.read_clean_run(m_runtime.userdata, address, {words.data(), bytes / 4u})) {
 				::Libs::Graphics::UfcPerf::NoteFastPath(::Libs::Graphics::UfcPerf::FastPath::SrtMissWideReads);
@@ -2397,6 +2402,32 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 		auto& evaluator = clean ? *m_clean_evaluator : *this;
 		const ScopedSpecializationSite site(clean ? "srt-clean" : "srt");
 		if (read.flat_offset >= flat.size()) return false;
+        if (m_runtime.live_srt &&
+            slot < m_program.srt_native_leaf_slots.size() && m_program.srt_native_leaf_slots[slot]) {
+            const auto direct = slot < m_program.srt_direct_reads.size() &&
+                                 m_program.srt_direct_reads[slot].inst
+                ? m_program.srt_direct_reads[slot]
+                : DecodeDirectSrtRead(m_program, read.value.ResolveInstruction());
+            uint64_t address = 0;
+            auto& live = *m_runtime.live_srt;
+            const bool resolved = evaluator.ResolveDirectAddress(direct, address) &&
+                                  address % sizeof(uint32_t) == 0;
+            if (resolved && !live.table.writer) {
+                ProducerSamplerDomain::LiveTable candidate;
+                if (live.probe.Lookup(address, sizeof(uint32_t), candidate,
+                                     Kernel::AddressFold::FoldSpan, m_runtime.get_live_scalar_table))
+                    live.table = candidate;
+            }
+            if (resolved && live.table.Contains(address, sizeof(uint32_t))) {
+                if (live.slots.empty()) live.slots.assign(m_program.srt_reads.size(), UINT32_MAX);
+                if (read.flat_offset >= live.slots.size()) return false;
+                if (t_read_log && !m_runtime.retained_live_scalar)
+                    t_read_log->complete = false;
+                live.slots[read.flat_offset] = static_cast<uint32_t>((address - live.table.address) / 4);
+                flat[read.flat_offset] = 0;
+                return true;
+            }
+        }
         if(!clean && is_producer_word(slot)) {
             const auto sampler=m_program.producer_sampler_slot_owner[slot];
             auto& use=m_runtime.producer_sampler_uses->at(sampler);
@@ -2535,6 +2566,9 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 						}
 						std::array<uint32_t, 16> words;
 						if (batch >= 2 && SrtReadCapture::CanBatchOrdinaryReads(m_runtime) &&
+                            (!m_runtime.live_srt ||
+                             !ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>::Intersects(
+                                 m_runtime.live_srt->probe.ranges, addr, batch * sizeof(uint32_t), Kernel::AddressFold::FoldSpan)) &&
 						    m_runtime.read_scalar_run(m_runtime.userdata, addr, {words.data(), batch})) {
 							m_context.values.resize(m_program.evaluation_value_count);
 							if (first.user_pair != UINT32_MAX) {

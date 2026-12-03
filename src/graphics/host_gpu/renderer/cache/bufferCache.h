@@ -99,6 +99,11 @@ public:
         uint32_t adjustment);
     [[nodiscard]] bool TryReadExactProducer(uint64_t address, void* data, uint64_t bytes,uint64_t shader);
     [[nodiscard]] bool GetProducerSamplerMirror(uint64_t address, ProducerSamplerDomain::Samplers& output);
+    [[nodiscard]] bool GetLiveScalarTable(uint64_t address, uint64_t bytes, ProducerSamplerDomain::LiveTable& table);
+    [[nodiscard]] bool HasLiveScalarTable() const { return m_live_scalar_tables.Active(); }
+    [[nodiscard]] auto LiveScalarRanges(ExactSmallProducer::MappingStamp mapping) const {
+        return m_live_scalar_tables.Ranges(mapping);
+    }
     [[nodiscard]] uint64_t GetProducerWritableCandidate(uint64_t address, std::array<uint32_t, 4>& expected);
     [[nodiscard]] const char* PrepareNativeDsBufferClear(uint64_t address, uint64_t root, uint64_t counts,
                                                          DemonsNativeBufferClear::Bindings& bindings);
@@ -347,6 +352,7 @@ private:
 	// KYTY_GPU_PIPELINE: the front's SRT walk queries these while the record thread adds to them;
 	// changes take the lock exclusively, the front's queries shared (record-thread reads need none).
 	RangeSet                                          m_gpu_modified_ranges;
+    ExactSmallProducer::LiveScalarTableRegistry m_live_scalar_tables;
     ExactSmallProducer::ReadTable m_exact_producer_reads;
 	// Unique across BufferCache lifetimes and topology expansions. Guarded by
 	// m_gpu_modified_mutex; distinct from the existing write generation.

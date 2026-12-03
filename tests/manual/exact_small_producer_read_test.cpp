@@ -35,6 +35,52 @@ void CheckInterleavedProducers(std::array<uint32_t,12> sgprs) {
     assert(!table.FindSamplerMirror(shapes[0].destination.address + 192));
 }
 
+void CheckRawScalarTable(std::array<uint32_t,12> sgprs) {
+    sgprs[2] = sgprs[6] = MaxWords;
+    const auto shape = Describe(sgprs,13);
+    assert(shape.Valid());
+    LiveScalarTableRegistry registry;
+    const MappingStamp mapping{1,2};
+    ReadTable descriptors;
+    // A producer with GPU-only inputs cannot reconstruct S#/T# on the
+    // host. Its actual native destination still has a valid identity.
+    assert(!descriptors.Arm(shape, {}, {}, mapping, 10, 1));
+    assert(registry.Arm(shape,mapping,10));
+    assert(!descriptors.Active() && registry.Active());
+    assert(registry.Ranges(mapping)[0].writer == 10);
+    for (const auto stale : {MappingStamp{1, 3}, MappingStamp{2, 2}, MappingStamp{}}) {
+        assert(std::ranges::none_of(registry.Ranges(stale), [](const auto& r) { return r.writer != 0; }));
+        assert(registry.Find(shape.destination.address, 4)->table.writer == 10);
+    }
+    for (size_t i = 0; i < MaxWords; ++i) {
+        auto* r = registry.Find(shape.destination.address + i*4, 4);
+        assert(r && r->table.writer == 10 && r->mapping == mapping);
+    }
+    assert(!registry.Find(shape.destination.address - 4, 4));
+    assert(!registry.Find(shape.destination.address + shape.destination.bytes, 4));
+    assert(!registry.Find(shape.destination.address + shape.destination.bytes - 4, 8));
+    registry.Invalidate(shape.source.address,shape.source.bytes);
+    assert(registry.Active());
+    registry.Invalidate(shape.destination.address+4,4);
+    assert(!registry.Active());
+    assert(registry.Arm(shape,mapping,11));
+    assert(registry.Find(shape.destination.address,4)->table.writer == 11);
+    auto next=shape; next.destination.address+=0x4000;
+    assert(next.Valid() && registry.Arm(next,{1,3},12));
+    assert(!registry.Find(shape.destination.address,4));
+    assert(registry.Find(next.destination.address,4)->table.writer == 12);
+    assert(registry.Ranges({1, 3})[0].writer == 12);
+    auto small_sgprs = sgprs;
+    small_sgprs[2] = small_sgprs[6] = 180;
+    small_sgprs[4] += 0x8000;
+    const auto small = Describe(small_sgprs,3);
+    assert(small.Valid() && registry.Arm(small,{1,3},13));
+    for (size_t i = 0; i < 180; ++i)
+        assert(registry.Find(small.destination.address+4*i,4)->table.writer == 13);
+    assert(registry.Find(next.destination.address,4)->table.writer == 12);
+    std::printf("raw table owner registry: all 796 and 180 words, independent of host descriptor proof, overlap and epoch invalidation\n");
+}
+
 int main() {
     for (const auto opcode : {0x15u, 0x25u, 0x2du, 0x35u, 0x38u}) {
         assert(!MayReadOrdinary(opcode, 4, false));
@@ -50,6 +96,7 @@ int main() {
         0x16ffe810,0x00100002,1,0x0004dfac};
     const auto shape=Describe(sgprs,3);
     CheckInterleavedProducers(sgprs);
+    CheckRawScalarTable(sgprs);
     assert(shape.Valid() && shape.destination.address==0x20ed7fcb0ull && shape.destination.bytes==720);
     assert(!Describe(sgprs,2).Valid());
     auto alias=sgprs;alias[0]=alias[4];assert(!Describe(alias,3).Valid());

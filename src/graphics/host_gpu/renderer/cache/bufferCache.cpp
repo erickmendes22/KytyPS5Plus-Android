@@ -138,17 +138,19 @@ void BufferCache::WriteDataBuffer(Buffer& buffer, uint64_t address, const void* 
 void BufferCache::Register(BufferId id) {
     // A new native owner invalidates only overlapping producer certificates.
     // No proof may outlive reuse of its actual destination range.
-    if(m_exact_producer_reads.Active()) {
+    if(m_exact_producer_reads.Active() || m_live_scalar_tables.Active()) {
         const auto& buffer=m_slot_buffers[id];
         m_exact_producer_reads.Invalidate(buffer.CpuAddress(),buffer.Size());
+        m_live_scalar_tables.Invalidate(buffer.CpuAddress(),buffer.Size());
     }
 	ChangeRegister<true>(id);
 }
 
 void BufferCache::Unregister(BufferId id) {
-    if(m_exact_producer_reads.Active()) {
+    if(m_exact_producer_reads.Active() || m_live_scalar_tables.Active()) {
         const auto& buffer=m_slot_buffers[id];
         m_exact_producer_reads.Invalidate(buffer.CpuAddress(),buffer.Size());
+        m_live_scalar_tables.Invalidate(buffer.CpuAddress(),buffer.Size());
     }
 	++m_unregister_epoch;
 	ChangeRegister<false>(id);
@@ -290,6 +292,7 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			    copies.emplace_back(start - buffer_address, total_size, end - start);
 			    // Keep packed ranges on separate cache lines, as in shadPS4.
 			    total_size += Common::AlignUp(end - start, 64);
+			    m_live_scalar_tables.Invalidate(start, end - start);
 		    });
 		    {
 			    const std::unique_lock lock(m_gpu_modified_mutex);
@@ -605,6 +608,7 @@ bool BufferCache::ConsumeReadbackLead() {
 
 void BufferCache::MarkWritten(uint64_t vaddr, uint64_t size) {
     if (m_exact_producer_reads.Active()) m_exact_producer_reads.Invalidate(vaddr,size);
+    if (m_live_scalar_tables.Active()) m_live_scalar_tables.Invalidate(vaddr, size);
 	PipelineProbe::OnGpuWrite(vaddr, size);
 	if (!m_targeted_readback && !Common::PerfStats::Enabled() &&
 	    !ShaderWriteRetickEnabled()) {
@@ -1187,6 +1191,7 @@ bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
     ExactSmallProducer::MappingStamp current{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(current.backing,current.virtual_mapping) ||
        !(current==mapping))return false;
+    (void)m_live_scalar_tables.Arm(shape, mapping, tick);
     return m_exact_producer_reads.Arm(shape,source,params,mapping,tick,UnregisterEpoch());
 }
 
@@ -1332,6 +1337,31 @@ bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDoma
         "[DS_GPU_SAMPLER_MIRROR] shader={:016x} addr=0x{:x} candidates={} writer={} words={} count={}\n",
         Common::PerfStats::CurrentTraceShader(),address,output.size(),record->writer,
         record->destination.bytes/4,n));
+    return true;
+}
+
+bool BufferCache::GetLiveScalarTable(uint64_t address, uint64_t bytes,
+                                      ProducerSamplerDomain::LiveTable& table) {
+    const auto* entry = m_live_scalar_tables.Find(address, bytes);
+    if (!entry || !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() ||
+        GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
+        m_scheduler.Current().IsInvalid() || ((address | bytes) & 3u)) return false;
+    const auto& candidate = entry->table;
+    const auto begin = candidate.address;
+    const auto size = uint64_t{candidate.words} * sizeof(uint32_t);
+    ExactSmallProducer::MappingStamp mapping{};
+    if (!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
+        entry->mapping != mapping || !LibKernel::Memory::IsMappedRange(begin,size))
+        return false;
+    if (HasPendingBackingPublication(begin,size) ||
+        m_scheduler.HasOutstandingPriorityBackingWrite(begin,size)) return false;
+    if (IsRegionCpuModified(begin,size) || !IsRegionGpuModified(begin,size) ||
+        m_texture_cache.HasCachedImageOverlap(begin,size)) return false;
+    const auto* id = m_page_table.Find(begin >> PageTable::kPageBits);
+    if (!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(begin,size))
+        return false;
+    if (!HasExactProducerWriter(begin,size,candidate.writer)) return false;
+    table = candidate;
     return true;
 }
 

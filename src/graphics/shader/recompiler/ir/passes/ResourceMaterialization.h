@@ -54,6 +54,9 @@ struct ResourceSpecialization {
 	std::vector<Image>  images;
 	std::vector<Sampler> samplers;
 
+	uint32_t live_srt_buffer = UINT32_MAX;
+	std::vector<uint32_t> live_srt_words;
+
 	bool operator==(const ResourceSpecialization&) const = default;
 };
 

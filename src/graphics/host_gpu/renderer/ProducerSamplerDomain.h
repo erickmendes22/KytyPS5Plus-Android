@@ -19,6 +19,20 @@ constexpr uint32_t SourceIndex(uint32_t i,uint32_t p,uint32_t q,uint32_t words){
  uint32_t x=i-p*q;if(x>=p)x-=p;if(x>=p)x-=p;
  const uint32_t word=(x*4u)/4u;return word<words?word:Zero;
 }
+struct LiveTable {
+    uint64_t address = 0;
+    uint64_t writer = 0;
+    uint32_t words = 0;
+
+    [[nodiscard]] bool Contains(uint64_t from, uint64_t bytes) const {
+        const uint64_t size = uint64_t{words} * sizeof(uint32_t);
+        return address && writer && bytes && from >= address && bytes <= size &&
+               from - address <= size - bytes;
+    }
+    bool operator==(const LiveTable&) const = default;
+};
+using LiveTableRanges = std::array<LiveTable, 4>;
+
 // Partition at 32 lanes, conservatively covering wave32 and wave64.
 // If a descriptor crosses that boundary, combine independent domains.
 inline Domain BuildIndexDomain(uint32_t p,uint32_t first,uint32_t words){

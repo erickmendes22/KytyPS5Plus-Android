@@ -1496,6 +1496,24 @@ bool GetProducerSamplerMirror(uint64_t guest, Graphics::ProducerSamplerDomain::S
         IsGpuAddressRange(address,16) && IsMappedRange(guest,16) &&
         GetGpuResources().GetBufferCache().GetProducerSamplerMirror(address,output);
 }
+bool GetLiveScalarTable(uint64_t guest, uint64_t bytes, Graphics::ProducerSamplerDomain::LiveTable& table) {
+    uint64_t folded = 0;
+    if (!g_gpu_resources || !Kernel::AddressFold::FoldSpan(guest, bytes, &folded) ||
+        !IsGpuAddressRange(folded, bytes) ||
+        !GetGpuResources().GetBufferCache().GetLiveScalarTable(folded, bytes, table)) return false;
+    const auto offset = folded - table.address;
+    if (offset > guest) return false;
+    table.address = guest - offset;
+    return true;
+}
+bool HasLiveScalarTable() {
+    return g_gpu_resources && GetGpuResources().GetBufferCache().HasLiveScalarTable();
+}
+Graphics::ProducerSamplerDomain::LiveTableRanges GetLiveScalarRanges() {
+    Graphics::ExactSmallProducer::MappingStamp mapping{};
+    if (!g_gpu_resources || !GetShaderResourceMappingStamp(mapping.backing, mapping.virtual_mapping)) return {};
+    return GetGpuResources().GetBufferCache().LiveScalarRanges(mapping);
+}
 bool GetProducerWritableCandidate(uint64_t address, std::array<uint32_t, 4>& expected) {
     return g_gpu_resources && GetGpuResources().GetBufferCache().GetProducerWritableCandidate(address, expected) != 0;
 }

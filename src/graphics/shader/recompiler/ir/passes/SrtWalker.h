@@ -4,6 +4,7 @@
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
 #include "common/srtBatchCompare.h"
 #include "graphics/host_gpu/renderer/ProducerSamplerDomain.h"
+#include "graphics/host_gpu/renderer/LiveProducerProbe.h"
 
 #include <algorithm>
 #include <array>
@@ -47,6 +48,12 @@ struct ProducerSamplerUse {
     uint64_t address = 0;
     bool examined = false;
     ProducerSamplerDomain::Samplers descriptors;
+};
+
+struct LiveSrtWalk {
+    ProducerSamplerDomain::LiveTable table;
+    std::vector<uint32_t> slots;
+    ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4> probe;
 };
 
 struct SrtRuntime {
@@ -103,6 +110,12 @@ struct SrtRuntime {
     std::vector<ProducerSamplerUse>* producer_sampler_uses = nullptr;
     // Limit of the actual enabled native descriptor set; zero means unavailable.
     uint32_t producer_sampler_limit = 0; 
+    LiveSrtWalk* live_srt = nullptr;
+    bool (*get_live_scalar_table)(uint64_t, uint64_t, ProducerSamplerDomain::LiveTable&) = nullptr;
+    ProducerSamplerDomain::LiveTableRanges (*get_live_scalar_ranges)() = nullptr;
+    // Optional output for retained materialization of a read-only scalar table.
+    // Its words are GPU-only. The read log still records every CPU input.
+    ProducerSamplerDomain::LiveTable* retained_live_scalar = nullptr;
     // Finalize native leaves inside the authoritative walk, never in a second
     // speculative materialization. The callback records no GPU work on failure.
     std::shared_ptr<const NativeSrtSnapshot> (*capture_mixed_srt)(
@@ -133,6 +146,7 @@ struct SrtReadLog {
 	bool                  merge_adjacent = true; // exact replay preserves access boundaries
 	// Opt-in exact observed-key capture. The policy persists across Clear();
 	// each log starts with an empty observed mask.
+    bool                  capture_unmapped = false;
 	bool                  capture_exact_user_data = false;
 	uint64_t              exact_user_data_mask = 0;
 	// Per kind: the entry a contiguous access extends (logging scratch).

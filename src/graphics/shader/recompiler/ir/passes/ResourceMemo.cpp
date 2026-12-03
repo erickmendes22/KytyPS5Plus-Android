@@ -334,12 +334,22 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
                                ResourceSnapshot& snapshot, ResourceSpecialization& specialization,
                                Output output) {
 	const auto last_output = std::exchange(m_retained_slot, NoSlot);
+	const bool last_live_scalar = std::exchange(m_live_scalar_retained, false);
+	bool counted_exact_attempt = false;
+	const auto bypass_cpu_memo = [&] {
+		if (counted_exact_attempt) --m_exact_attempts;
+	};
+	const auto materialize_uncached = [&] {
+		const bool ok = MaterializeResources(plan, runtime, snapshot, specialization);
+		if (ok && specialization.live_srt_buffer != UINT32_MAX) bypass_cpu_memo();
+		return ok;
+	};
 	// Linked call sources read their code through source_reads, outside the log.
 	// F needs the actual address-to-value read log for this draw; rebasing a
 	// previous snapshot would preserve values but make its addresses stale.
 	if (!Enabled() || !plan.source_reads.empty() || DemonsCausalMatrix::Mode()==DemonsCausalMatrix::Trace) {
 		Bump(g_uncached);
-		return MaterializeResources(plan, runtime, snapshot, specialization);
+		return materialize_uncached();
 	}
 	// Rebase on/off changes the key layout: start over when it flips.
 	const bool exact = runtime.read_clean_memory != nullptr;
@@ -394,10 +404,11 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 			if (m_index.empty()) {
 				Bump(g_cooldown_skips);
 				Bump(g_uncached);
-				return MaterializeResources(plan, runtime, snapshot, specialization);
+				return materialize_uncached();
 			}
 		} else {
 			++m_exact_attempts;
+			counted_exact_attempt = true;
 		}
 	}
 	uint64_t user_data_mask = UINT64_MAX;
@@ -429,6 +440,29 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	                             plan.resource_uses_dispatch_counts ? runtime.indirect_args_address : 0u,
 	                             plan.resource_uses_dispatch_counts ? runtime.workgroup_counts : std::span<const uint32_t>{},
 	                             user_data_mask, materialize_policy};
+	const auto scalar_owner = runtime.get_live_scalar_table;
+	const bool retain_live_scalar = retain && scalar_owner && runtime.get_live_scalar_ranges &&
+	    runtime.mapped && !runtime.current_resource_branch && !runtime.native_words &&
+	    !runtime.get_producer_sampler_mirror && !root_rebase && !base_rebase;
+	if (last_live_scalar && retain_live_scalar && exact_key.Matches(m_live_scalar->key)) {
+		const auto& table = m_live_scalar->table;
+		if (!m_live_scalar->clean.compiled && (runtime.read_clean_run || runtime.compare_clean_batch))
+			m_live_scalar->clean.Compile(m_log);
+		ProducerSamplerDomain::LiveTable current;
+		if (SrtReadLogMatches(m_log, runtime, &m_live_scalar->clean) &&
+		    scalar_owner(table.address, uint64_t{table.words} * sizeof(uint32_t), current) &&
+		    current.address == table.address && current.words == table.words && current.writer) {
+			// The GPU reads the current words. Neither the CPU descriptors nor
+			// the slot mapping depend on the table's writer or its contents.
+			if (exact_key.IsProjected())
+				snapshot.user_data.assign(runtime.user_data.begin(), runtime.user_data.end());
+			m_live_scalar_retained = true;
+			bypass_cpu_memo();
+			Bump(g_hits);
+			Bump(g_retained);
+			return true;
+		}
+	}
 	// The projected-key contract guarantees stable, caller-owned SGPRs.
 	// Do not combine this proof with either address-rebasing policy.
 	const bool observed_mode = observed_user_data && exact && !root_rebase && !base_rebase &&
@@ -472,7 +506,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		if (entry.clean_retry != 0) {
 			--entry.clean_retry;
 			Bump(g_uncached);
-			return MaterializeResources(plan, runtime, snapshot, specialization);
+			return materialize_uncached();
 		}
 		// Compile validation only on the first matching key that reads memory.
 		const bool memory_free = entry.log.complete && entry.log.entries.empty();
@@ -531,7 +565,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 				// after repeated refusals of this key, up to 31 opportunities.
 				entry.clean_retry = (1u << entry.clean_refusals) - 1u;
 				if (entry.clean_refusals < 5u) ++entry.clean_refusals;
-				return MaterializeResources(plan, runtime, snapshot, specialization);
+				return materialize_uncached();
 			}
 		}
 		// An observed-key match may have a different full static hash.
@@ -541,13 +575,13 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		if (exact && !collect) {
 			Bump(g_cooldown_skips);
 			Bump(g_uncached);
-			return MaterializeResources(plan, runtime, snapshot, specialization);
+			return materialize_uncached();
 		}
 		if (exact && m_index.size() >= std::min<size_t>(8, MaxEntries()) &&
 		    !m_exact_admission.Observe(m_hash)) {
 			Bump(g_admission_skips);
 			Bump(g_uncached);
-			return MaterializeResources(plan, runtime, snapshot, specialization);
+			return materialize_uncached();
 		}
 		Bump(g_misses);
 		if (!exact && TraceEnabled() && !m_entries.empty()) TraceMiss();
@@ -557,7 +591,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		// as uncached. Discard it; do not collect new logs in cooldown.
 		if (slot != NoSlot) Forget(slot);
 		Bump(g_cooldown_skips);
-		return MaterializeResources(plan, runtime, snapshot, specialization);
+		return materialize_uncached();
 	}
 	// Capture a new key before the first reader, as BuildKey did. For a
 	// matching but stale entry its stored key is already that exact snapshot;
@@ -565,14 +599,29 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	// have changed. Hits and rejected misses never need a temporary key copy.
 	const bool keep_exact_key = exact && slot != NoSlot;
 	if (exact && !keep_exact_key) exact_key.Assign(m_key);
+	ProducerSamplerDomain::LiveTable live_scalar;
 	bool ok = false;
 	{
 		m_log.max_value_bytes = exact ? 4096 : SrtReadLog::MaxValueBytes;
 		m_log.capture_exact_user_data = observed_mode;
+		m_log.capture_unmapped = retain_live_scalar;
 		const ScopedSrtReadLog scope(m_log, runtime, exact);
-		ok = MaterializeResources(plan, scope.Runtime(), snapshot, specialization);
+		auto execution = scope.Runtime();
+		if (retain_live_scalar) execution.retained_live_scalar = &live_scalar;
+		ok = MaterializeResources(plan, execution, snapshot, specialization);
 	}
 	if (!ok) return false;
+	if (specialization.live_srt_buffer != UINT32_MAX) {
+		if (live_scalar.writer && m_log.complete && !snapshot.native_srt) {
+			if (!m_live_scalar) m_live_scalar = std::make_unique<RetainedLiveScalar>();
+			m_live_scalar->table = live_scalar;
+			m_live_scalar->key = keep_exact_key ? m_entries[slot].key : m_key;
+			m_live_scalar->clean.Clear();
+			m_live_scalar_retained = true;
+		}
+		bypass_cpu_memo();
+		return true;
+	}
 	if (snapshot.native_srt || !m_log.complete || (root_rebase && !m_exact_root.LogEligible(m_log, snapshot, root_base))) {
 		if (slot != NoSlot) Forget(slot);
 		return true;

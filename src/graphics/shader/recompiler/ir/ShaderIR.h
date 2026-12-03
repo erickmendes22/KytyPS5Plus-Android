@@ -701,6 +701,9 @@ struct ShaderInfo {
 	static constexpr uint32_t MaxImages       = 64;
 	static constexpr uint32_t MaxSamplers     = 32;
 
+	uint32_t live_srt_buffer = UINT32_MAX;
+	std::vector<uint32_t> live_srt_words;
+
 	std::vector<BufferResource>      buffers;
 	std::vector<ImageResource>       images;
 	std::vector<SamplerResource>     samplers;
