@@ -6,6 +6,59 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DemonsSoulsDisplayModeTest {
+    @Test fun visualPassesApplyIndependentlyAndRestoreExistingProfiles() {
+        val root = Files.createTempDirectory("ds-visual-passes").toFile()
+        try {
+            val image = java.nio.ByteBuffer.allocate(0x2000).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            image.put(byteArrayOf(0x7f, 0x45, 0x4c, 0x46, 2, 1))
+            image.putLong(0x20, 64L)
+            image.putShort(0x36, 56)
+            val sites = listOf(
+                Triple(0x95f52d, "488d05f35ea901", "fog_enable"),
+                Triple(0x95f7b2, "488d05136ab301", "fog_apply"),
+                Triple(0x945e62, "488d05c0b2af01", "r_enableAmbientShadowing"),
+                Triple(0x92111c, "488d05e3adbc01", "r_bloomEnable"),
+            )
+            // Each class of probes must occupy one PT_LOAD. Use sparse file segments.
+            image.putShort(0x38, 2)
+            val codeVa = 0x920000
+            val dataVa = 0x23c0000
+            val codeOffset = 0x1000
+            val dataOffset = 0x50000
+            val data = ByteArray(0x190000)
+            for ((index, segment) in listOf(Triple(codeVa, codeOffset, 0x40000), Triple(dataVa, dataOffset, 0x140000)).withIndex()) {
+                val header = 64 + index * 56
+                image.putInt(header, 1)
+                image.putInt(header + 4, if (index == 0) 5 else 4)
+                image.putLong(header + 8, segment.second.toLong())
+                image.putLong(header + 16, segment.first.toLong())
+                image.putLong(header + 32, segment.third.toLong())
+            }
+            image.array().copyInto(data, endIndex = 176)
+            for ((va, hex, key) in sites) {
+                val signature = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+                signature.copyInto(data, codeOffset + va - codeVa)
+                val disp = java.nio.ByteBuffer.wrap(signature).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(3)
+                key.toByteArray().copyInto(data, dataOffset + va + 7 + disp - dataVa)
+            }
+            File(root, "eboot.bin").writeBytes(data)
+            val misc = File(root, "misc").apply { mkdirs() }
+            val profile = File(misc, "renderconfig_ps5_perf.txt")
+            val original = "+fog_enable = true\n+keep=1\n"
+            profile.writeText(original)
+            for (mask in listOf(1, 7, 2, 4, 0)) {
+                val result = DemonsSoulsDisplayMode.configure(root, false,
+                    fog = mask and 1 != 0, ambient = mask and 2 != 0, bloom = mask and 4 != 0)
+                assertTrue(result.message, result.ok)
+                for ((index, site) in sites.withIndex()) {
+                    val bit = listOf(1, 1, 2, 4)[index]
+                    assertEquals(mask and bit != 0, profile.readText().contains("+" + site.third + " = false"))
+                }
+            }
+            assertEquals(original, profile.readText())
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun replacesAllKnownModesAndRestoresOriginals() {
         val root = Files.createTempDirectory("ds-1080").toFile()
         try {

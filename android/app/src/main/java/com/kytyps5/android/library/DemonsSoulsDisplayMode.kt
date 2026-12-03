@@ -57,6 +57,16 @@ object DemonsSoulsDisplayMode {
         Control("showParticleModels", 0x95d9f2, "488d05f8b4b701", 0x24d8ef1),
         Control("fog_enableParticles", 0x95f731, "488d053ef3a901", 0x23fea76),
     )
+    private val fogControls = listOf(
+        Control("fog_enable", 0x95f52d, "488d05f35ea901", 0x23f5427),
+        Control("fog_apply", 0x95f7b2, "488d05136ab301", 0x24961cc),
+    )
+    private val ambientControls = listOf(
+        Control("r_enableAmbientShadowing", 0x945e62, "488d05c0b2af01", 0x2441129),
+    )
+    private val bloomControls = listOf(
+        Control("r_bloomEnable", 0x92111c, "488d05e3adbc01", 0x24ebf06),
+    )
     private fun selectedControls(post: Boolean, light: Boolean, geo: Boolean, shadows: Boolean, particles: Boolean): List<Control> =
         (if (post) postFx else emptyList()) +
         (if (light) lighting else emptyList()) +
@@ -112,10 +122,14 @@ object DemonsSoulsDisplayMode {
 
     private fun knownConfig(original: String, actual: String): Boolean {
         // Recognize only deterministic managed variants; preserve unknown edits.
+        // A selected group is a fixed point after its managed values have been written.
+        val extra = listOf(fogControls, ambientControls, bloomControls).filter {
+            profileConfig(actual, false, it) == actual
+        }.flatten()
         for (mask in 0 until 64) {
             if (runCatching {
                     profileConfig(original, mask and 1 != 0,
-                        selectedControls(mask and 2 != 0, mask and 4 != 0, mask and 8 != 0, mask and 16 != 0, mask and 32 != 0))
+                        selectedControls(mask and 2 != 0, mask and 4 != 0, mask and 8 != 0, mask and 16 != 0, mask and 32 != 0) + extra)
                 }.getOrNull() == actual) return true
         }
         return false
@@ -141,8 +155,12 @@ object DemonsSoulsDisplayMode {
 
     fun configure(gameDir: File, enabled: Boolean, litePostFx: Boolean = false,
                   liteLighting: Boolean = false, liteGeometry: Boolean = false,
-                  requirePerfFiles: Boolean = false, shadows: Boolean = false, particles: Boolean = false): Result {
-        val controls = selectedControls(litePostFx, liteLighting, liteGeometry, shadows, particles)
+                  requirePerfFiles: Boolean = false, shadows: Boolean = false, particles: Boolean = false,
+                  fog: Boolean = false, ambient: Boolean = false, bloom: Boolean = false): Result {
+        val controls = selectedControls(litePostFx, liteLighting, liteGeometry, shadows, particles) +
+            (if (fog) fogControls else emptyList()) +
+            (if (ambient) ambientControls else emptyList()) +
+            (if (bloom) bloomControls else emptyList())
         val active = enabled || controls.isNotEmpty()
         val misc = File(gameDir, "misc")
         val configs = misc.listFiles()
@@ -164,7 +182,7 @@ object DemonsSoulsDisplayMode {
                 val before = config.readText(Charsets.UTF_8)
                 val original = if (backup.exists()) backup.readText(Charsets.UTF_8) else before
                 val expected = profileConfig(original, enabled, controls)
-                if (backup.exists() && !knownConfig(original, before)) {
+                if (backup.exists() && before != expected && !knownConfig(original, before)) {
                     return Result(false, message = "Render config changed externally: " + config.name)
                 }
                 if (active && !backup.exists()) backups += Update(backup, original)

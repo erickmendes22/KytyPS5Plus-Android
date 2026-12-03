@@ -681,14 +681,16 @@ class MainActivity : Activity() {
                 perGame.demonsSouls1080p || perGame.demonsSouls720p,
                 perGame.demonsSoulsLitePostFx, perGame.demonsSoulsLiteLighting,
                 perGame.demonsSoulsLiteGeometry, requirePerfFiles = perGame.demonsSouls720p,
-                shadows = perGame.dsNoSpotShadows, particles = perGame.dsNoParticles)
+                shadows = perGame.dsNoSpotShadows, particles = perGame.dsNoParticles,
+                fog = perGame.dsNoFog, ambient = perGame.dsNoAmbient, bloom = perGame.dsNoBloom)
             if (!display.ok) {
                 // The original files must be left untouched if the backup was
                 // modified or filesystem access fails. Don't prevent game boot.
                 Log.w("KytyDSDisplay", display.message)
                 showMessage(display.message)
                 if (perGame.demonsSouls720p || perGame.demonsSoulsLitePostFx ||
-                    perGame.demonsSoulsLiteLighting || perGame.demonsSoulsLiteGeometry || effects) return
+                    perGame.demonsSoulsLiteLighting || perGame.demonsSoulsLiteGeometry || effects ||
+                    perGame.dsNoFog || perGame.dsNoAmbient || perGame.dsNoBloom) return
             } else {
                 Log.i("KytyDSDisplay", display.message)
             }

@@ -131,6 +131,18 @@ class GameSettingsDialog(
             text = "Desativar partículas, modelos de partículas e partículas de neblina"
             isChecked = current.dsNoParticles
         }
+        val noFog = Switch(activity).apply {
+            text = "Desativar névoa atmosférica"
+            isChecked = current.dsNoFog
+        }
+        val noAmbient = Switch(activity).apply {
+            text = "Desativar sombreamento ambiente"
+            isChecked = current.dsNoAmbient
+        }
+        val noBloom = Switch(activity).apply {
+            text = "Desativar bloom (halo das luzes)"
+            isChecked = current.dsNoBloom
+        }
         val dsLitePostFx = Switch(activity).apply {
             text = "Reduzir pós-processamento (motion blur, DOF, film grain)"
             isChecked = current.demonsSoulsLitePostFx
@@ -261,6 +273,9 @@ class GameSettingsDialog(
                 addView(label("720p experimental altera dois pontos verificados do executável 1.07 apenas em RAM; mantém a apresentação e a interface do WantsPerf. Configs originais preservadas.", secondary = true))
                 addView(noSpotShadows)
                 addView(noParticles)
+                addView(noFog)
+                addView(noAmbient)
+                addView(noBloom)
                 addView(dsLitePostFx)
                 addView(dsLiteLighting)
                 addView(dsLiteGeometry)
@@ -331,6 +346,9 @@ class GameSettingsDialog(
                         demonsSouls720p = titleId.equals("PPSA01341", ignoreCase = true) && dsResolution.selectedItemPosition == 2,
                         dsNoSpotShadows = titleId.equals("PPSA01341", ignoreCase = true) && noSpotShadows.isChecked,
                         dsNoParticles = titleId.equals("PPSA01341", ignoreCase = true) && noParticles.isChecked,
+                        dsNoFog = titleId.equals("PPSA01341", ignoreCase = true) && noFog.isChecked,
+                        dsNoAmbient = titleId.equals("PPSA01341", ignoreCase = true) && noAmbient.isChecked,
+                        dsNoBloom = titleId.equals("PPSA01341", ignoreCase = true) && noBloom.isChecked,
                         demonsSoulsLitePostFx = titleId.equals("PPSA01341", ignoreCase = true) && dsLitePostFx.isChecked,
                         demonsSoulsLiteLighting = titleId.equals("PPSA01341", ignoreCase = true) && dsLiteLighting.isChecked,
                         demonsSoulsLiteGeometry = titleId.equals("PPSA01341", ignoreCase = true) && dsLiteGeometry.isChecked,
