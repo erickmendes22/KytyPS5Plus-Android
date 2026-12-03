@@ -1046,7 +1046,7 @@ bool GuestGpu::Process(Submission& submission) {
 			m_renderer.RunGarbageCollector();
 			if (m_suspend_point_ready != nullptr &&
                 !m_ds_prefix_mode.load(std::memory_order_acquire)) {
-				m_renderer.GetCommandScheduler().DeferPriorityOperation(
+				m_renderer.GetCommandScheduler().DeferPriorityNotification(
 				    [ready = m_suspend_point_ready] { ready->release(); });
 			}
 			cp.BufferFlush();
@@ -2125,7 +2125,7 @@ void CommandProcessor::WriteAtEndOfPipe64(uint32_t cache_policy, uint32_t event_
 
 void CommandProcessor::TriggerEopEventAtEndOfPipe(uint32_t interrupt_context_id) {
 	(void)CurrentBuffer().Handle();
-	GetScheduler().DeferPriorityOperation(
+	GetScheduler().DeferPriorityNotification(
 	    [&renderer = m_renderer, event_id = m_interrupt_event_id, interrupt_context_id] {
 		    renderer.TriggerInterrupt(event_id, interrupt_context_id);
 	    });
@@ -2214,7 +2214,7 @@ void CommandProcessor::Flip() {
 	auto request = Sync::PrepareVideoOutFlip(command, m_flip.handle, m_flip.index, m_flip.flip_mode,
 	                                         m_flip.flip_arg);
 	(void)command.Handle();
-	GetScheduler().DeferPriorityOperation(
+	GetScheduler().DeferPriorityNotification(
 	    [&renderer = m_renderer, request] { renderer.GetVideoOut().CompleteFlip(request); });
 	GetScheduler().Flush();
 }
@@ -2234,7 +2234,7 @@ void CommandProcessor::Flip(void* dst_gpu_addr, uint32_t value) {
 	auto request = Sync::PrepareVideoOutFlip(command, m_flip.handle, m_flip.index, m_flip.flip_mode,
 	                                         m_flip.flip_arg);
 	(void)command.Handle();
-	GetScheduler().DeferPriorityOperation(
+	GetScheduler().DeferPriorityNotification(
 	    [&renderer = m_renderer, request] { renderer.GetVideoOut().CompleteFlip(request); });
 	GetScheduler().Flush();
 }
@@ -2260,7 +2260,7 @@ void CommandProcessor::FlipWithInterrupt(uint32_t eop_event_type, uint32_t cache
 	auto request = Sync::PrepareVideoOutFlip(command, m_flip.handle, m_flip.index, m_flip.flip_mode,
 	                                         m_flip.flip_arg);
 	(void)command.Handle();
-	GetScheduler().DeferPriorityOperation(
+	GetScheduler().DeferPriorityNotification(
 	    [&renderer = m_renderer, event_id = m_interrupt_event_id, request] {
 		    renderer.GetVideoOut().CompleteFlip(request);
 		    renderer.TriggerInterrupt(event_id, 0);
@@ -2280,7 +2280,7 @@ void CommandProcessor::PrepareCpuFlip(uint64_t request_id) {
 	ProcessorScope processor_scope(*this);
 
 	m_renderer.GetVideoOut().PrepareFlip(request_id, command);
-	GetScheduler().DeferPriorityOperation(
+	GetScheduler().DeferPriorityNotification(
 	    [this, request_id] { m_renderer.GetVideoOut().CompleteFlip(request_id); });
 	GetScheduler().Flush();
 }

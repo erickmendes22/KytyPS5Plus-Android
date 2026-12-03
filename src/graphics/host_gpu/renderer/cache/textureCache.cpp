@@ -3237,11 +3237,11 @@ bool TextureCache::DownloadImageMemory(ImageId id, bool allow_wait) {
 	m_scheduler.Current().Handle().pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
 	                                               vk::PipelineStageFlagBits::eHost, {}, 0, nullptr,
 	                                               1, &barrier, 0, nullptr);
-	m_scheduler.DeferPriorityOperation([&download, range, mapped, offset] {
+	m_scheduler.DeferPriorityBackingWrite([&download, range, mapped, offset] {
 		download.Invalidate(offset, range.size);
 		LibKernel::Memory::WriteBacking(range.address, mapped, range.size);
 		WalkFan::NoteBackingWrite(Kernel::AddressFold::Fold(range.address), range.size);
-	});
+	}, range.address, range.size);
 	return true;
 }
 
@@ -3321,11 +3321,11 @@ bool TextureCache::DownloadImageMemoryChunk(ImageId id, uint64_t capacity) {
 	m_scheduler.Current().Handle().pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
 	                                               vk::PipelineStageFlagBits::eHost, {}, 0, nullptr,
 	                                               1, &barrier, 0, nullptr);
-	m_scheduler.DeferPriorityOperation([&download, range = window.data, mapped, offset] {
+	m_scheduler.DeferPriorityBackingWrite([&download, range = window.data, mapped, offset] {
 		download.Invalidate(offset, range.size);
 		LibKernel::Memory::WriteBacking(range.address, mapped, range.size);
 		WalkFan::NoteBackingWrite(Kernel::AddressFold::Fold(range.address), range.size);
-	});
+	}, window.data.address, window.data.size);
 	const auto completion_tick = m_scheduler.CurrentTick();
 	{
 		const Common::PerfStats::ScopedWaitSite wait_site(Common::PerfStats::Wait::SemGc);

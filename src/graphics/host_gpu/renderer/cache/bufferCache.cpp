@@ -395,8 +395,15 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 		m_download_buffer.Commit();
 	}
 	const auto& download = temporary ? *temporary : m_download_buffer;
+	// The copy list can cover GPU-written bytes elsewhere on the requested pages.
+	uint64_t publication_start = UINT64_MAX, publication_end = 0;
 	for (auto& copy: copies) {
 		copy.dstOffset += offset;
+		if constexpr (async) {
+			const auto begin = buffer_address + copy.srcOffset;
+			publication_start = std::min(publication_start, begin);
+			publication_end = std::max(publication_end, begin + copy.size);
+		}
 	}
 
 	auto& command = m_scheduler.Current();
@@ -471,7 +478,8 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 		}
 	};
 	if constexpr (async) {
-		m_scheduler.DeferPriorityOperation(std::move(publish));
+		m_scheduler.DeferPriorityBackingWrite(std::move(publish), publication_start,
+		                                      publication_end - publication_start);
 	} else {
 		const Common::PerfStats::ScopedWaitSite wait_site(
 		    Common::PerfStats::CurrentWaitSite() == Common::PerfStats::Wait::SemOther
@@ -1219,7 +1227,7 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
 
 // Validate the current native version against the captured inputs to its writer.
 // This query never reads GPU output bytes, submits work, or waits on the writer.
-ExactSmallProducer::ReadRecord* BufferCache::CertifiedProducerDescriptor(uint64_t address,
+ExactSmallProducer::ReadRecord* BufferCache::CertifiedProducerDescriptor(uint64_t address, bool native_clear,
                                                                          const char** failure) {
     constexpr uint64_t bytes=16;
     const auto refuse = [failure](const char* reason) -> ExactSmallProducer::ReadRecord* {
@@ -1235,8 +1243,10 @@ ExactSmallProducer::ReadRecord* BufferCache::CertifiedProducerDescriptor(uint64_
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
        !(record->mapping==mapping) || !LibKernel::Memory::IsMappedRange(address,bytes))
         return refuse("descriptor_mapping");
-    if(m_scheduler.HasOutstandingPriorityOperations() || HasPendingBackingPublication(address,bytes))
-        return refuse("descriptor_publication");
+    if(HasPendingBackingPublication(address,bytes)) return refuse("descriptor_buffer_publication");
+    const bool priority_write = native_clear ? m_scheduler.HasOutstandingPriorityBackingWrite(address, bytes)
+                                             : m_scheduler.HasOutstandingPriorityOperations();
+    if(priority_write) return refuse("descriptor_priority_publication");
     if(IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes) ||
        m_texture_cache.HasCachedImageOverlap(address,bytes))return refuse("descriptor_owner");
     const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
@@ -1251,7 +1261,7 @@ const char* BufferCache::PrepareNativeDsBufferClear(uint64_t address, uint64_t r
     uint64_t folded = 0;
     if (!Kernel::AddressFold::FoldSpan(address, 16, &folded)) return "descriptor_address";
     const char* failure = nullptr;
-    const auto* record = CertifiedProducerDescriptor(folded, &failure);
+    const auto* record = CertifiedProducerDescriptor(folded, true, &failure);
     if (!record) return failure;
     Descriptor expected{};
     if (!WritableCandidate(*record, folded, expected)) return "descriptor_format";
@@ -1265,6 +1275,8 @@ const char* BufferCache::PrepareNativeDsBufferClear(uint64_t address, uint64_t r
     if (!ExactSmallProducer::Disjoint(destination, record->destination) ||
         !ExactSmallProducer::Disjoint(destination, {root_address, 16}) ||
         !ExactSmallProducer::Disjoint(destination, {counts_address, 8})) return "binding_alias";
+    if (m_scheduler.HasOutstandingPriorityBackingWrite(destination_address, bytes)) return "destination_publication";
+    if (m_scheduler.HasOutstandingPriorityBackingWrite(counts_address, 8)) return "limits_publication";
     if (!CanPreserveDeferredBuffer(destination_address, bytes) ||
         !LibKernel::Memory::IsMappedRange(destination_address, bytes) ||
         m_texture_cache.IsMeta(destination_address)) return "destination_owner";
@@ -1298,7 +1310,7 @@ const char* BufferCache::PrepareNativeDsBufferClear(uint64_t address, uint64_t r
 
 // Prepare the possible Vulkan samplers from the certified writer, as the PC heap path does.
 bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDomain::Samplers& output) {
-    auto* record = CertifiedProducerDescriptor(address);
+    auto* record = CertifiedProducerDescriptor(address, false);
     if (!record) return false;
     const auto mirror=record->SamplerMirror(address);
     output.assign(mirror.begin(),mirror.end());

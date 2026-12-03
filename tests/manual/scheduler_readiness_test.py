@@ -10,10 +10,9 @@ implementation in a fixture. Explicit source boundaries fail closed if those
 functions are moved or renamed. Temporary C++ sources/binaries are removed.
 
 The fake driver supplies completion observations and records queries, waits,
-submits, and priority publication. This verifies host control flow and ring
-watch state, not Vulkan calls, memory visibility, races, a real GPU, or gameplay.
-Two negative controls remove each optimization independently in temporary
-source and must be rejected by the same checks. Production files are untouched.
+submits, and priority publication. Tests cover ring watch state and queued or
+active backing writes. Mutants disable individual checks in temporary source.
+The test does not execute Vulkan or measure gameplay.
 """
 
 import argparse
@@ -25,12 +24,21 @@ import tempfile
 
 
 PREFIX = r"""
+#include "kernel/addressFold.h"
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
+#include <functional>
+#include <mutex>
 #include <optional>
+#include <queue>
+#include <semaphore>
+#include <thread>
 #include <vector>
 
 void Check(bool condition, const char* message) {
@@ -41,15 +49,18 @@ void Check(bool condition, const char* message) {
 }
 
 namespace Common::PerfStats {
-enum class Wait { SemStreamBuffer };
+enum class Wait { SemStreamBuffer, SemPriority };
 struct ScopedWaitSite { explicit ScopedWaitSite(Wait) {} };
 }
+namespace Common { template<class T> using UniqueFunction = std::function<T()>; }
+#define EXIT_IF(condition) Check(!(condition), #condition)
 
 struct FakeMaster {
     uint64_t known = 0, current = 1, actual = 0;
     unsigned queries = 0;
     bool IsFree(uint64_t tick) const { return known >= tick; }
     uint64_t CurrentTick() const { return current; }
+    void Wait(uint64_t) const {}
     void Refresh() {
         ++queries;
         known = std::max(known, actual);
@@ -67,6 +78,32 @@ public:
     FakeMaster m_master;
     std::vector<Event> events;
     unsigned submissions = 0;
+    struct PendingOperation { Common::UniqueFunction<void> callback; uint64_t tick = 0; };
+    struct BackingWriteRange { uint64_t begin = 0, end = 0; };
+    struct PriorityOperation : PendingOperation { BackingWriteRange backing; };
+    enum class OperationState { Open, Closed };
+    std::queue<PendingOperation> m_pending_operations;
+    std::deque<PriorityOperation> m_priority_operations;
+    std::mutex m_operation_mutex;
+    std::condition_variable m_operation_available;
+    std::atomic<uint64_t> m_priority_outstanding {0};
+    bool m_priority_active = false;
+    uint64_t m_priority_active_tick = 0;
+    BackingWriteRange m_priority_active_backing;
+    OperationState m_operation_state = OperationState::Open;
+
+    void DeferOperation(Common::UniqueFunction<void>&&);
+    void DeferPriorityOperation(Common::UniqueFunction<void>&&);
+    void DeferPriorityNotification(Common::UniqueFunction<void>&&);
+    void DeferPriorityBackingWrite(Common::UniqueFunction<void>&&, uint64_t, uint64_t);
+    bool HasOutstandingPriorityBackingWrite(uint64_t, uint64_t);
+    bool HasPendingPriorityOperations();
+    bool HasOutstandingPriorityOperations() const { return m_priority_outstanding.load(std::memory_order_acquire) != 0; }
+    void QueueOperation(Common::UniqueFunction<void>&&, std::optional<BackingWriteRange> = std::nullopt);
+    void PriorityOperationsThread(std::stop_token);
+    void CheckActive() const {}
+    uint64_t CurrentTick() const { return m_master.current; }
+    void RunOperation(Common::UniqueFunction<void>&& operation) { operation(); }
     bool IsFree(uint64_t tick);  // Definition comes from production source.
     void Wait(uint64_t tick) {
         Check(tick <= m_master.current, "wait requested a future tick");
@@ -85,6 +122,7 @@ public:
         events.push_back({'P', tick});
     }
 };
+static thread_local CommandScheduler* g_deferred_callback_scheduler = nullptr;
 
 enum class MemoryUsage { Upload, Download };
 class StreamBuffer {
@@ -101,6 +139,63 @@ public:
 
 
 CHECKS = r"""
+void CheckPriorityBackingWrites() {
+    CommandScheduler scheduler;
+    constexpr uint64_t descriptor = 0x20ff0;
+    constexpr uint64_t bytes = 16;
+    const auto conflicts = [&] { return scheduler.HasOutstandingPriorityBackingWrite(descriptor, bytes); };
+    CommandScheduler invalid;
+    invalid.DeferPriorityBackingWrite([] {}, UINT64_MAX - 2, 4);
+    Check(invalid.HasOutstandingPriorityBackingWrite(descriptor, bytes),
+          "invalid publication range failed open");
+    std::binary_semaphore notification_entered{0}, notification_complete{0};
+    std::binary_semaphore predecessor_entered{0}, predecessor_complete{0};
+    std::binary_semaphore overlap_entered{0}, overlap_complete{0};
+    scheduler.DeferPriorityNotification([&] {
+        notification_entered.release();
+        notification_complete.acquire();
+    });
+    scheduler.DeferPriorityBackingWrite([&] {
+        predecessor_entered.release();
+        predecessor_complete.acquire();
+    }, descriptor - 8, 8);
+    scheduler.DeferPriorityBackingWrite([] {}, descriptor + bytes, 4);
+    Check(!conflicts(), "unrelated queued publications blocked the descriptor");
+    std::jthread worker([&](std::stop_token stop) { scheduler.PriorityOperationsThread(stop); });
+    notification_entered.acquire();
+    Check(scheduler.HasOutstandingPriorityOperations() && !conflicts(),
+          "active notification blocked the descriptor");
+
+    scheduler.DeferPriorityBackingWrite([&] {
+        overlap_entered.release();
+        overlap_complete.acquire();
+    }, Kernel::AddressFold::kFoldSize + descriptor + bytes - 1, 1);
+    Check(conflicts(), "queued folded last-byte overlap was missed");
+    notification_complete.release();
+    predecessor_entered.acquire();
+    Check(!scheduler.HasOutstandingPriorityBackingWrite(descriptor + bytes + 4, 4),
+          "adjacent query was treated as overlap");
+    predecessor_complete.release();
+    overlap_entered.acquire();
+    Check(conflicts(), "active backing write was missed");
+    scheduler.DeferPriorityOperation([] {});
+    Check(scheduler.HasOutstandingPriorityBackingWrite(0x1000, 4),
+          "unknown priority write failed open");
+    overlap_complete.release();
+    {
+        std::unique_lock lock(scheduler.m_operation_mutex);
+        scheduler.m_operation_available.wait(lock, [&] { return !scheduler.HasOutstandingPriorityOperations(); });
+    }
+    Check(!conflicts() && scheduler.events.empty() && scheduler.submissions == 0,
+          "finished publication lingered or the query changed GPU work");
+    {
+        std::lock_guard lock(scheduler.m_operation_mutex);
+        worker.request_stop();
+    }
+    scheduler.m_operation_available.notify_all();
+    std::puts("PASS: queued and active notifications, disjoint and folded overlapping writes, and unknown publications");
+}
+
 int main() {
     unsigned cases = 0;
     // Independent completion oracle: actual >= target. Only reachable states
@@ -195,6 +290,7 @@ int main() {
                       std::vector<Event>{{'W', 4}, {'P', 4}, {'W', 5}, {'P', 5}},
               "download watch advanced without ordered waits/publication");
     }
+    CheckPriorityBackingWrites();
     std::printf("PASS: %u reachable timeline states and 4 stream scenarios\n", cases);
 }
 """
@@ -221,11 +317,11 @@ def replace_once(source, old, new):
     return source.replace(old, new, 1)
 
 
-def compile_and_run(folder, name, source, compiler):
+def compile_and_run(folder, name, source, compiler, repo):
     cpp = folder / f"{name}.cpp"
     executable = folder / name
     cpp.write_text(source, encoding="utf-8")
-    command = compiler + ["-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror",
+    command = compiler + ["-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread", "-I", str(repo / "src"),
                           str(cpp), "-o", str(executable)]
     compiled = subprocess.run(command, capture_output=True, text=True, timeout=60)
     if compiled.returncode:
@@ -242,15 +338,18 @@ def main():
     if not compiler:
         parser.error("--cxx must name a compiler")
     repo = Path(__file__).resolve().parents[2]
+    scheduler_path = repo / "src/graphics/host_gpu/renderer/commandScheduler.cpp"
     scheduler = extract_function(
-        repo / "src/graphics/host_gpu/renderer/commandScheduler.cpp",
+        scheduler_path,
         "bool CommandScheduler::IsFree(uint64_t tick)",
         "\nvoid CommandScheduler::CheckActive() const")
     stream = extract_function(
         repo / "src/graphics/host_gpu/renderer/cache/streamBuffer.cpp",
         "bool StreamBuffer::WaitPendingOperations(",
         "\n} // namespace Libs::Graphics")
-    source = PREFIX + "\n" + scheduler + "\n" + stream + "\n" + CHECKS
+    queue = extract_function(scheduler_path, "void CommandScheduler::DeferOperation(",
+                             "\nvoid CommandScheduler::DrainPriorityOperations()")
+    source = "\n".join((PREFIX, scheduler, stream, queue, CHECKS))
     no_guard = replace_once(
         source,
         "\tif (tick >= m_master.CurrentTick()) {\n\t\treturn false;\n\t}\n", "")
@@ -262,15 +361,18 @@ def main():
          "FAIL: unsubmitted readiness polled the driver"),
         ("without_short_circuit", no_short_circuit,
          "FAIL: blocking watch performed a redundant readiness query"),
+        ("without_active_publication", replace_once(source,
+         "return (m_priority_active && overlaps(m_priority_active_backing)) ||", "return"),
+         "FAIL: active backing write was missed"),
     ]
     with tempfile.TemporaryDirectory(prefix="kyty_scheduler_readiness_") as directory:
         folder = Path(directory)
-        result = compile_and_run(folder, "production", source, compiler)
+        result = compile_and_run(folder, "production", source, compiler, repo)
         if result.returncode:
             raise RuntimeError(f"Production bodies failed:\n{result.stdout}{result.stderr}")
         print(result.stdout.strip())
         for name, mutation, expected_failure in controls:
-            result = compile_and_run(folder, name, mutation, compiler)
+            result = compile_and_run(folder, name, mutation, compiler, repo)
             if result.returncode != 1 or expected_failure not in result.stderr:
                 raise RuntimeError(f"Negative control {name} did not fail as expected:\n"
                                    f"exit={result.returncode}\n{result.stdout}{result.stderr}")

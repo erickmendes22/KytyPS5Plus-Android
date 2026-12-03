@@ -11,7 +11,9 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <span>
 #include <thread>
@@ -55,6 +57,12 @@ public:
 	// Guest-memory completions use the priority queue; normal callbacks maintain GPU resources.
 	void                      DeferOperation(Common::UniqueFunction<void>&& operation);
 	void                      DeferPriorityOperation(Common::UniqueFunction<void>&& operation);
+	// Signals completion without writing guest backing memory.
+	void                      DeferPriorityNotification(Common::UniqueFunction<void>&& operation);
+	void                      DeferPriorityBackingWrite(Common::UniqueFunction<void>&& operation,
+	                                                     uint64_t address, uint64_t size);
+	// Query from the sole command recorder. Both queued and in-flight backing writes count.
+	[[nodiscard]] bool        HasOutstandingPriorityBackingWrite(uint64_t address, uint64_t size);
 	[[nodiscard]] bool        HasPendingPriorityOperations();
 	// GPU-thread-only empty-queue proof: new callbacks are queued by this thread,
 	// and the priority runner decrements only after its backing writes complete.
@@ -115,6 +123,12 @@ private:
 		Common::UniqueFunction<void> callback;
 		uint64_t                     tick = 0;
 	};
+	struct BackingWriteRange {
+		uint64_t begin = 0, end = 0;
+	};
+	struct PriorityOperation : PendingOperation {
+		BackingWriteRange backing;
+	};
 
 	// One ended command buffer waiting for vkQueueSubmit (debug fields for a failure report).
 	struct PendingSubmit {
@@ -140,7 +154,8 @@ private:
 	void DrainSubmitThread();
 	void StopSubmitThread();
 	void PriorityOperationsThread(std::stop_token stop);
-	void QueueOperation(Common::UniqueFunction<void>&& operation, bool priority);
+	void QueueOperation(Common::UniqueFunction<void>&& operation,
+	                    std::optional<BackingWriteRange> priority = std::nullopt);
 	void RunOperation(Common::UniqueFunction<void>&& operation);
 
 	MasterSemaphore              m_master;
@@ -152,7 +167,7 @@ private:
 	CommandBuffer                m_command;
 	DynamicState                 m_dynamic_state;
 	std::queue<PendingOperation> m_pending_operations;
-	std::queue<PendingOperation> m_priority_operations;
+	std::deque<PriorityOperation> m_priority_operations;
 	std::mutex                   m_operation_mutex;
 	std::condition_variable      m_operation_available;
 	// Counts queued and active priority callbacks until their publication completes.
@@ -166,6 +181,7 @@ private:
 	std::jthread                 m_submit_thread;
 	bool                         m_priority_active      = false;
 	uint64_t                     m_priority_active_tick = 0;
+	BackingWriteRange            m_priority_active_backing;
 	OperationState               m_operation_state      = OperationState::Open;
 	bool                         m_host_visible_writes  = false;
 	bool                         m_protect_render_pass = false;

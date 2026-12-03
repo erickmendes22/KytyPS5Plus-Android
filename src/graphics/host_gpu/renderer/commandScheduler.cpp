@@ -10,6 +10,7 @@
 #include "common/profiler.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/gpuFatal.h"
+#include "kernel/addressFold.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -340,21 +341,55 @@ void CommandScheduler::PopDrawOperations() {
 }
 
 void CommandScheduler::DeferOperation(Common::UniqueFunction<void>&& operation) {
-	QueueOperation(std::move(operation), false);
+	QueueOperation(std::move(operation));
 }
 
 void CommandScheduler::DeferPriorityOperation(Common::UniqueFunction<void>&& operation) {
-	QueueOperation(std::move(operation), true);
+	// An unclassified priority callback may publish guest memory anywhere.
+	QueueOperation(std::move(operation), BackingWriteRange {0, UINT64_MAX});
 }
 
-void CommandScheduler::QueueOperation(Common::UniqueFunction<void>&& operation, bool priority) {
+void CommandScheduler::DeferPriorityNotification(Common::UniqueFunction<void>&& operation) {
+	QueueOperation(std::move(operation), BackingWriteRange {});
+}
+
+void CommandScheduler::DeferPriorityBackingWrite(Common::UniqueFunction<void>&& operation,
+                                                 uint64_t address, uint64_t size) {
+	uint64_t start = 0;
+	if (!Kernel::AddressFold::FoldSpan(address, size, &start) || start > UINT64_MAX - size) {
+		DeferPriorityOperation(std::move(operation));
+		return;
+	}
+	QueueOperation(std::move(operation), BackingWriteRange {start, start + size});
+}
+
+bool CommandScheduler::HasOutstandingPriorityBackingWrite(uint64_t address, uint64_t size) {
+	if (!HasOutstandingPriorityOperations()) return false;
+	uint64_t start = 0;
+	if (!Kernel::AddressFold::FoldSpan(address, size, &start) || start > UINT64_MAX - size) return true;
+	const auto end = start + size;
+	const auto overlaps = [start, end](BackingWriteRange write) {
+		return write.begin < write.end && write.begin < end && start < write.end;
+	};
+	std::lock_guard lock(m_operation_mutex);
+	return (m_priority_active && overlaps(m_priority_active_backing)) ||
+	    std::ranges::any_of(m_priority_operations, [&](const PriorityOperation& queued) {
+		    return overlaps(queued.backing);
+	    });
+}
+
+void CommandScheduler::QueueOperation(Common::UniqueFunction<void>&& operation,
+                                      std::optional<BackingWriteRange> priority) {
 	CheckActive();
 	EXIT_IF(!operation);
 	std::unique_lock lock(m_operation_mutex);
 	if (m_operation_state == OperationState::Open) {
-		auto& queue = priority ? m_priority_operations : m_pending_operations;
-		queue.push({std::move(operation), CurrentTick()});
-		if (priority) m_priority_outstanding.fetch_add(1, std::memory_order_release);
+		if (priority) {
+			m_priority_operations.push_back({{std::move(operation), CurrentTick()}, *priority});
+			m_priority_outstanding.fetch_add(1, std::memory_order_release);
+		} else {
+			m_pending_operations.push({std::move(operation), CurrentTick()});
+		}
 		lock.unlock();
 		if (priority) {
 			m_operation_available.notify_one();
@@ -376,7 +411,7 @@ bool CommandScheduler::HasPendingPriorityOperations() {
 
 void CommandScheduler::PriorityOperationsThread(std::stop_token stop) {
 	while (!stop.stop_requested()) {
-		PendingOperation operation;
+		PriorityOperation operation;
 		{
 			std::unique_lock lock(m_operation_mutex);
 			m_operation_available.wait(lock, [this, &stop] {
@@ -386,9 +421,10 @@ void CommandScheduler::PriorityOperationsThread(std::stop_token stop) {
 				return;
 			}
 			operation = std::move(m_priority_operations.front());
-			m_priority_operations.pop();
+			m_priority_operations.pop_front();
 			m_priority_active      = true;
 			m_priority_active_tick = operation.tick;
+			m_priority_active_backing = operation.backing;
 		}
 		{
 			const Common::PerfStats::ScopedWaitSite site(Common::PerfStats::Wait::SemPriority);

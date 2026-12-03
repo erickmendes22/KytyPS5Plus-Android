@@ -6944,6 +6944,7 @@ const char* RenderExecutor::TryRecordDsNativeBufferClear(CommandBuffer& buffer, 
 	    m_context.GetGraphics().GetPhysicalDeviceProperties().limits.maxComputeWorkGroupCount[0]);
 	if (invocations == 0) return "dispatch_mode";
 	const auto root = ScalarAddress(params.user_data[0], params.user_data[1]);
+	if (scheduler.HasOutstandingPriorityBackingWrite(root, 16)) return "root_publication";
 	std::array<uint32_t, 4> table{};
 	if (!LibKernel::Memory::TryReadCleanShaderResourceBacking(root, table.data(), sizeof(table))) return "root_owner";
 	const auto count_source = ScalarAddress(table[0], table[1]);
