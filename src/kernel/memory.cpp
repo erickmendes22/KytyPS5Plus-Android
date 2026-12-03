@@ -21,6 +21,7 @@
 #include "cpu/guestCpu.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
 #include "kernel/addressFold.h"
+#include "kernel/producerMappingHistory.h"
 #include "kernel/demonsRayOriginWatch.h"
 #include "kernel/sarosHostBankPolicy.h"
 #include "kernel/sarosLazyFoldPolicy.h"
@@ -276,7 +277,7 @@ public:
 	bool Add(uint64_t start, uint64_t size, uint64_t offset, int protection, int memory_type,
 	         VirtualRangeType type, const char* name, bool disallow_merge = false) {
 		Common::LockGuard lock(m_mutex);
-		Bump();
+		Bump(start, size);
 
 		if (start == 0 || size == 0 || size > UINT64_MAX - start) {
 			return false;
@@ -307,7 +308,7 @@ public:
 
 	bool Remove(uint64_t start, uint64_t size) {
 		Common::LockGuard lock(m_mutex);
-		Bump();
+		Bump(start, size);
 
 		auto position = m_ranges.find(start);
 		if (position != m_ranges.end() && position->second.size == size) {
@@ -337,7 +338,7 @@ public:
 
 	bool ReleaseReserved(uint64_t start, uint64_t size) {
 		Common::LockGuard lock(m_mutex);
-		Bump();
+		Bump(start, size);
 
 		auto position = m_ranges.find(start);
 		if (position != m_ranges.end() && position->second.size == size &&
@@ -351,7 +352,7 @@ public:
 	                 int protection, int memory_type, VirtualRangeType type, const char* name,
 	                 bool disallow_merge = false) {
 		Common::LockGuard lock(m_mutex);
-		Bump();
+		Bump(start, size);
 
 		if (start == 0 || size == 0 || size > UINT64_MAX - start) {
 			return false;
@@ -398,7 +399,7 @@ public:
 
 	void Rename(uint64_t start, uint64_t size, const char* name) {
 		Common::LockGuard lock(m_mutex);
-		Bump();
+		Bump(start, size);
 
 		auto position = m_ranges.find(start);
 		if (position != m_ranges.end() && position->second.size == size) {
@@ -411,7 +412,7 @@ public:
 
 	void Protect(uint64_t start, uint64_t size, int protection) {
 		Common::LockGuard lock(m_mutex);
-		Bump();
+		Bump(start, size);
 
 		EditUnlocked(start, size, [protection](Range* r) { r->protection = protection; });
 	}
@@ -473,6 +474,12 @@ public:
 	}
 
 	uint64_t MappingGeneration()const{return m_generation.load(std::memory_order_acquire);}
+    bool ProducerMappingUnchanged(uint64_t previous, uint64_t current, uint64_t address, uint64_t size) {
+        Common::LockGuard lock(m_mutex);
+        return current == m_generation.load(std::memory_order_acquire) &&
+            m_producer_mapping_history.Unchanged(previous, current,
+                Kernel::ProducerMappingHistory::Span::From(address, size));
+    }
 	uint64_t ClampRangeSize(uint64_t virtual_addr, uint64_t size) {
 		if (virtual_addr == 0 || size == 0 || size > UINT64_MAX - virtual_addr) {
 			return 0;
@@ -697,7 +704,11 @@ private:
 	}
 
 	// Every edit of the map, before it starts (under m_mutex): invalidates the threads' span caches.
-	void Bump() { m_generation.fetch_add(1, std::memory_order_acq_rel); }
+	void Bump(uint64_t start, uint64_t size) {
+        const auto before = m_generation.fetch_add(1, std::memory_order_acq_rel);
+        m_producer_mapping_history.Record(before, before + 1,
+            Kernel::ProducerMappingHistory::Span::From(start, size));
+    }
 
 	struct CommittedSpan {
 		const VirtualRanges* owner      = nullptr;
@@ -710,6 +721,7 @@ private:
 	RangeMap              m_ranges;
 	Common::Mutex         m_mutex;
 	std::atomic<uint64_t> m_generation {1};
+    Kernel::ProducerMappingHistory::Journal<> m_producer_mapping_history;
 	uint64_t              m_cpu_page_table_entries = 0;
 	uint64_t              m_gpu_page_table_entries = 0;
 };
@@ -1277,6 +1289,27 @@ bool GetShaderResourceMappingStamp(uint64_t& backing,uint64_t& virtual_mapping) 
     virtual_mapping=g_virtual_ranges->MappingGeneration();
     backing=g_guest_address_space->BackingMappingEpoch();
     return backing && virtual_mapping && virtual_mapping==g_virtual_ranges->MappingGeneration();
+}
+
+// Revalidate an existing certificate only. The producer still snapshots its
+// inputs with the original full global-stamp equality. The fallback is
+// limited to non-folded, uniquely backed ranges; a missing history refuses.
+bool RefreshShaderResourceMappingStamp(uint64_t address, uint64_t bytes,
+                                       uint64_t& backing, uint64_t& virtual_mapping) {
+    uint64_t now_backing = 0, now_virtual = 0;
+    if (!backing || !virtual_mapping || !GetShaderResourceMappingStamp(now_backing, now_virtual)) return false;
+    if (backing == now_backing && virtual_mapping == now_virtual) return true;
+    if (Kernel::AddressFold::IsEnabled() || !bytes ||
+        address >= Kernel::AddressFold::kFoldSize || bytes > Kernel::AddressFold::kFoldSize - address)
+        return false;
+    if (!g_virtual_ranges->ProducerMappingUnchanged(virtual_mapping, now_virtual, address, bytes) ||
+        !g_guest_address_space->ProducerMappingUnchanged(backing, now_backing, address, bytes)) return false;
+    uint64_t after_backing = 0, after_virtual = 0;
+    if (!GetShaderResourceMappingStamp(after_backing, after_virtual) ||
+        after_backing != now_backing || after_virtual != now_virtual) return false;
+    backing = now_backing;
+    virtual_mapping = now_virtual;
+    return true;
 }
 
 bool TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,

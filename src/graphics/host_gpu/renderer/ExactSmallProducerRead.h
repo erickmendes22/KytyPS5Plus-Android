@@ -124,6 +124,23 @@ struct LiveScalarTableRegistry {
         }
         return false;
     }
+    template<class Refresh>
+    void RefreshMappings(MappingStamp current, Refresh refresh) {
+        for (auto& entry : entries) {
+            if (!entry.table.writer || entry.mapping == current) continue;
+            if (!refresh(entry.table.address, uint64_t{entry.table.words} * 4, entry.mapping) ||
+                entry.mapping != current) {
+                entry = {};
+                --active;
+            }
+        }
+    }
+    [[nodiscard]] Entry* Find(uint64_t address, uint64_t bytes) {
+        if (!Active()) return nullptr;
+        for (auto& entry : entries)
+            if (entry.table.Contains(address, bytes)) return &entry;
+        return nullptr;
+    }
     [[nodiscard]] const Entry* Find(uint64_t address, uint64_t bytes) const {
         if (!Active()) return nullptr;
         for (const auto& entry : entries)
@@ -228,6 +245,17 @@ public:
         // Only materialize mirrors for actually consumed S# descriptors.
         r.sampler_mirrors.clear();
         return true;
+    }
+    template<class Refresh>
+    void RefreshMappings(MappingStamp current, Refresh refresh) {
+        for (auto& record : m_entries) {
+            if (!record.writer || record.mapping == current) continue;
+            if (!refresh(record.destination.address, record.destination.bytes, record.mapping) ||
+                record.mapping != current) {
+                record.writer = 0;
+                --m_active;
+            }
+        }
     }
     // Atomic result: a refused lane cannot leak a partial descriptor.
     [[nodiscard]] bool Read(ReadRecord& record,uint64_t hash,uint64_t address,

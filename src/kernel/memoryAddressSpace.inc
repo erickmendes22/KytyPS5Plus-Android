@@ -191,11 +191,37 @@ public:
 
 
 
+    // Called only on a global-stamp mismatch. Require a single current native
+    // mapping, no physical alias, and a complete disjoint mutation history.
+    bool ProducerMappingUnchanged(uint64_t previous, uint64_t current, uint64_t address, uint64_t size) {
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
+        using Kernel::ProducerMappingHistory::Span;
+        const std::shared_lock lock(m_mutex);
+        MapEntry entry{};
+        if (m_mapping_epoch != current || !FindContainingUnlocked(address, size, &entry)) return false;
+        const auto offset = entry.backing_offset + address - entry.vaddr;
+        if (!RangeOk(offset, size)) return false;
+        const auto physical = Span::From(offset, size);
+        if (!m_producer_mapping_history.Unchanged(previous, current, Span::From(address, size), physical)) return false;
+        for (const auto& [_, other] : m_maps) {
+            if (other.vaddr != entry.vaddr && physical.Intersects(Span::From(other.backing_offset, other.size)))
+                return false;
+        }
+        return true;
+#else
+        (void)previous; (void)current; (void)address; (void)size;
+        return false;
+#endif
+    }
+
 	bool ZeroRange(uint64_t backing_offset, uint64_t size) {
 		if (!IsAvailable() || !RangeOk(backing_offset, size)) {
 			return false;
 		}
 		std::lock_guard lock(m_mutex);
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
+        RecordProducerMappingMutation({}, Kernel::ProducerMappingHistory::Span::From(backing_offset, size));
+#endif
 		// Dropping the pages zeroes the range without making the host commit memory the guest
 		// may never touch; fall back to clearing it in place.
 		if (!PunchHole(backing_offset, size)) {
@@ -210,6 +236,9 @@ public:
 			return false;
 		}
 		std::lock_guard lock(m_mutex);
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
+        RecordProducerMappingMutation({}, Kernel::ProducerMappingHistory::Span::From(backing_offset, size));
+#endif
 		return PunchHole(backing_offset, size);
 	}
 
@@ -415,7 +444,7 @@ public:
 		if (mapped == nullptr || reinterpret_cast<uint64_t>(mapped) != vaddr) {
 			return false;
 		}
-		RemoveMappingsUnlocked(vaddr, size);
+		RemoveMappingsUnlocked(vaddr, size, Kernel::ProducerMappingHistory::Span::From(backing_offset, size));
 		EXIT_IF(!m_maps.emplace(vaddr, MapEntry {vaddr, size, backing_offset, mode}).second);
 		SetFailure(failure_reason, FailureReason::None);
 		return true;
@@ -572,11 +601,10 @@ public:
 #else
 		// Replace only the requested range so concurrent accesses and GPU watch
 		// protections on the surviving mappings remain intact.
+		std::lock_guard lock(m_mutex);
 		if (!UnmapViewPreservePlaceholder(reinterpret_cast<void*>(vaddr), size)) {
 			return false;
 		}
-
-		std::lock_guard lock(m_mutex);
 		RemoveMappingsUnlocked(vaddr, size);
 
 		if (placeholder_preserved != nullptr) {
@@ -639,10 +667,18 @@ private:
 	};
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
-	void RemoveMappingsUnlocked(uint64_t vaddr, uint64_t size) {
+    void RecordProducerMappingMutation(Kernel::ProducerMappingHistory::Span guest,
+                                      Kernel::ProducerMappingHistory::Span physical) {
+        const auto previous = m_mapping_epoch;
+        m_mapping_epoch = s_next_mapping_epoch.fetch_add(1, std::memory_order_relaxed);
+        m_producer_mapping_history.Record(previous, m_mapping_epoch, guest, physical);
+    }
+
+	void RemoveMappingsUnlocked(uint64_t vaddr, uint64_t size,
+                                Kernel::ProducerMappingHistory::Span physical = {}) {
 		// All Linux map replacement / unmap mutations use this helper under
-		// m_mutex. Globally unique generations also protect TLS across stores.
-		m_mapping_epoch = s_next_mapping_epoch.fetch_add(1, std::memory_order_relaxed);
+		// m_mutex. Include both the removed and newly mapped physical bytes. 
+        using Kernel::ProducerMappingHistory::Span;
 		const auto end = vaddr + size;
 		auto       it = m_maps.upper_bound(vaddr);
 		if (it != m_maps.begin()) {
@@ -655,6 +691,9 @@ private:
 				++it;
 				continue;
 			}
+			const auto affected = std::max(vaddr, old.vaddr);
+            physical.Include(Span::From(old.backing_offset + affected - old.vaddr,
+                                       std::min(end, old_end) - affected));
 			it = m_maps.erase(it);
 			if (old.vaddr < vaddr) {
 				m_maps.emplace(old.vaddr,
@@ -665,6 +704,7 @@ private:
 				                             old.backing_offset + end - old.vaddr, old.mode});
 			}
 		}
+        RecordProducerMappingMutation(Span::From(vaddr, size), physical);
 	}
 #endif
 
@@ -830,6 +870,7 @@ private:
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
 	inline static std::atomic<uint64_t> s_next_mapping_epoch{1};
 	uint64_t m_mapping_epoch = s_next_mapping_epoch.fetch_add(1, std::memory_order_relaxed);
+    Kernel::ProducerMappingHistory::Journal<> m_producer_mapping_history;
 #endif
 };
 
@@ -892,6 +933,9 @@ public:
 	[[nodiscard]] uint64_t GetBackingBase() const { return m_backing->GetBackingBase(); }
 	[[nodiscard]] uint64_t GetBackingSize() const { return m_backing->GetBackingSize(); }
     [[nodiscard]] uint64_t BackingMappingEpoch() { return m_backing->MappingEpoch(); }
+    bool ProducerMappingUnchanged(uint64_t previous, uint64_t current, uint64_t address, uint64_t bytes) {
+        return m_backing->ProducerMappingUnchanged(previous, current, address, bytes);
+    }
 
 
 

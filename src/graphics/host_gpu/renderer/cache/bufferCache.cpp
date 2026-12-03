@@ -1107,6 +1107,12 @@ uint64_t BufferCache::PrepareGuestRead(uint64_t vaddr, uint64_t size) {
 	return writer;
 }
 
+namespace {
+bool RefreshProducerMapping(uint64_t address, uint64_t bytes, ExactSmallProducer::MappingStamp& mapping) {
+    return LibKernel::Memory::RefreshShaderResourceMappingStamp(address, bytes,
+        mapping.backing, mapping.virtual_mapping);
+}
+}
 bool BufferCache::HasExactProducerWriter(uint64_t address, uint64_t bytes, uint64_t writer) const {
     const std::shared_lock lock(m_gpu_modified_mutex);
     return m_gpu_modified_ranges.Contains(address, bytes) &&
@@ -1153,9 +1159,9 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
        output.size()>ExactSmallProducer::MaxWords || m_scheduler.HasOutstandingPriorityOperations() ||
        HasPendingBackingPublication(address,bytes) || IsRegionCpuModified(address,bytes) ||
        !IsRegionGpuModified(address,bytes) || m_texture_cache.HasCachedImageOverlap(address,bytes))return false;
-    ExactSmallProducer::MappingStamp mapping{};
-    if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
-       !(record->mapping==mapping))return false;
+    if (!RefreshProducerMapping(record->destination.address, record->destination.bytes, record->mapping))
+        return false;
+    const auto mapping = record->mapping;
     if (!HasExactProducerWriter(address, bytes, record->writer)) return false;
     std::array<uint32_t,ExactSmallProducer::MaxWords> exact{};
     for(size_t i=0;i<output.size();++i)
@@ -1191,6 +1197,8 @@ bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
     ExactSmallProducer::MappingStamp current{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(current.backing,current.virtual_mapping) ||
        !(current==mapping))return false;
+    m_live_scalar_tables.RefreshMappings(mapping, RefreshProducerMapping);
+    m_exact_producer_reads.RefreshMappings(mapping, RefreshProducerMapping);
     (void)m_live_scalar_tables.Arm(shape, mapping, tick);
     return m_exact_producer_reads.Arm(shape,source,params,mapping,tick,UnregisterEpoch());
 }
@@ -1217,9 +1225,8 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
             "[DS_EXACT_PRODUCER_READ] admitted=0 shader={:016x} count={} reason={}\n",shader,n,reason));
         return false;
     };
-    ExactSmallProducer::MappingStamp mapping{};
-    if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
-       !(record->mapping==mapping) || !LibKernel::Memory::IsMappedRange(address,bytes))
+    if(!RefreshProducerMapping(record->destination.address, record->destination.bytes, record->mapping) ||
+       !LibKernel::Memory::IsMappedRange(address,bytes))
         return refuse("mapping_or_owner_epoch");
     if(m_scheduler.HasOutstandingPriorityBackingWrite(address, bytes) || HasPendingBackingPublication(address,bytes) ||
        IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes) ||
@@ -1257,9 +1264,8 @@ ExactSmallProducer::ReadRecord* BufferCache::CertifiedProducerDescriptor(uint64_
        m_scheduler.Current().IsInvalid() || (address&3u))return refuse("descriptor_scope");
     auto* record=m_exact_producer_reads.FindSamplerMirror(address);
     if(!record)return refuse("descriptor_no_record");
-    ExactSmallProducer::MappingStamp mapping{};
-    if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
-       !(record->mapping==mapping) || !LibKernel::Memory::IsMappedRange(address,bytes))
+    if(!RefreshProducerMapping(record->destination.address, record->destination.bytes, record->mapping) ||
+       !LibKernel::Memory::IsMappedRange(address,bytes))
         return refuse("descriptor_mapping");
     if(HasPendingBackingPublication(address,bytes)) return refuse("descriptor_buffer_publication");
     if(m_scheduler.HasOutstandingPriorityBackingWrite(address, bytes)) return refuse("descriptor_priority_publication");
@@ -1340,18 +1346,21 @@ bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDoma
     return true;
 }
 
+ProducerSamplerDomain::LiveTableRanges BufferCache::LiveScalarRanges(ExactSmallProducer::MappingStamp mapping) {
+    m_live_scalar_tables.RefreshMappings(mapping, RefreshProducerMapping);
+    return m_live_scalar_tables.Ranges(mapping);
+}
+
 bool BufferCache::GetLiveScalarTable(uint64_t address, uint64_t bytes,
                                       ProducerSamplerDomain::LiveTable& table) {
-    const auto* entry = m_live_scalar_tables.Find(address, bytes);
+    auto* entry = m_live_scalar_tables.Find(address, bytes);
     if (!entry || !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() ||
         GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
         m_scheduler.Current().IsInvalid() || ((address | bytes) & 3u)) return false;
     const auto& candidate = entry->table;
     const auto begin = candidate.address;
     const auto size = uint64_t{candidate.words} * sizeof(uint32_t);
-    ExactSmallProducer::MappingStamp mapping{};
-    if (!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
-        entry->mapping != mapping || !LibKernel::Memory::IsMappedRange(begin,size))
+    if (!RefreshProducerMapping(begin, size, entry->mapping) || !LibKernel::Memory::IsMappedRange(begin,size))
         return false;
     if (HasPendingBackingPublication(begin,size) ||
         m_scheduler.HasOutstandingPriorityBackingWrite(begin,size)) return false;
