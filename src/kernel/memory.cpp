@@ -1510,8 +1510,11 @@ bool HasLiveProducerTable() {
     return g_gpu_resources && GetGpuResources().GetBufferCache().HasLiveProducerTable();
 }
 Graphics::ProducerSamplerDomain::LiveTableRanges GetLiveProducerRanges() {
-    if (!g_gpu_resources) return {};
-    return GetGpuResources().GetBufferCache().LiveProducerRanges();
+    // A record from another mapping epoch would fail the ownership proof.
+    // Exclude it before resolving the guest descriptor addresses.
+    Graphics::ExactSmallProducer::MappingStamp mapping{};
+    if (!g_gpu_resources || !GetShaderResourceMappingStamp(mapping.backing, mapping.virtual_mapping)) return {};
+    return GetGpuResources().GetBufferCache().LiveProducerRanges(mapping);
 }
 bool GetLiveScalarTable(uint64_t guest, uint64_t bytes, Graphics::ProducerSamplerDomain::LiveTable& table) {
     uint64_t folded = 0;
@@ -1527,8 +1530,9 @@ bool HasLiveScalarTable() {
     return g_gpu_resources && GetGpuResources().GetBufferCache().HasLiveScalarTable();
 }
 Graphics::ProducerSamplerDomain::LiveTableRanges GetLiveScalarRanges() {
-    if (!g_gpu_resources) return {};
-    return GetGpuResources().GetBufferCache().LiveScalarRanges();
+    Graphics::ExactSmallProducer::MappingStamp mapping{};
+    if (!g_gpu_resources || !GetShaderResourceMappingStamp(mapping.backing, mapping.virtual_mapping)) return {};
+    return GetGpuResources().GetBufferCache().LiveScalarRanges(mapping);
 }
 bool GetLiveProducerImages(uint64_t guest, const Graphics::ProducerSamplerDomain::LiveTable& table,
                             Graphics::ProducerSamplerDomain::RecordDomain<8>& output) {

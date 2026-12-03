@@ -104,11 +104,11 @@ public:
     [[nodiscard]] bool HasLiveProducerTable() const { return m_exact_producer_reads.HasWholeTable(); }
     [[nodiscard]] bool GetLiveScalarTable(uint64_t address, uint64_t bytes, ProducerSamplerDomain::LiveTable& table);
     [[nodiscard]] bool HasLiveScalarTable() const { return m_live_scalar_tables.Active(); }
-    [[nodiscard]] ProducerSamplerDomain::LiveTableRanges LiveScalarRanges() const {
-        return m_live_scalar_tables.Ranges();
+    [[nodiscard]] auto LiveScalarRanges(ExactSmallProducer::MappingStamp mapping) const {
+        return m_live_scalar_tables.Ranges(mapping);
     }
-    [[nodiscard]] ProducerSamplerDomain::LiveTableRanges LiveProducerRanges() const {
-        return m_exact_producer_reads.WholeTableRanges();
+    [[nodiscard]] auto LiveProducerRanges(ExactSmallProducer::MappingStamp mapping) const {
+        return m_exact_producer_reads.WholeTableRanges(mapping);
     }
     [[nodiscard]] bool GetLiveProducerImages(uint64_t address,
                                              const ProducerSamplerDomain::LiveTable& table,

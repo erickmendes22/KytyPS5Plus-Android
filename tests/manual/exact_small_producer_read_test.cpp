@@ -47,8 +47,12 @@ void CheckLiveProbe(std::array<uint32_t,12> sgprs) {
     assert(shape.Valid());
     assert(table.Arm(shape, input, std::array{uint32_t(MaxWords), uint32_t(MaxWords), 0u, 0u}, {1, 2}, 10, 1));
     const auto base = shape.destination.address;
-    const auto ranges = table.WholeTableRanges();
+    const auto ranges = table.WholeTableRanges({1, 2});
     assert(ranges[0].address == base && ranges[0].writer == 10 && ranges[0].words == MaxWords);
+    for (const auto stale : {MappingStamp{1, 3}, MappingStamp{2, 2}, MappingStamp{}}) {
+        assert(std::ranges::none_of(table.WholeTableRanges(stale), [](const auto& r) { return r.writer != 0; }));
+        assert(table.Find(base, 4)->writer == 10);
+    }
     struct Fixture {
         static unsigned& Calls() { static unsigned n=0; return n; }
         static bool& Accept() { static bool value=false; return value; }
@@ -82,7 +86,7 @@ void CheckLiveProbe(std::array<uint32_t,12> sgprs) {
     assert(p.Lookup(base+4*(MaxWords-1),4,out,Kernel::AddressFold::FoldSpan,Fixture::Get));
     assert(out.address==base && out.writer==10 && Fixture::Calls()==3);
     table.Invalidate(base+4,4);
-    const auto empty=table.WholeTableRanges();
+    const auto empty=table.WholeTableRanges({1, 2});
     assert(std::ranges::none_of(empty,[](const auto& r){return r.writer!=0;}));
     std::printf("live producer range routing: unrelated=0, rejected 796-word table=1, two aliases=2, new walk revalidates\n");
 }
@@ -99,6 +103,11 @@ void CheckRawScalarTable(std::array<uint32_t,12> sgprs) {
     assert(!descriptors.Arm(shape, {}, {}, mapping, 10, 1));
     assert(registry.Arm(shape,mapping,10));
     assert(!descriptors.HasWholeTable() && registry.Active());
+    assert(registry.Ranges(mapping)[0].writer == 10);
+    for (const auto stale : {MappingStamp{1, 3}, MappingStamp{2, 2}, MappingStamp{}}) {
+        assert(std::ranges::none_of(registry.Ranges(stale), [](const auto& r) { return r.writer != 0; }));
+        assert(registry.Find(shape.destination.address, 4)->table.writer == 10);
+    }
     for (size_t i = 0; i < MaxWords; ++i) {
         auto* r = registry.Find(shape.destination.address + i*4, 4);
         assert(r && r->table.writer == 10 && r->mapping == mapping);
@@ -116,6 +125,7 @@ void CheckRawScalarTable(std::array<uint32_t,12> sgprs) {
     assert(next.Valid() && registry.Arm(next,{1,3},12));
     assert(!registry.Find(shape.destination.address,4));
     assert(registry.Find(next.destination.address,4)->table.writer == 12);
+    assert(registry.Ranges({1, 3})[0].writer == 12);
     auto small_sgprs = sgprs;
     small_sgprs[2] = small_sgprs[6] = 180;
     small_sgprs[4] += 0x8000;

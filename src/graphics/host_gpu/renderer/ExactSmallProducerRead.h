@@ -130,9 +130,10 @@ struct LiveScalarTableRegistry {
             if (entry.table.Contains(address, bytes)) return &entry;
         return nullptr;
     }
-    [[nodiscard]] ProducerSamplerDomain::LiveTableRanges Ranges() const {
+    [[nodiscard]] ProducerSamplerDomain::LiveTableRanges Ranges(MappingStamp mapping) const {
         ProducerSamplerDomain::LiveTableRanges ranges{};
-        for (size_t i = 0; i < entries.size(); ++i) ranges[i] = entries[i].table;
+        for (size_t i = 0; i < entries.size(); ++i)
+            if (entries[i].mapping == mapping) ranges[i] = entries[i].table;
         return ranges;
     }
 };
@@ -281,11 +282,11 @@ public:
         }
         return nullptr;
     }
-    [[nodiscard]] ProducerSamplerDomain::LiveTableRanges WholeTableRanges() const {
+    [[nodiscard]] ProducerSamplerDomain::LiveTableRanges WholeTableRanges(MappingStamp mapping) const {
         ProducerSamplerDomain::LiveTableRanges ranges{};
         for (size_t i = 0; i < m_entries.size(); ++i) {
             const auto& entry = m_entries[i];
-            if (entry.writer)
+            if (entry.writer && entry.mapping == mapping)
                 ranges[i] = {entry.destination.address, entry.writer, uint32_t(entry.destination.bytes / sizeof(uint32_t))};
         }
         return ranges;
