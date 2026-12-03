@@ -200,6 +200,7 @@ bool ScopedSrtThreadReader::Failed() const {
 void SrtReadLog::Clear() {
 	entries.clear();
 	values.clear();
+    producer_samplers.clear();
 	user_data_words.clear();
 	exact_user_data_mask = 0;
 	last_entry.fill(NoEntry);
@@ -239,6 +240,22 @@ SrtRuntime ScopedSrtReadLog::Runtime() const {
 bool SrtReadLogMatches(const SrtReadLog& log, const SrtRuntime& runtime,
                        const CleanSrtReplayPlan* compiled, bool* clean_read_refused) {
 	if (!log.complete || (log.capture_unmapped && !runtime.mapped)) return false;
+    // Check the current certified singleton, not the producer's output via
+    // a dirty backing reader. Keep independent CPU reads in the ordinary
+    // compiled batch. Missing/changed certificates never reuse stale values.
+    if (!log.producer_samplers.empty()) {
+        if (!runtime.read_clean_memory || !runtime.mapped || log.merge_adjacent) return false;
+        thread_local ProducerSamplerDomain::Samplers candidates;
+        for (const auto& witness : log.producer_samplers) {
+            if (!witness.Matches(runtime.mapped,
+                    [&](uint64_t address, auto& output) {
+                        return runtime.get_producer_sampler_mirror &&
+                            runtime.get_producer_sampler_mirror(address, output);
+                    }, [&](uint64_t address, auto& output) {
+                        return runtime.read_clean_memory(runtime.userdata, address, output);
+                    }, candidates)) return false;
+        }
+    }
 	if (runtime.read_clean_memory != nullptr) {
 		bool refused_for_replay = false;
 		auto* refusal = clean_read_refused;
@@ -2453,15 +2470,30 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
                     base=((hi<<32u)|static_cast<uint32_t>(lo))&AddressMask;
                     have_base=true;
                 }
+                // The singleton witness checks its own mapping during exact
+                // replay. Do not insert an orphan map into the CPU batch log.
+                const bool exact_log = t_read_log && !t_read_log->merge_adjacent;
+                const auto mapped = exact_log && m_runtime.mapped == LoggedMapped && t_read_source
+                    ? t_read_source->mapped : m_runtime.mapped;
                 if(have_base && base>=GUEST_MEMORY_MIN &&
                     AddSignedAddress(base&~uint64_t{3},direct.relative,address) &&
-                    m_runtime.mapped && m_runtime.mapped(address,16) &&
+                    mapped && mapped(address,16) &&
                     m_runtime.get_producer_sampler_mirror(address,use.descriptors)) {
                     use.address=address;
+                    if (direct.user_pair != UINT32_MAX) {
+                        NoteUserDataRead(direct.user_pair);
+                        NoteUserDataRead(direct.user_pair + 1u);
+                    }
                     if (use.descriptors.size() == 1) {
                         const auto& words = use.descriptors.front();
                         SrtReadCapture::ObserveOrdinaryRead(m_runtime, address, sizeof(words));
-                        LogAccess(SrtReadLog::Kind::Ordinary, address, words.data(), sizeof(words), true);
+                        if (exact_log) {
+                            if (t_read_log->producer_samplers.size() >= 64) t_read_log->complete=false;
+                            else if (t_read_log->complete)
+                                t_read_log->producer_samplers.push_back({address, words});
+                        } else {
+                            LogAccess(SrtReadLog::Kind::Ordinary, address, words.data(), sizeof(words), true);
+                        }
                     }
                 } else use.descriptors.clear();
             }

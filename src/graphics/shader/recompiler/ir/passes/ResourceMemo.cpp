@@ -58,12 +58,16 @@ uint64_t ContentHash(const SrtReadLog& log) {
 		const uint32_t shape[2] = {static_cast<uint32_t>(entry.kind) | (entry.ok ? 0x100u : 0u), entry.bytes};
 		hash = HashBytes(hash, shape, sizeof(shape));
 	}
+    for (const auto& witness : log.producer_samplers)
+        hash = HashBytes(hash, witness.expected.data(), sizeof(witness.expected));
 	return HashBytes(hash, log.values.data(), log.values.size());
 }
 
 uint64_t LogHash(const SrtReadLog& log) {
 	uint64_t hash = ContentHash(log);
 	for (const auto& entry: log.entries) hash = HashBytes(hash, &entry.address, sizeof(entry.address));
+    for (const auto& witness : log.producer_samplers)
+        hash = HashBytes(hash, &witness.address, sizeof(witness.address));
 	return hash;
 }
 
@@ -419,11 +423,12 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		const auto used = plan.resource_user_data_mask & present;
 		if (used != present) user_data_mask = used;
 	}
-	const auto root_base = exact && exact_root_replay && runtime.project_exact_user_data &&
+    const bool producer_memo = runtime.get_producer_sampler_mirror && !plan.producer_sampler_slots.empty();
+	const auto root_base = !producer_memo && exact && exact_root_replay && runtime.project_exact_user_data &&
 	    runtime.read_memory != nullptr && runtime.compare_clean_batch != nullptr
 	    ? m_exact_root.Base(runtime.user_data) : uint64_t{0};
 	const bool root_rebase = root_base != 0;
-	const bool base_rebase = !root_rebase && exact && exact_buffer_rebase && runtime.project_exact_user_data &&
+	const bool base_rebase = !producer_memo && !root_rebase && exact && exact_buffer_rebase && runtime.project_exact_user_data &&
 	    runtime.read_memory != nullptr && m_exact_buffer_bases.EnabledFor(runtime.user_data);
 	if (base_rebase || root_rebase) {
 		const auto present = (uint64_t{1} << runtime.user_data.size()) - 1u;
@@ -445,7 +450,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	const bool retain_live_scalar = retain && plan.LiveScalarEligible() &&
         scalar_owner && runtime.get_live_scalar_ranges &&
 	    runtime.mapped && !runtime.current_resource_branch && !runtime.native_words &&
-	    !runtime.get_producer_sampler_mirror && !root_rebase && !base_rebase;
+	    !root_rebase && !base_rebase;
 	if (last_live_scalar && retain_live_scalar && exact_key.Matches(m_live_scalar->key)) {
 		const auto& table = m_live_scalar->table;
 		if (!m_live_scalar->clean.compiled && (runtime.read_clean_run || runtime.compare_clean_batch))
@@ -511,7 +516,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 			return materialize_uncached();
 		}
 		// Compile validation only on the first matching key that reads memory.
-		const bool memory_free = entry.log.complete && entry.log.entries.empty();
+		const bool memory_free = entry.log.complete && entry.log.entries.empty() && entry.log.producer_samplers.empty();
 		if (!memory_free && exact && (root_rebase || runtime.read_clean_run != nullptr) && !entry.clean_replay.compiled)
 			entry.clean_replay.Compile(entry.log);
 		bool refused = false;

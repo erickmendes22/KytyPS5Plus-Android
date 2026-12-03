@@ -4,6 +4,7 @@
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
 #include "common/srtBatchCompare.h"
 #include "graphics/host_gpu/renderer/ProducerSamplerDomain.h"
+#include "graphics/host_gpu/renderer/singletonSamplerWitness.h"
 #include "graphics/host_gpu/renderer/LiveProducerProbe.h"
 
 #include <algorithm>
@@ -135,6 +136,8 @@ struct SrtReadLog {
 
 	std::vector<Entry>    entries;
 	std::vector<uint8_t>  values;
+    // Exact singleton S# witnesses are not ordinary GPU output reads.
+    std::vector<ProducerSamplerDomain::SingletonWitness> producer_samplers;
 	std::vector<uint64_t> user_data_words; // bit i: user data word i was read
 	bool                  complete = true;  // false: too large to keep (nothing can be reused)
 	bool                  merge_adjacent = true; // exact replay preserves access boundaries

@@ -704,14 +704,30 @@ void TestProducerSamplerMaterialization() {
     if (draw == 0) Check(state.reads == 0, "singleton downloaded producer words");
   }
   const auto hits = ResourceMemo::TakeStats();
-  Check(hits.retained == draws - 1 && state.mirrors == 1 && state.reads == draws - 1,
-        "stable singleton repeated materialization or used more than one exact probe per draw");
+  Check(hits.retained == draws - 1 && state.mirrors == draws && state.reads == 0,
+        "stable singleton downloaded output or repeated the materialization");
+  // A new authoritative writer with the same complete descriptor preserves
+  // the memo. A changed descriptor, multi-candidate domain or unavailable
+  // owner may not reuse the old value merely because the SGPR key matches.
   state.words[0] ^= 0x80u;
   state.candidates = {state.words};
-  Check(memo.Materialize(plan, runtime, snapshot, spec, retain) && state.mirrors == 2 &&
-        std::ranges::equal(snapshot.flattened_srt, state.words) &&
+  Check(memo.Materialize(plan, runtime, snapshot, spec, retain) && state.mirrors == draws + 2 &&
+        state.reads == 0 && std::ranges::equal(snapshot.flattened_srt, state.words) &&
         snapshot.samplers[0].dwords[0] == state.words[0],
         "memo retained the old sampler after a writer changed the descriptor");
+  state.authoritative=false;
+  runtime.read_clean_memory=read;
+  Check(memo.Materialize(plan, runtime, snapshot, spec, retain) &&
+        state.reads == 1 && std::ranges::equal(snapshot.flattened_srt, state.words),
+        "published singleton could not use exact clean fallback");
+  state.authoritative=true;
+  runtime.read_clean_memory=+[](void*,uint64_t,std::span<uint32_t>){return false;};
+  runtime.producer_sampler_limit=32;
+  state.candidates={state.words,{9,10,11,12}};
+  state.reads=0;
+  Check(memo.Materialize(plan, runtime, snapshot, spec, retain) && state.reads==0 &&
+        snapshot.samplers.size()==2 && spec.samplers[0].producer_buffer==0,
+        "multi-candidate domain incorrectly retained a singleton sampler");
   ResourceMemo::SetEnabled(memo_enabled);
 }
 
