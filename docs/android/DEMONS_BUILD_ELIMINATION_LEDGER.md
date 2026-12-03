@@ -6,6 +6,10 @@ Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
 ## APK após a #902 — tabela de 796 DWORDs no buffer nativo
 
+A [CI #903](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/47130298636)
+parou no teste que usa `ReadTable::FindSamplerMirror`. A revisão
+seguinte restaura essa interface sobre a busca de intervalo.
+
 Referência `3a143f0`, captura `110207`. Na #902 a página
 `0x208880000` somou 20,10 ms/flip de espera atribuída a downloads.
 No caso aceito pelo renderer, o buffer do escritor passa inteiro ao

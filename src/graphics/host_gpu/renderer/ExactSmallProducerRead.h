@@ -217,6 +217,9 @@ public:
         if(record.successful_reads!=UINT32_MAX)++record.successful_reads;
         return true;
     }
+    [[nodiscard]] ReadRecord* FindSamplerMirror(uint64_t address) {
+        return FindDescriptor(address, sizeof(ProducerSamplerDomain::Descriptor));
+    }
     [[nodiscard]] ReadRecord* FindDescriptor(uint64_t address, uint64_t bytes) {
         if(!Active())return nullptr;
         for (auto& record : m_entries) {
