@@ -391,7 +391,7 @@ private:
 	std::unique_ptr<MeshEmulationRing>                m_mesh_emulation_ring;
 	std::unique_ptr<MeshEmulationRing>                m_indirect_draw_ring;
 	Buffer* NativeSrtWordSource(uint64_t guest,uint64_t& address);
-    ExactSmallProducer::ReadRecord* CertifiedProducerDescriptor(uint64_t address, bool native_clear,
+    ExactSmallProducer::ReadRecord* CertifiedProducerDescriptor(uint64_t address,
                                                                 const char** failure = nullptr);
 	std::shared_ptr<Buffer> m_native_srt_mixed_buffer;
 	std::vector<std::weak_ptr<const NativeSrtSnapshot>> m_native_srt_mixed_slots;

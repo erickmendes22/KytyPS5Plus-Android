@@ -194,7 +194,7 @@ static void ReportDsCosts(int64_t now) {
         "srt_exact_writer_wait", "unique_image_owner", "memo_completed_reads", "native_srt_snapshots",
         "srt_invariant_guards_elided", "srt_indirect_fills_elided", "srt_clean_page_proofs",
         "srt_counter_gate_admitted", "srt_counter_gate_refused", "srt_batch_comparisons",
-        "srt_batch_parts", "srt_batch_groups", "srt_batch_refused"};
+        "srt_batch_parts", "srt_batch_groups", "srt_batch_refused", "metadata_upload_reused"};
     static_assert(fast_names.size() == static_cast<size_t>(FastPath::Count));
     std::string fast_paths;
     for (size_t i = 0; i < fast_names.size(); ++i)
@@ -232,7 +232,9 @@ WaitCause AttributeWait(Common::PerfStats::Wait caller, WaitCause fallback) {
         case Wait::SemWriteFault: return WaitCause::WriteFault;
         case Wait::SemIndirectArgs: return WaitCause::Indirect;
         case Wait::SemMetadata: return WaitCause::Metadata;
-        case Wait::SemGc: return WaitCause::Gc;
+        case Wait::SemGcBuffer: return WaitCause::GcBuffer;
+        case Wait::SemGcImage: return WaitCause::GcImage;
+        case Wait::SemGcImageChunk: return WaitCause::GcImageChunk;
         case Wait::SemFaultBuffer: return WaitCause::FaultBuffer;
         case Wait::SemSwapchain: return WaitCause::Swapchain;
         case Wait::SemDescriptors: return WaitCause::Descriptors;
@@ -268,7 +270,15 @@ void NoteSrtSlowRead(uint32_t opcode, uint64_t address, uint64_t bytes, uint64_t
     if (elapsed_ns < 1'000'000 || !ProfileSrtDownload(opcode)) return;
     const auto shader = Common::PerfStats::CurrentTraceShader();
     const auto site = CurrentSrtWaitSite();
-    if(site==SrtWaitSite::Scalar && opcode<256u)DemonsSrtHot::ObserveSlowScalar(shader,bytes);
+    using SrtPageUse = DemonsSrtHot::SlowSrtPages::Use;
+    if (site == SrtWaitSite::Scalar && opcode < 256u) {
+        DemonsSrtHot::ObserveSlowScalar(shader, bytes);
+        DemonsSrtHot::slow_srt_pages.Observe(address, bytes);
+    } else if (opcode < 256u && (site == SrtWaitSite::CleanScalar || site == SrtWaitSite::Branch ||
+               site == SrtWaitSite::Descriptor || site == SrtWaitSite::WrittenDescriptor ||
+               site == SrtWaitSite::KeyCount || site == SrtWaitSite::Fill)) {
+        DemonsSrtHot::slow_srt_pages.Observe(address, bytes, SrtPageUse::HostOperand);
+    }
     if(auto* r=DemonsSrtHot::Observe(shader,address,bytes)){
         Log::WriteToConsoleAndLog(fmt::format(
             "[DS_SRT_WRITER] reader={:016x} address=0x{:x} exact_tick={} candidate={:016x} candidate_tick={} begin=0x{:x} size={} ambiguous={}\n",
@@ -396,7 +406,8 @@ WaitSnapshot TakeWaitAttribution() {
 std::string FormatWaitAttribution(const WaitSnapshot& snapshot, double seconds) {
     constexpr std::array families {"timeline", "finish", "priority"};
     constexpr std::array causes {"stream", "mesh_ring", "download", "read_fault", "write_fault",
-        "indirect", "metadata", "gc", "fault_buffer", "swapchain", "descriptors", "flush",
+        "indirect", "metadata", "gc_buffer", "gc_image", "gc_image_chunk",
+        "fault_buffer", "swapchain", "descriptors", "flush",
         "finish", "background_priority", "other"};
     static_assert(families.size() == WaitFamilyCount && causes.size() == WaitCauseCount);
     auto line = fmt::format("[DS_WAIT] dt_s={:.6f} scope=elapsed_calls sampled=0 families_may_overlap=1", seconds);
@@ -407,12 +418,20 @@ std::string FormatWaitAttribution(const WaitSnapshot& snapshot, double seconds) 
     const auto& current = snapshot.families[static_cast<size_t>(WaitFamily::Timeline)].current_tick_submit;
     line += fmt::format(" current_tick_submit_count={} current_tick_submit_ns={}", current.count, current.ns);
     for (size_t family = 0; family < WaitFamilyCount; ++family) {
+        WaitValue gc {};
         for (size_t cause = 0; cause < WaitCauseCount; ++cause) {
             const auto& value = snapshot.families[family].causes[cause];
             if (value.count == 0 && value.ns == 0) continue;
+            if (cause >= static_cast<size_t>(WaitCause::GcBuffer) &&
+                cause <= static_cast<size_t>(WaitCause::GcImageChunk)) {
+                gc.count += value.count;
+                gc.ns += value.ns;
+            }
             line += fmt::format(" {}_{}_count={} {}_{}_ns={}", families[family], causes[cause], value.count,
                 families[family], causes[cause], value.ns);
         }
+        if (gc.count || gc.ns)
+            line += fmt::format(" {}_gc_count={} {}_gc_ns={}", families[family], gc.count, families[family], gc.ns);
     }
     for (size_t op = 0; op < snapshot.downloads_by_opcode.size(); ++op) {
         const auto& bucket = snapshot.downloads_by_opcode[op];

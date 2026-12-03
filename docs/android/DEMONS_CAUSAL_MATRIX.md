@@ -4,6 +4,14 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Após a #901 — coleta, preparação e faixa compartilhada
+
+| Aresta | Evidência | Estado |
+|---|---|---|
+| Retirada de buffers limpos → espera do coletor | O corpo do coletor anterior registra readbacks antes dos itens limpos na mesma lista. O novo corta 128 readbacks do cenário sintético com testemunhas limpas suficientes e conserva a publicação quando faltam candidatos limpos. | DIVERGENCE corrigida no replay. As 46 esperas da #901 não têm subtipo. |
+| Palavras de metadados → upload e índice do descritor | Teste com bytes previstos por uploads independentes, diferenças no conteúdo e troca de tick que reaproveita o índice do anel. | MATCH local em 65.536 solicitações. A frequência do reaproveitamento no aparelho está aberta. |
+| Palavra em `0x208880320` → seleção de recursos → espera da faixa | `0x15` e `0x25` avaliaram a versão da palavra na CPU, na mesma página da matriz do `0x35`. A execução local conserva o resultado nos casos equivalentes e nos casos em que os dois resultados mudam recursos. | INCOMPLETE para esses consumidores no Android. A aquisição já existente inclui os dois códigos guest. |
+
 ## #894 — dependência do descritor de escrita no 0x15
 
 No ZIP `190429`, a sessão Normal da revisão `448676a` forneceu 112 bytes

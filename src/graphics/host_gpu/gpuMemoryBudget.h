@@ -59,6 +59,11 @@ inline constexpr uint64_t        kWrittenChunkBytes = 8 * MiB;
 	return {budget / 100 * 55, budget / 100 * 80, budget / 100 * 92};
 }
 
+[[nodiscard]] constexpr bool CleanRetirementCovers(uint64_t live, uint64_t threshold,
+                                                      uint64_t queued_clean) {
+    return threshold != 0 && live - std::min(live, queued_clean) < threshold;
+}
+
 // PPSA24156: the two Android REASON_LOW_MEMORY sessions (09:54 / 09:58)
 // exhausted shared RAM while creating hundreds of sampled images. Vulkan
 // vmaCreateImage had not yet returned OOM, so the existing allocation-failure

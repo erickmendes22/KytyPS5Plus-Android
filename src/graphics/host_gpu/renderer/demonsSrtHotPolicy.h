@@ -22,8 +22,83 @@ inline void ObserveSlowScalar(uint64_t shader,uint64_t bytes) {
 inline bool ObservedSlowScalar(uint64_t shader) {
     return slow_scalar_consumers.contains(shader);
 }
+// A fallback may publish an entire CPU page. Admit other eligible words on
+// that page before the CPU wait moves to a neighboring dword or shader.
+// This hint conveys no ownership. The native word and CPU proof paths still
+// validate the live mapping, backing publications and current GPU version.
+struct SlowSrtPages {
+    enum class Use : uint8_t { Unseen, ShaderScalar, HostOperand };
+    struct Entry {
+        uint64_t page = 0;
+        Use use = Use::Unseen;
+    };
+
+    static constexpr size_t Slots = 128;
+    static constexpr size_t ProbeCount = 4;
+    static constexpr uint64_t PageSize = 4096;
+    std::array<Entry, Slots> pages{};
+    size_t size = 0;
+
+    static constexpr size_t FirstSlot(uint64_t page) {
+        return ((page >> 12) ^ (page >> 19) ^ (page >> 26)) & (Slots - 1);
+    }
+
+    void Observe(uint64_t address, uint64_t bytes, Use use = Use::ShaderScalar) {
+        if (!address || (address & 3u) || (bytes & 3u) || bytes == 0 || bytes > 64 ||
+            bytes - 1 > UINT64_MAX - address || use == Use::Unseen ||
+            (use == Use::ShaderScalar && bytes != 4)) return;
+        const auto page = address & ~(PageSize - 1);
+        Remember(page, use);
+        const auto end_page = (address + bytes - 1) & ~(PageSize - 1);
+        if (end_page != page) Remember(end_page, use);
+    }
+
+    [[nodiscard]] Use Lookup(uint64_t address) const {
+        const auto page = address & ~(PageSize - 1);
+        if (!page) return Use::Unseen;
+        const auto first = FirstSlot(page);
+        for (size_t probe = 0; probe < ProbeCount; ++probe) {
+            const auto& slot = pages[(first + probe) & (Slots - 1)];
+            if (slot.page == page) return slot.use;
+            if (slot.page == 0) break;
+        }
+        return Use::Unseen;
+    }
+
+    [[nodiscard]] bool Contains(uint64_t address) const {
+        return Lookup(address) != Use::Unseen;
+    }
+
+    // A blocking host operand on this page has demonstrated that deferring
+    // shader leaves alone can move the wait and add a GPU snapshot copy.
+    [[nodiscard]] static constexpr bool CanDefer(Use use, bool observed_shader) {
+        return use != Use::HostOperand && (use == Use::ShaderScalar || observed_shader);
+    }
+
+private:
+    void Remember(uint64_t page, Use use) {
+        if (!page) return;
+        const auto first = FirstSlot(page);
+        for (size_t probe = 0; probe < ProbeCount; ++probe) {
+            auto& slot = pages[(first + probe) & (Slots - 1)];
+            if (slot.page == page) {
+                if (use == Use::HostOperand) slot.use = use;
+                return;
+            }
+            if (slot.page == 0) {
+                slot = {page, use};
+                ++size;
+                return;
+            }
+        }
+    }
+};
+inline thread_local SlowSrtPages slow_srt_pages;
 inline constexpr bool Consumer(uint64_t h){for(auto v:Consumers)if(v==h)return true;return LateScalarConsumer(h);}
 inline constexpr bool ScalarConsumer(uint64_t h){return Consumer(h)&&h!=Consumers[0];}
+inline bool WorthTryingScalarProof(uint64_t shader, uint64_t address) {
+    return ScalarConsumer(shader) || ObservedSlowScalar(shader) || slow_srt_pages.Contains(address);
+}
 inline bool Enabled(){static const bool enabled=[] {const char* v=std::getenv("KYTY_DS_PERF");return v&&std::strcmp(v,"1")==0;}();return enabled;}
 struct Reader {
     uint64_t address=0,writer=0,begin=0,size=0,tick=0;
@@ -175,7 +250,8 @@ inline Reader* Observe(uint64_t shader,uint64_t address,uint64_t bytes){
 }
 inline constexpr bool Producer(uint64_t shader){return shader==0x1cb7de463e98c8d1ull||shader==0x22e0328668b00aa3ull;}
 inline bool WantCode(uint64_t shader) {
-    if (Consumer(shader) || Producer(shader) || shader == DispatchReadShader) return true;
+    if (Consumer(shader) || Producer(shader) || shader == DispatchReadShader ||
+        shader == 0xc32e209b1c986a3bull || shader == 0xb358b44018ddbcafull) return true;
     for (const auto& reader: readers) if (shader && reader.writer == shader) return true;
     return shader && dispatch_binding.writer == shader && dispatch_read_reports < DispatchReadBudget;
 }

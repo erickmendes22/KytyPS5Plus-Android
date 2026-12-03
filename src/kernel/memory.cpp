@@ -15,6 +15,7 @@
 #include "graphics/guest_gpu/graphicsRun.h"
 #include "graphics/host_gpu/renderer/pipelineProbe.h"
 #include "graphics/host_gpu/renderer/demonsIndirectWitness.h"
+#include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/renderer/pipeline/descriptors.h"
 #include "cpu/guestCpu.h"
@@ -1482,6 +1483,13 @@ bool CanCaptureNativeShaderWord(uint64_t guest) {
         IsGpuAddressRange(address,4) && IsMappedRange(guest,4) &&
         GetGpuResources().GetBufferCache().CanCaptureNativeShaderWord(guest);
 }
+bool CanCaptureProfiledSrtLeaf(uint64_t guest) {
+    using namespace Graphics::DemonsSrtHot;
+    const auto address = Kernel::AddressFold::Fold(guest);
+    const auto use = slow_srt_pages.Lookup(address);
+    return SlowSrtPages::CanDefer(use, use == SlowSrtPages::Use::Unseen &&
+        ObservedSlowScalar(Common::PerfStats::CurrentTraceShader())) && CanCaptureNativeShaderWord(guest);
+}
 bool GetProducerSamplerMirror(uint64_t guest, Graphics::ProducerSamplerDomain::Samplers& output) {
     uint64_t address=0;
     return g_gpu_resources && Kernel::AddressFold::FoldSpan(guest,16,&address) &&
@@ -1496,6 +1504,17 @@ std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderWords(
     for(const auto& w:words)if(!CanCaptureNativeShaderWord(w.address))return {};
     if(!g_gpu_resources)return {};
     return GetGpuResources().GetBufferCache().CaptureNativeShaderWords(flat,words);
+}
+
+std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureProfiledShaderWords(
+        std::span<const uint32_t> flat, std::span<const Graphics::NativeSrtWord> words) {
+    using namespace Graphics::DemonsSrtHot;
+    // A later read in the same walk can discover that the CPU needs a page
+    // after an earlier leaf on that page was selected for a GPU copy.
+    if (std::ranges::any_of(words, [](const auto& word) {
+        return slow_srt_pages.Lookup(Kernel::AddressFold::Fold(word.address)) == SlowSrtPages::Use::HostOperand;
+    })) return {};
+    return CaptureNativeShaderWords(flat, words);
 }
 
 bool TryReadCleanBufferBacking(uint64_t vaddr, void* data, uint64_t size) {

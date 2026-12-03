@@ -121,6 +121,45 @@ int main() {
     namespace Clear = Libs::Graphics::DemonsNativeBufferClear;
     namespace Producer = Libs::Graphics::ExactSmallProducer;
     namespace Domain = Libs::Graphics::ProducerSamplerDomain;
+    constexpr uint64_t first_reader = 0x1234567812345678ull;
+    constexpr uint64_t later_reader = 0x2345678923456789ull;
+    assert(!Hot::WorthTryingScalarProof(first_reader, address));
+    assert(!Hot::WorthTryingScalarProof(later_reader, address));
+    Hot::slow_srt_pages.Observe(address, 16);
+    Hot::slow_srt_pages.Observe(address + 1, 4);
+    assert(!Hot::WorthTryingScalarProof(later_reader, address));
+    Hot::slow_srt_pages.Observe(address, 4);
+    assert(Hot::WorthTryingScalarProof(first_reader, address));
+    assert(Hot::WorthTryingScalarProof(later_reader, address));
+    assert(!Hot::ObservedSlowScalar(later_reader)); // this reader never paid for a wait
+    assert(Hot::WorthTryingScalarProof(later_reader, address + 4));
+    using Page = Hot::SlowSrtPages;
+    assert(Page::CanDefer(Hot::slow_srt_pages.Lookup(address + 4), false));
+    assert(!Hot::WorthTryingScalarProof(later_reader, address + Hot::SlowSrtPages::PageSize));
+    assert(Producer::MayReadOrdinary(0x15, 4, Hot::WorthTryingScalarProof(later_reader, address)));
+    assert(!Producer::MayReadOrdinary(0x16, 4, Hot::WorthTryingScalarProof(later_reader, address)));
+    constexpr uint64_t collision_stride = uint64_t{1} << 40;
+    for (uint64_t i = 1; i < Hot::SlowSrtPages::ProbeCount; ++i) {
+        const auto collision = address + i * collision_stride;
+        assert(Hot::SlowSrtPages::FirstSlot(collision) == Hot::SlowSrtPages::FirstSlot(address));
+        Hot::slow_srt_pages.Observe(collision, 4);
+        assert(Hot::WorthTryingScalarProof(later_reader, collision));
+    }
+    const auto full_bucket = address + Hot::SlowSrtPages::ProbeCount * collision_stride;
+    Hot::slow_srt_pages.Observe(full_bucket, 4);
+    assert(!Hot::WorthTryingScalarProof(later_reader, full_bucket));
+    assert(Hot::WorthTryingScalarProof(later_reader, address));
+    Hot::slow_srt_pages.Observe(address + 4, 16, Page::Use::HostOperand);
+    Hot::slow_srt_pages.Observe(address, 4); // A later shader leaf cannot downgrade the CPU dependency.
+    assert(Hot::slow_srt_pages.Lookup(address) == Page::Use::HostOperand);
+    assert(!Page::CanDefer(Hot::slow_srt_pages.Lookup(address), true));
+    assert(Hot::WorthTryingScalarProof(later_reader, address));
+    Page span;
+    const auto next_page = (address & ~(Page::PageSize - 1)) + Page::PageSize;
+    span.Observe(next_page - 4, 8, Page::Use::HostOperand);
+    assert(span.Lookup(next_page - 4) == Page::Use::HostOperand);
+    assert(span.Lookup(next_page) == Page::Use::HostOperand);
+    assert(Page::CanDefer(span.Lookup(next_page + Page::PageSize), true));
     assert(Clear::MatchesCode(Clear::Shader, Clear::Code));
     assert(!Clear::MatchesCode(witness, Clear::Code));
     auto changed = Clear::Code;
@@ -160,6 +199,10 @@ int main() {
     std::ranges::copy(clear_descriptor, record.source.begin() + Clear::FirstWord);
     Clear::Descriptor bound{};
     const auto descriptor_address = record.destination.address + Clear::FirstWord * 4;
+    Hot::slow_srt_pages.Observe(descriptor_address, 4);
+    uint32_t value = 0;
+    assert(Hot::WorthTryingScalarProof(later_reader, descriptor_address));
+    assert(!record.Word(descriptor_address, value)); // two possible producer values still force the fallback
     assert(Clear::WritableCandidate(record, descriptor_address, bound) && bound == clear_descriptor);
     assert(Clear::ScalarAddress(bound[0], bound[1]) == 0x208001000ull);
     assert(!Clear::WritableCandidate(record, descriptor_address - 4, bound));

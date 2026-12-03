@@ -44,7 +44,9 @@ enum class Wait : uint8_t {
 	SemWriteFault,   // ... for a CPU write fault
 	SemIndirectArgs, // ... for indirect dispatch arguments read on the CPU
 	SemMetadata,     // ... for color metadata read on the CPU
-	SemGc,
+	SemGcBuffer,
+	SemGcImage,
+	SemGcImageChunk,
 	SemFaultBuffer,
 	SemSwapchain,
 	SemDescriptors,

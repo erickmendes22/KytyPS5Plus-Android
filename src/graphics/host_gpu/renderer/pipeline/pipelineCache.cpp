@@ -605,11 +605,13 @@ struct PipelineCache::ProgramCache {
                 if(DemonsMixedPixel::Consumer(resource_plan.shader_hash) && !producer_sampler_path) {
                     if(TryMixedNative(runtime))return MatchPermutation<HasCalls>(push_data_cursor);
                 } else if(runtime.read_clean_memory && !resource_plan.srt_native_leaf_slots.empty() &&
-                    DemonsSrtHot::ObservedSlowScalar(resource_plan.shader_hash) &&
                     resource_plan.shader_hash!=DemonsMaterialScalarPolicy::Shader &&
                     !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled()) {
-                    execution.can_native_word=Libs::LibKernel::Memory::CanCaptureNativeShaderWord;
-                    execution.capture_mixed_srt=Libs::LibKernel::Memory::CaptureNativeShaderWords;
+                    if (DemonsSrtHot::slow_srt_pages.size != 0 ||
+                        DemonsSrtHot::ObservedSlowScalar(resource_plan.shader_hash)) {
+                        execution.can_native_word=Libs::LibKernel::Memory::CanCaptureProfiledSrtLeaf;
+                        execution.capture_mixed_srt=Libs::LibKernel::Memory::CaptureProfiledShaderWords;
+                    }
                 }
 				using Output = ShaderRecompiler::IR::ResourceMemo::Output;
 				static const bool retain_output = [] {
@@ -1365,9 +1367,12 @@ struct PipelineCache::ProgramCache {
 			}();
 			const auto opcode = Common::PerfStats::CurrentPm4Opcode();
 			const bool diagnostic = ShaderDump::DsLightingCapture() || DemonsPrelightTrace::Enabled();
-			// Keep direct compute's captured specialization reads (metadata clear policy).
+			// The walker preserves captured specialization reads for these new
+			// opcodes. Other branches can use the unchanged resource-frontier proof.
 			runtime.elide_invariant_guards = elide_guards && !diagnostic &&
-			    (opcode == 0x16u || opcode == 0x2du || opcode == 0x35u);
+			    (opcode == 0x15u || opcode == 0x16u || opcode == 0x25u ||
+			     opcode == 0x2du || opcode == 0x35u);
+			runtime.preserve_guard_specialization_reads = opcode == 0x15u || opcode == 0x25u;
 			if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
 				runtime.skip_uniform_fill = skip_indirect_fill && !diagnostic &&
 				    opcode == 0x16u && input_info.indirect_args_address != 0;

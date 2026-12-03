@@ -140,11 +140,14 @@ void TextureCache::CollectWithinBudget(uint64_t tick, uint64_t used_memory) {
 	                                : std::optional<uint64_t> {};
 	// DS uses a separate clean-only lane. Do not shorten the GPU-written
 	// readback ages or alter the GT emergency policy for this title.
+	uint64_t freed = 0;
 	if (ds_pressure_enabled &&
 	    GpuBudget::DsSampledPressure(used_memory, m_graphics.MemoryBudget(), available)) {
 	    const auto idle_age = GpuBudget::DsSampledIdleAge(*available);
-	    if (tick >= idle_age)
-	        ReclaimDsColdSampled(tick - idle_age, ImageId{}, GpuBudget::kDsReclaimBytes);
+	    if (tick >= idle_age) {
+	        freed = ReclaimDsColdSampled(tick - idle_age, ImageId{}, GpuBudget::kDsReclaimBytes);
+	        if (GpuBudget::CleanRetirementCovers(used_memory, m_trigger_gc_memory, freed)) return;
+	    }
 	}
 	const bool emergency = gt_title && available && *available < 768u * GpuBudget::MiB;
 	const bool critical  = emergency || used_memory >= m_critical_gc_memory;
@@ -180,7 +183,6 @@ void TextureCache::CollectWithinBudget(uint64_t tick, uint64_t used_memory) {
 		return plain.size() == limit;
 	});
 
-	uint64_t freed = 0;
 	for (const auto id: plain) {
 		auto* image = m_slot_images.try_get(id);
 		if (image == nullptr || !image->registered) {
@@ -189,7 +191,7 @@ void TextureCache::CollectWithinBudget(uint64_t tick, uint64_t used_memory) {
 		freed += image->AccountedSize();
 		NoteEviction(*image, false);
 		FreeImage(id);
-		if (used_memory - std::min(freed, used_memory) < m_trigger_gc_memory) {
+		if (GpuBudget::CleanRetirementCovers(used_memory, m_trigger_gc_memory, freed)) {
 			return;
 		}
 	}
@@ -249,7 +251,7 @@ void TextureCache::CollectWithinBudget(uint64_t tick, uint64_t used_memory) {
 	if (!DownloadImageMemory(candidate, false)) return;
 	const auto completion_tick = m_scheduler.CurrentTick();
 	{
-		const Common::PerfStats::ScopedWaitSite wait_site(Common::PerfStats::Wait::SemGc);
+		const Common::PerfStats::ScopedWaitSite wait_site(Common::PerfStats::Wait::SemGcImage);
 		m_scheduler.Wait(completion_tick);
 		m_scheduler.WaitPriorityOperations(completion_tick);
 	}

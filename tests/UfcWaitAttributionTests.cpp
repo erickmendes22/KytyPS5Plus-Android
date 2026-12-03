@@ -64,11 +64,13 @@ void Empty(const WaitSnapshot& snapshot) {
 void Mapping() {
     constexpr std::array waits {Wait::SemStreamBuffer, Wait::SemMeshRing, Wait::SemDownload,
         Wait::SemReadFault, Wait::SemWriteFault, Wait::SemIndirectArgs, Wait::SemMetadata,
-        Wait::SemGc, Wait::SemFaultBuffer, Wait::SemSwapchain, Wait::SemDescriptors,
+        Wait::SemGcBuffer, Wait::SemGcImage, Wait::SemGcImageChunk,
+        Wait::SemFaultBuffer, Wait::SemSwapchain, Wait::SemDescriptors,
         Wait::SemFlush, Wait::SemFinish, Wait::SemPriority, Wait::SemOther};
     constexpr std::array causes {WaitCause::Stream, WaitCause::MeshRing, WaitCause::Download,
         WaitCause::ReadFault, WaitCause::WriteFault, WaitCause::Indirect, WaitCause::Metadata,
-        WaitCause::Gc, WaitCause::FaultBuffer, WaitCause::Swapchain, WaitCause::Descriptors,
+        WaitCause::GcBuffer, WaitCause::GcImage, WaitCause::GcImageChunk,
+        WaitCause::FaultBuffer, WaitCause::Swapchain, WaitCause::Descriptors,
         WaitCause::Flush, WaitCause::Finish, WaitCause::BackgroundPriority, WaitCause::Other};
     for (size_t i = 0; i < waits.size(); ++i) {
         const ScopedWaitSite site(waits[i]);
@@ -126,9 +128,24 @@ void ScopesAndSubsets() {
     Empty(TakeWaitAttribution());
 }
 
+void GcPartition() {
+    Add(Site::TimelineWait, 11, {WaitCause::GcBuffer});
+    Add(Site::TimelineWait, 13, {WaitCause::GcImage});
+    Add(Site::TimelineWait, 17, {WaitCause::GcImageChunk});
+    const auto snapshot = TakeWaitAttribution();
+    Equal(Family(snapshot, WaitFamily::Timeline).Total(), 3, 41, "GC was counted twice");
+    const auto summary = FormatWaitAttribution(snapshot, 1.0);
+    Check(summary.find("timeline_gc_count=3 timeline_gc_ns=41") != std::string::npos,
+          "aggregate GC lost work");
+    Check(summary.find("timeline_gc_buffer_count=1 timeline_gc_buffer_ns=11") != std::string::npos &&
+          summary.find("timeline_gc_image_count=1 timeline_gc_image_ns=13") != std::string::npos &&
+          summary.find("timeline_gc_image_chunk_count=1 timeline_gc_image_chunk_ns=17") != std::string::npos,
+          "GC site split lost work");
+}
+
 void NestedFamilies() {
     {
-        const ScopedWaitSite caller(Wait::SemGc);
+        const ScopedWaitSite caller(Wait::SemGcBuffer);
         Measured finish(Site::Finish, {AttributeWait(CurrentWaitSite(), WaitCause::Finish)});
         const ScopedWaitSite finish_site(Wait::SemFinish);
         FakeClock::Advance(10);
@@ -141,7 +158,7 @@ void NestedFamilies() {
     }
     const auto snapshot = TakeWaitAttribution();
     Equal(Family(snapshot, WaitFamily::Timeline).Total(), 0, 0, "Finish changed legacy Timeline scope");
-    Equal(Cause(snapshot, WaitFamily::Finish, WaitCause::Gc), 1, 37, "Finish lost outer GC cause");
+    Equal(Cause(snapshot, WaitFamily::Finish, WaitCause::GcBuffer), 1, 37, "Finish lost outer GC cause");
     Equal(Cause(snapshot, WaitFamily::Priority, WaitCause::Finish), 1, 20, "priority scope attribution wrong");
     Equal(Family(snapshot, WaitFamily::Priority).current_tick_submit, 0, 0, "priority marked as submit");
     Check(FormatWaitAttribution(snapshot, 1).find("families_may_overlap=1") != std::string::npos,
@@ -278,12 +295,13 @@ int main(int argc, char** argv) {
     Mapping();
     if (disabled) {
         { Measured measured(Site::TimelineWait); measured.NoteCurrentTickSubmit(); FakeClock::Advance(31); }
-        Add(Site::Finish, 99, {WaitCause::Gc});
+        Add(Site::Finish, 99, {WaitCause::GcImage});
         Add(Site::PriorityWait, 77);
         Check(FakeClock::calls == 0, "disabled scope queried the clock");
         Empty(TakeWaitAttribution());
     } else {
         ScopesAndSubsets();
+        GcPartition();
         NestedFamilies();
         ConcurrentCounts();
         { // DS opcode attribution must also work with scalar readback OFF.

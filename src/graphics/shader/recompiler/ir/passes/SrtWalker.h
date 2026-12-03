@@ -88,7 +88,11 @@ struct SrtRuntime {
 	std::shared_ptr<const NativeSrtSnapshot> (*capture_native_srt)(uint64_t, uint64_t) = nullptr;
 	// Independent exact-memo policies; indirect-only host fill is unused.
 	bool elide_invariant_guards = false;
+	bool preserve_guard_specialization_reads = false;
 	bool skip_uniform_fill = false;
+	[[nodiscard]] bool CanElideInvariantGuards(bool capture_reads) const {
+		return elide_invariant_guards && (!preserve_guard_specialization_reads || !capture_reads);
+	}
 	// Optional caller-owned trace of the currently evaluated resource branch.
 	uint32_t* current_resource_branch = nullptr;
 	// Pure mixed-native trial; no placeholders in normal materialization.

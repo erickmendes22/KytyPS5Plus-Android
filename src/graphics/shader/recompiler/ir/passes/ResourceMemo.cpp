@@ -421,7 +421,8 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	// Don't replay a snapshot/validation log made with a different host-only
 	// fill or control-dependency policy (direct and indirect can share a shader).
 	const uint32_t materialize_policy =
-	    (runtime.elide_invariant_guards && !plan.control_flow.empty() ? 1u : 0u) |
+	    (runtime.CanElideInvariantGuards(plan.capture_specialization_reads) &&
+	     !plan.control_flow.empty() ? 1u : 0u) |
 	    (runtime.skip_uniform_fill && plan.uniform_fill.fill.words ? 2u : 0u) |
 	    (base_rebase ? 4u : 0u) | (root_rebase ? 8u : 0u);
 	const ExactMemoKey exact_key {runtime.user_data, runtime.shader_base,

@@ -4,6 +4,18 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Contrato ativo após a #901
+
+Produtor da matriz → versão da página `0x208880000` → matriz do
+`0x35` e predicados da seleção de recursos que leem `0x208880320`
+no `0x25` e no `0x15`. A equivalência de recursos autoriza manter
+a avaliação da condição no shader. A dependência restante da CPU
+preserva a leitura coerente e impede gravar uma cópia extra da página.
+
+A comparação da revisão combinada usa a soma das esperas nos opcodes,
+a timeline total e o tempo por flip. Coleta e preparação do PM4 têm
+controles sintéticos próprios e medidas de referência no [balanço](DEMONS_BUILD_ELIMINATION_LEDGER.md#alteração-combinada-após-a-901).
+
 ## Contrato ativo após a captura #894
 
 `22e0328668b00aa3` → versão de 16 bytes em `0x20ed7ff50`

@@ -27,7 +27,7 @@ void Add(Site site, uint64_t duration_ns);
 // Causes partition each family; different families may be nested and must not
 // be added together. TimelineWait retains Submit/BeginNext when those run.
 enum class WaitCause : uint8_t {
-    Stream, MeshRing, Download, ReadFault, WriteFault, Indirect, Metadata, Gc,
+    Stream, MeshRing, Download, ReadFault, WriteFault, Indirect, Metadata, GcBuffer, GcImage, GcImageChunk,
     FaultBuffer, Swapchain, Descriptors, Flush, Finish, BackgroundPriority, Other, Count
 };
 enum class WaitFamily : uint8_t { Timeline, Finish, Priority, Count };
@@ -144,7 +144,8 @@ enum class FastPath : uint8_t {
     SrtCompletedTry, SrtCompletedWriter, SrtCompletedPageWait,
     SrtCompletedRead, SrtCompletedBytes, SrtCapturedFields, SrtNestedFields, SrtExactWriterWait,
     UniqueImageOwner, MemoCompletedRead, NativeSrtSnapshot,
-    InvariantGuardElided, IndirectFillElided, SrtCleanPageProof, CounterGateAdmitted, CounterGateRefused, SrtBatchComparisons, SrtBatchParts, SrtBatchGroups, SrtBatchRefused, Count
+    InvariantGuardElided, IndirectFillElided, SrtCleanPageProof, CounterGateAdmitted, CounterGateRefused, SrtBatchComparisons, SrtBatchParts, SrtBatchGroups, SrtBatchRefused,
+    MetadataUploadReused, Count
 };
 inline thread_local std::array<uint64_t, static_cast<size_t>(FastPath::Count)> sampled_fast_paths {};
 inline void NoteFastPath(FastPath path, uint64_t count = 1) {

@@ -7,8 +7,10 @@
 // and does not relax any clean-read or strict coherence rule.
 #include "graphics/host_gpu/memoryTracker.h"
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
+#include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/host_gpu/renderer/ExactWriterTickMap.h"
 namespace DemonsMixedPixel = Libs::Graphics::DemonsMixedPixel;
+namespace DemonsSrtHot = Libs::Graphics::DemonsSrtHot;
 #include "graphics/host_gpu/rangeSet.h"
 #include "graphics/host_gpu/renderer/cache/multiLevelPageTable.h"
 #include "kernel/addressFold.h"

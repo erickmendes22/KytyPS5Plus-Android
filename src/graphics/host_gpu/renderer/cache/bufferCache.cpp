@@ -1200,7 +1200,7 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
     // These are the measured shader-resource consumers. Do not alter 0x16's
     // already-proven dispatch path or arbitrary guest fault reads.
     const bool generic = DemonsSrtHot::Enabled() && ExactSmallProducer::MayReadOrdinary(opcode, bytes,
-        DemonsSrtHot::ScalarConsumer(shader) || DemonsSrtHot::ObservedSlowScalar(shader));
+        DemonsSrtHot::WorthTryingScalarProof(shader, address));
     if(!legacy&&!generic)return false;
     auto* record=m_exact_producer_reads.Find(address,4);
     if(!record || bytes>record->destination.bytes-(address-record->destination.address) ||
@@ -1216,7 +1216,7 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
        !(record->mapping==mapping) || !LibKernel::Memory::IsMappedRange(address,bytes))
         return refuse("mapping_or_owner_epoch");
-    if(m_scheduler.HasOutstandingPriorityOperations() || HasPendingBackingPublication(address,bytes) ||
+    if(m_scheduler.HasOutstandingPriorityBackingWrite(address, bytes) || HasPendingBackingPublication(address,bytes) ||
        IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes) ||
        m_texture_cache.HasCachedImageOverlap(address,bytes))
         return refuse("ownership_or_writer");
@@ -1240,7 +1240,7 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
 
 // Validate the current native version against the captured inputs to its writer.
 // This query never reads GPU output bytes, submits work, or waits on the writer.
-ExactSmallProducer::ReadRecord* BufferCache::CertifiedProducerDescriptor(uint64_t address, bool native_clear,
+ExactSmallProducer::ReadRecord* BufferCache::CertifiedProducerDescriptor(uint64_t address,
                                                                          const char** failure) {
     constexpr uint64_t bytes=16;
     const auto refuse = [failure](const char* reason) -> ExactSmallProducer::ReadRecord* {
@@ -1257,9 +1257,7 @@ ExactSmallProducer::ReadRecord* BufferCache::CertifiedProducerDescriptor(uint64_
        !(record->mapping==mapping) || !LibKernel::Memory::IsMappedRange(address,bytes))
         return refuse("descriptor_mapping");
     if(HasPendingBackingPublication(address,bytes)) return refuse("descriptor_buffer_publication");
-    const bool priority_write = native_clear ? m_scheduler.HasOutstandingPriorityBackingWrite(address, bytes)
-                                             : m_scheduler.HasOutstandingPriorityOperations();
-    if(priority_write) return refuse("descriptor_priority_publication");
+    if(m_scheduler.HasOutstandingPriorityBackingWrite(address, bytes)) return refuse("descriptor_priority_publication");
     if(IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes) ||
        m_texture_cache.HasCachedImageOverlap(address,bytes))return refuse("descriptor_owner");
     const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
@@ -1274,7 +1272,7 @@ const char* BufferCache::PrepareNativeDsBufferClear(uint64_t address, uint64_t r
     uint64_t folded = 0;
     if (!Kernel::AddressFold::FoldSpan(address, 16, &folded)) return "descriptor_address";
     const char* failure = nullptr;
-    const auto* record = CertifiedProducerDescriptor(folded, true, &failure);
+    const auto* record = CertifiedProducerDescriptor(folded, &failure);
     if (!record) return failure;
     Descriptor expected{};
     if (!WritableCandidate(*record, folded, expected)) return "descriptor_format";
@@ -1323,7 +1321,7 @@ const char* BufferCache::PrepareNativeDsBufferClear(uint64_t address, uint64_t r
 
 // Prepare the possible Vulkan samplers from the certified writer, as the PC heap path does.
 bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDomain::Samplers& output) {
-    auto* record = CertifiedProducerDescriptor(address, false);
+    auto* record = CertifiedProducerDescriptor(address);
     if (!record) return false;
     const auto mirror=record->SamplerMirror(address);
     output.assign(mirror.begin(),mirror.end());
@@ -1340,7 +1338,7 @@ bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDoma
 uint64_t BufferCache::GetProducerWritableCandidate(uint64_t address, std::array<uint32_t, 4>& expected) {
     uint64_t live_address = 0;
     if (!Kernel::AddressFold::FoldSpan(address, sizeof(expected), &live_address)) return 0;
-    auto* record = CertifiedProducerDescriptor(live_address, true);
+    auto* record = CertifiedProducerDescriptor(live_address);
     if (!record) return 0;
     const auto first = uint32_t((live_address - record->destination.address) / 4);
     const auto words = uint32_t(record->destination.bytes / 4);
@@ -1527,7 +1525,7 @@ Buffer* BufferCache::NativeSrtWordSource(uint64_t guest,uint64_t& address) {
         GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
         m_scheduler.Current().IsInvalid() || (guest&3u) ||
         !Kernel::AddressFold::FoldSpan(guest,4,&address) || !GuestRange{address,4}.Valid() ||
-        m_scheduler.HasOutstandingPriorityOperations() || HasPendingBackingPublication(address,4) ||
+        m_scheduler.HasOutstandingPriorityBackingWrite(address,4) || HasPendingBackingPublication(address,4) ||
         !m_memory_tracker.IsRegionGpuModified(address,4) || IsRegionCpuModified(address,4))return nullptr;
     const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
     if(!id||!*id||IsBufferInvalid(*id))return nullptr;
@@ -1537,7 +1535,7 @@ Buffer* BufferCache::NativeSrtWordSource(uint64_t guest,uint64_t& address) {
     const bool ordered=DemonsMixedPixel::OrderedWriter(shader,writer,current) ||
         DemonsMixedPixel::OrderedObservedNativeWord(
             DemonsSrtHot::Enabled() && shader!=DemonsSrtHot::Consumers[0] &&
-            DemonsSrtHot::ObservedSlowScalar(shader),writer,current);
+            (DemonsSrtHot::ObservedSlowScalar(shader) || DemonsSrtHot::slow_srt_pages.Contains(address)),writer,current);
     if(!source.IsInBounds(address,4)||!m_gpu_modified_ranges.Contains(address,4)||
        !ordered||m_texture_cache.HasCachedImageOverlap(address,4))return nullptr;
     return &source;
@@ -2674,24 +2672,25 @@ void BufferCache::RunGarbageCollector() {
 	                       ? (aggressive ? 128u : 64u)
 	                       : (aggressive ? 64u : 32u);
 
+	static const bool ds_pressure = [] {
+		const char* value = std::getenv("KYTY_DS_MEMORY_PRESSURE");
+		return value && std::strcmp(value, "1") == 0;
+	}();
+	const bool clean_first = ds_pressure && clean_buffers_first && m_budget_mode && aggressive;
+	std::array<BufferId, 128> dirty_candidates;
+	size_t dirty_candidate_count = 0;
+	size_t examined = 0;
 	std::vector<BufferId> dirty_buffers;
 	size_t                retire_count  = 0;
 	uint64_t              retired_bytes = 0;
 	uint64_t              largest_addr  = 0;
 	uint64_t              largest_size  = 0;
-	m_lru_cache.ForEachItemBelow(tick - age, [&](BufferId id) {
+	const auto retire = [&](BufferId id, bool dirty) {
 		auto& buffer = m_slot_buffers[id];
-		EXIT_IF(buffer.is_deleted);
 		retired_bytes += buffer.Size();
 		if (buffer.Size() > largest_size) {
 			largest_size = buffer.Size();
 			largest_addr = buffer.CpuAddress();
-		}
-		m_memory_tracker.ValidateGpuDirtyOwnership(m_gpu_modified_ranges, buffer.CpuAddress(),
-		                                           buffer.Size(), "garbage collection");
-		const bool dirty = m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size());
-		if (dirty && !aggressive) {
-			return false;
 		}
 		if (dirty) {
 			EXIT_NOT_IMPLEMENTED(!DownloadBufferMemory<true>(buffer, buffer.CpuAddress(), buffer.Size()));
@@ -2700,8 +2699,29 @@ void BufferCache::RunGarbageCollector() {
 			m_memory_tracker.UntrackMemory(buffer.CpuAddress(), buffer.Size());
 			DeleteBuffer(id);
 		}
-		return ++retire_count == limit;
+		++retire_count;
+	};
+	m_lru_cache.ForEachItemBelow(tick - age, [&](BufferId id) {
+		auto& buffer = m_slot_buffers[id];
+		EXIT_IF(buffer.is_deleted);
+		m_memory_tracker.ValidateGpuDirtyOwnership(m_gpu_modified_ranges, buffer.CpuAddress(),
+		                                           buffer.Size(), "garbage collection");
+		const bool dirty = m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size());
+		if (dirty && !aggressive) return false;
+		if (dirty && clean_first) {
+			if (dirty_candidate_count < limit) dirty_candidates[dirty_candidate_count++] = id;
+		} else {
+			retire(id, dirty);
+		}
+		return retire_count == limit || (clean_first &&
+		    (++examined >= 2 * limit ||
+		     GpuBudget::CleanRetirementCovers(used_memory, m_critical_gc_memory, retired_bytes)));
 	});
+	if (clean_first &&
+	    !GpuBudget::CleanRetirementCovers(used_memory, m_critical_gc_memory, retired_bytes)) {
+		for (size_t i = 0; i < dirty_candidate_count && retire_count < limit; ++i)
+			retire(dirty_candidates[i], true);
+	}
 	if (retire_count != 0) {
 		// Device-loss diagnostics: which guest buffers the collector retired, and when.
 		static std::atomic_uint32_t s_logged = 0;
@@ -2719,7 +2739,7 @@ void BufferCache::RunGarbageCollector() {
 	}
 
 	// Publish all queued downloads before releasing their tracked pages and owners.
-	const Common::PerfStats::ScopedWaitSite wait_site(Common::PerfStats::Wait::SemGc);
+	const Common::PerfStats::ScopedWaitSite wait_site(Common::PerfStats::Wait::SemGcBuffer);
 	const auto completion_tick = m_scheduler.CurrentTick();
 	m_scheduler.Wait(completion_tick);
 	m_scheduler.WaitPriorityOperations(completion_tick);

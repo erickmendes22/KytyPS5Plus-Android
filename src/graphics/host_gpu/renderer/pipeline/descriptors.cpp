@@ -930,12 +930,25 @@ static vk::Sampler NativeSampler(RenderContext&                       context,
 }
 
 static vk::DescriptorBufferInfo NativeUpload(RenderContext&            context,
-                                             std::span<const uint32_t> data) {
+                                             std::span<const uint32_t> data,
+                                             MetadataUploadReuse& reuse) {
 	EXIT_IF(data.empty());
-	auto& command_buffer = context.GetCommandScheduler().Current();
+	auto& scheduler = context.GetCommandScheduler();
+	auto& command_buffer = scheduler.Current();
 	EXIT_IF(command_buffer.IsInvalid());
-	auto&      buffer = context.GetBufferCache().GetUtilityBuffer(MemoryUsage::Stream);
+	auto& buffer = context.GetBufferCache().GetUtilityBuffer(MemoryUsage::Stream);
+	static const bool exact_srt = [] {
+		const char* value = std::getenv("KYTY_DS_SRT_EXACT");
+		return value && std::strcmp(value, "1") == 0;
+	}();
+	uint64_t reused_offset;
+	if (exact_srt && reuse.Find(scheduler.CurrentTick(), data, reused_offset)) {
+		UfcPerf::NoteFastPath(UfcPerf::FastPath::MetadataUploadReused);
+		return {buffer.Handle(), reused_offset, data.size_bytes()};
+	}
 	const auto offset = buffer.Copy(data.data(), data.size_bytes(), 256);
+	// A ring wrap can submit during Copy. Record the allocation's final tick.
+	if (exact_srt) reuse.Remember(scheduler.CurrentTick(), data, offset);
 	return {buffer.Handle(), offset, data.size_bytes()};
 }
 
@@ -1451,7 +1464,8 @@ void RenderExecutor::RebindBuffers(PreparedBindings& prepared) {
             const auto& copy = *snapshot.native_srt;
             prepared.flattened_srt = vk::DescriptorBufferInfo{copy.buffer->Handle(), copy.offset, copy.bytes};
         } else if (prepared.bindless_patches.empty()) {
-            prepared.flattened_srt = NativeUpload(m_context, snapshot.flattened_srt);
+            prepared.flattened_srt = NativeUpload(m_context, snapshot.flattened_srt,
+                                                   prepared.flattened_srt_upload);
         } else {
             m_bindless_srt.assign(snapshot.flattened_srt.begin(), snapshot.flattened_srt.end());
             for (const auto& patch: prepared.bindless_patches) {
@@ -1461,11 +1475,13 @@ void RenderExecutor::RebindBuffers(PreparedBindings& prepared) {
                 m_bindless_srt[patch.mapping_offset] = patch.region;
                 m_bindless_srt[patch.mapping_offset + 1u] = patch.count;
             }
-            prepared.flattened_srt = NativeUpload(m_context, m_bindless_srt);
+            prepared.flattened_srt = NativeUpload(m_context, m_bindless_srt,
+                                                   prepared.flattened_srt_upload);
         }
 	}
 	if (layout.descriptor_counts[static_cast<size_t>(BindingKind::ShaderData)] != 0) {
-		prepared.shader_data_buffer = NativeUpload(m_context, prepared.shader_data);
+		prepared.shader_data_buffer = NativeUpload(m_context, prepared.shader_data,
+		                                           prepared.shader_data_upload);
 	}
 }
 

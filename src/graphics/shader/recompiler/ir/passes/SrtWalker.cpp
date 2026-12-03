@@ -2622,7 +2622,9 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 	    m_program.sources_outside_blocks.size() == m_program.descriptor_sources.size()) {
 		if (!m_scratch.serial_path) m_scratch.serial_path = std::make_unique<SrtPathReplay>();
 		auto& path = *m_scratch.serial_path;
-		if (m_runtime.elide_invariant_guards && !path.invariant_guards_compiled) {
+		const bool elide_guards =
+		    m_runtime.CanElideInvariantGuards(m_program.capture_specialization_reads);
+		if (elide_guards && !path.invariant_guards_compiled) {
 			path.invariant_guards = CompileInvariantSrtGuards(m_program.control_flow);
 			// The captured 24-block dbdf plan has 11 guards. Exhaustive offline
 			// replay found only the three guards already proven by the frontier.
@@ -2632,7 +2634,7 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 			// The two choices reach identical resource-bearing blocks and slots.
 			// Phi fixed points and PC relight were excluded by the enclosing guard.
 			// The guest shader still evaluates and executes its actual condition.
-			if (m_runtime.elide_invariant_guards && !path.invariant_guards.empty() &&
+			if (elide_guards && !path.invariant_guards.empty() &&
 			    path.invariant_guards[index]) {
 				::Libs::Graphics::UfcPerf::NoteFastPath(::Libs::Graphics::UfcPerf::FastPath::InvariantGuardElided);
 				return 0;

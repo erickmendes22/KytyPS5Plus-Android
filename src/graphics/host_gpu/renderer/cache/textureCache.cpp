@@ -3328,7 +3328,7 @@ bool TextureCache::DownloadImageMemoryChunk(ImageId id, uint64_t capacity) {
 	}, window.data.address, window.data.size);
 	const auto completion_tick = m_scheduler.CurrentTick();
 	{
-		const Common::PerfStats::ScopedWaitSite wait_site(Common::PerfStats::Wait::SemGc);
+		const Common::PerfStats::ScopedWaitSite wait_site(Common::PerfStats::Wait::SemGcImageChunk);
 		m_scheduler.Wait(completion_tick);
 		m_scheduler.WaitPriorityOperations(completion_tick);
 	}

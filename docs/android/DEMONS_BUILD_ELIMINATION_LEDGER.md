@@ -4,6 +4,47 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Alteração combinada após a #901
+
+| Comparação nas seis janelas finais | #896 | #900 | #901 |
+|---|---:|---:|---:|
+| ms por flip | 211,03 | 220,55 | 219,26 |
+| CPU ativa do PM4, ms por flip | 166,01 | 171,54 | 168,73 |
+| Timeline total, ms por flip | 37,14 | 38,36 | 38,45 |
+| Downloads, ms por flip | 29,41 | 27,64 | 25,00 |
+| Coletor de memória, ms por flip | 0,10 | 0,19 | 7,60 |
+
+- **Coleta.** No modo de pressão de Demon's Souls, o coletor de buffers
+  prioriza recuperação limpa no mesmo LRU, limite, idade e orçamento.
+  Os readbacks restantes preservam a publicação seguida de retirada
+  de propriedade. Imagens limpas recuperadas no início do passo entram
+  na conta usada antes de escolher readbacks. O total de GC é preservado
+  e passa a informar também cada um dos três caminhos.
+- **PM4.** Os uploads de dados do shader e de SRT já resolvida podem
+  reaproveitar o trecho do stream somente com todos os DWORDs iguais no
+  mesmo tick. A preparação de descritores e a verificação dos recursos
+  continuam precedendo a comparação. Em 65.536 solicitações sintéticas
+  com repetições, foram 19.330 cópias, com 6.339.585 palavras verificadas.
+- **Faixa compartilhada.** A #901 atribui 20,59 ms por flip à página
+  `0x208880000`. Ela contém a matriz usada no `0x35` e o operando da
+  seleção de recursos no `0x25` e no `0x15`. A prova já existente de
+  equivalência alcança os dois opcodes novos se o plano não captura
+  leituras de especialização. A cópia de folhas nativas também verifica
+  se leitores da CPU precisam da mesma página antes de criar o trabalho.
+
+O teste direto dos dois corpos do coletor, com o LRU de produção e
+escritor/driver simulados, passou de 128 readbacks e uma espera para
+zero readbacks e zero esperas quando os buffers limpos cobriam a
+pressão. Os controles de RAM abaixo da faixa, regiões recentes e
+memória limpa insuficiente preservaram seus resultados.
+GCC e Clang passaram 312.000 comparações da prova de fluxo, incluindo
+ramificações com recursos diferentes, e os controles de colisão,
+publicação e mudança de leitor. A captura da #901 identifica os
+consumidores de `0x208880320` pelos hashes `c32e209b1c986a3b` e
+`b358b44018ddbcaf`; os respectivos códigos entram na aquisição
+limitada existente. Nenhum corte em gameplay foi medido na revisão
+combinada.
+
 ## APK de aquisição do V# inteiro após a #894
 
 - Captura anterior `190429`. Os quatro casos do 0x15 forneciam o primeiro
