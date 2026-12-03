@@ -1520,8 +1520,14 @@ bool CanCaptureProfiledSrtLeaf(uint64_t guest) {
     using namespace Graphics::DemonsSrtHot;
     const auto address = Kernel::AddressFold::Fold(guest);
     const auto use = slow_srt_pages.Lookup(address);
-    return SlowSrtPages::CanDefer(use, use == SlowSrtPages::Use::Unseen &&
-        ObservedSlowScalar(Common::PerfStats::CurrentTraceShader())) && CanCaptureNativeShaderWord(guest);
+    const bool observed = ObservedSlowScalar(Common::PerfStats::CurrentTraceShader());
+    // A host operand elsewhere on this page is not a CPU use of this
+    // independently classified shader-only leaf. Preserve a genuinely
+    // ambiguous producer word by the existing ordered native copy path.
+    const bool ambiguous_leaf = use == SlowSrtPages::Use::HostOperand && observed &&
+        g_gpu_resources && GetGpuResources().GetBufferCache().HasAmbiguousProducerWord(address);
+    return (SlowSrtPages::CanDefer(use, use == SlowSrtPages::Use::Unseen && observed) ||
+            ambiguous_leaf) && CanCaptureNativeShaderWord(guest);
 }
 bool GetProducerSamplerMirror(uint64_t guest, Graphics::ProducerSamplerDomain::Samplers& output) {
     uint64_t address=0;

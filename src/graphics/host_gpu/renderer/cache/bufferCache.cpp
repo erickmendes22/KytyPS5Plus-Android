@@ -1225,6 +1225,12 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
             "[DS_EXACT_PRODUCER_READ] admitted=0 shader={:016x} count={} reason={}\n",shader,n,reason));
         return false;
     };
+    // The candidate's arithmetic can refuse without taking any mapping,
+    // image, publication or writer locks. No result is exposed until all
+    // existing ownership checks succeed. A stale candidate can only refuse.
+    std::array<uint32_t,4> values{};
+    if(!ExactSmallProducer::ReadTable::PrepareRange(*record,address,std::span(values).first(bytes/4)))
+        return refuse("candidate_arithmetic");
     if(!RefreshProducerMapping(record->destination.address, record->destination.bytes, record->mapping) ||
        !LibKernel::Memory::IsMappedRange(address,bytes))
         return refuse("mapping_or_owner_epoch");
@@ -1237,10 +1243,7 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
     const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
     if(!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(address,bytes))
         return refuse("native_owner");
-    std::array<uint32_t,4> values{};
-    if(!(generic ? m_exact_producer_reads.ReadRange(*record,address,std::span(values).first(bytes/4))
-                  : m_exact_producer_reads.Read(*record,shader,address,std::span(values).first(bytes/4))))
-        return refuse("arithmetic");
+    ExactSmallProducer::ReadTable::CountRead(*record);
     std::memcpy(data,values.data(),bytes);
     static thread_local uint64_t count=0;
     const auto n=++count;
@@ -1587,6 +1590,13 @@ bool BufferCache::CanPreserveDeferredBuffer(uint64_t guest,uint64_t size) {
        m_texture_cache.HasCachedImageOverlap(address,size))return false;
     const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
     return id&&*id&&!IsBufferInvalid(*id)&&m_slot_buffers[*id].IsInBounds(address,size);
+}
+bool BufferCache::HasAmbiguousProducerWord(uint64_t address) {
+    // Hint only. The native copy still proves mapping, current ownership,
+    // writer order and lack of pending publication through its normal path.
+    const auto* record = m_exact_producer_reads.Find(address, 4);
+    uint32_t ignored = 0;
+    return record && !record->Word(address, ignored);
 }
 bool BufferCache::CanCaptureNativeShaderWord(uint64_t guest) {
     uint64_t address=0;return NativeSrtWordSource(guest,address)!=nullptr;

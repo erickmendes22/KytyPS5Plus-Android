@@ -101,6 +101,7 @@ public:
     [[nodiscard]] bool GetProducerSamplerMirror(uint64_t address, ProducerSamplerDomain::Samplers& output);
     [[nodiscard]] bool GetLiveScalarTable(uint64_t address, uint64_t bytes, ProducerSamplerDomain::LiveTable& table);
     [[nodiscard]] bool HasLiveScalarTable() const { return m_live_scalar_tables.Active(); }
+    [[nodiscard]] bool HasAmbiguousProducerWord(uint64_t address);
     [[nodiscard]] ProducerSamplerDomain::LiveTableRanges LiveScalarRanges(ExactSmallProducer::MappingStamp mapping);
     [[nodiscard]] uint64_t GetProducerWritableCandidate(uint64_t address, std::array<uint32_t, 4>& expected);
     [[nodiscard]] const char* PrepareNativeDsBufferClear(uint64_t address, uint64_t root, uint64_t counts,

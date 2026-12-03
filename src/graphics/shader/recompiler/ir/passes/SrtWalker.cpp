@@ -2431,7 +2431,7 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 		auto& evaluator = clean ? *m_clean_evaluator : *this;
 		const ScopedSpecializationSite site(clean ? "srt-clean" : "srt");
 		if (read.flat_offset >= flat.size()) return false;
-        if (m_runtime.live_srt &&
+        if (!clean && m_runtime.live_srt &&
             slot < m_program.srt_native_leaf_slots.size() && m_program.srt_native_leaf_slots[slot]) {
             const auto direct = slot < m_program.srt_direct_reads.size() &&
                                  m_program.srt_direct_reads[slot].inst
@@ -2448,6 +2448,10 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
                     live.table = candidate;
             }
             if (resolved && live.table.Contains(address, sizeof(uint32_t))) {
+                if (direct.user_pair != UINT32_MAX) {
+                    NoteUserDataRead(direct.user_pair);
+                    NoteUserDataRead(direct.user_pair + 1u);
+                }
                 if (live.slots.empty()) live.slots.assign(m_program.srt_reads.size(), UINT32_MAX);
                 if (read.flat_offset >= live.slots.size()) return false;
                 if (t_read_log && !m_runtime.retained_live_scalar)

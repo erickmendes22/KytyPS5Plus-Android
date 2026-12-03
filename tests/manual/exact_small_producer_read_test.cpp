@@ -190,6 +190,45 @@ int main() {
     src.fill(9);assert(table.Arm(shape,src,params,{1,2},6,2));
     rec=table.FindSamplerMirror(dest+160);assert(rec&&rec->SamplerMirror(dest+160)[0][0]==9);
     table.Invalidate(dest,720);assert(!table.Active());
+    // A new writer is not new descriptor input when all source words and the
+    // period agree. Changed inputs must invalidate the pure sampler domain.
+    for (uint32_t words : {180u, 796u}) {
+        auto regs = sgprs;
+        regs[2] = regs[6] = words;
+        const auto current = Describe(regs, (words+63)/64);
+        std::array<uint32_t, MaxWords> input{};
+        std::fill_n(input.begin(), words, 13u);
+        auto arguments = std::array{words, words, 0u, 0u};
+        const auto addr = current.destination.address + 80*4;
+        ReadTable cache;
+        assert(cache.Arm(current,std::span(input).first(words),arguments,{1,2},10,1));
+        auto* entry = cache.FindSamplerMirror(addr);
+        const auto expected = entry->SamplerMirror(addr).front();
+        const auto* saved = entry->SamplerMirror(addr).data();
+        assert(cache.Arm(current,std::span(input).first(words),arguments,{1,2},11,2));
+        entry = cache.FindSamplerMirror(addr);
+        assert(entry->writer == 11 && entry->unregister_epoch == 2 &&
+               entry->SamplerMirror(addr).data() == saved);
+        assert(entry->SamplerMirror(addr).front() == expected);
+        std::array<uint32_t,4> candidate{};
+        assert(ReadTable::PrepareRange(*entry, addr, candidate));
+        assert(entry->successful_reads == 0);
+        ReadTable::CountRead(*entry);
+        assert(entry->successful_reads == 1);
+        if (words == 796) {
+            std::array<uint32_t,1> rejected{0xdeadbeefu};
+            assert(!ReadTable::PrepareRange(*entry,current.destination.address+640*4,rejected));
+            assert(rejected[0] == 0xdeadbeefu && entry->successful_reads == 1);
+        }
+        std::fill_n(input.begin(), words, 17u);
+        assert(cache.Arm(current,std::span(input).first(words),arguments,{1,2},12,2));
+        entry = cache.FindSamplerMirror(addr);
+        assert(entry->sampler_mirrors.empty() && entry->successful_reads == 0);
+        assert(entry->SamplerMirror(addr).front()[0] == 17u);
+        --arguments[1];
+        assert(cache.Arm(current,std::span(input).first(words),arguments,{1,2},13,2));
+        assert(cache.FindSamplerMirror(addr)->sampler_mirrors.empty());
+    }
     std::printf("periods=179 word_cases=%llu accepted=%llu refused=%llu distinct=%llu uniform=%llu seed_checks=%llu\n",
         (unsigned long long)checked,(unsigned long long)accepted,(unsigned long long)refused,
         (unsigned long long)unique,(unsigned long long)uniform,(unsigned long long)seed_checks);

@@ -235,15 +235,25 @@ public:
                 --m_active;
             }
         }
-        auto slot = std::ranges::find(m_entries, uint64_t{0}, &ReadRecord::writer);
+        // Preserve pure candidate domains across new writer versions only when
+        // their complete source bytes and period are identical. Prefer the
+        // same retired destination slot; never evict another active writer.
+        auto slot = std::ranges::find_if(m_entries, [&](const ReadRecord& r) {
+            return !r.writer && r.destination.address == shape.destination.address &&
+                   r.destination.bytes == shape.destination.bytes;
+        });
+        if (slot == m_entries.end()) slot = std::ranges::find(m_entries, uint64_t{0}, &ReadRecord::writer);
         if (slot == m_entries.end()) return false;
         auto& r = *slot;
+        const bool identical = r.destination.bytes == shape.destination.bytes &&
+            r.proof.period == proof.period && std::equal(source.begin(), source.end(), r.source.begin());
         ++m_active;
         r.destination=shape.destination;r.mapping=mapping;r.writer=writer;r.unregister_epoch=unregister_epoch;
         r.proof=proof;r.successful_reads=0;
-        std::copy(source.begin(),source.end(),r.source.begin());
-        // Only materialize mirrors for actually consumed S# descriptors.
-        r.sampler_mirrors.clear();
+        if (!identical) {
+            std::copy(source.begin(),source.end(),r.source.begin());
+            r.sampler_mirrors.clear();
+        }
         return true;
     }
     template<class Refresh>
@@ -266,14 +276,21 @@ public:
     }
     // Producer identity and ownership are checked by BufferCache. Here every
     // requested DWORD must have one value for the complete reciprocal envelope.
-    [[nodiscard]] bool ReadRange(ReadRecord& record,uint64_t address,std::span<uint32_t> output) {
+    [[nodiscard]] static bool PrepareRange(const ReadRecord& record,uint64_t address,std::span<uint32_t> output) {
         if(output.empty() || output.size()>4 || !record.Covers(address,4) ||
            output.size_bytes()>record.destination.bytes-(address-record.destination.address))return false;
         std::array<uint32_t,4> values{};
         for(size_t i=0;i<output.size();++i)
             if(!record.Word(address+4*i,values[i]))return false;
         std::copy_n(values.begin(),output.size(),output.begin());
+        return true;
+    }
+    static void CountRead(ReadRecord& record) {
         if(record.successful_reads!=UINT32_MAX)++record.successful_reads;
+    }
+    [[nodiscard]] bool ReadRange(ReadRecord& record,uint64_t address,std::span<uint32_t> output) {
+        if (!PrepareRange(record, address, output)) return false;
+        CountRead(record);
         return true;
     }
     [[nodiscard]] ReadRecord* FindSamplerMirror(uint64_t address) {

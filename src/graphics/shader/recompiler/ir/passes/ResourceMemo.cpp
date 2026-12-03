@@ -472,7 +472,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	}
 	// The projected-key contract guarantees stable, caller-owned SGPRs.
 	// Do not combine this proof with either address-rebasing policy.
-	const bool observed_mode = observed_user_data && exact && !root_rebase && !base_rebase &&
+	const bool observed_mode = observed_user_data && exact && !producer_memo && !root_rebase && !base_rebase &&
 	    runtime.project_exact_user_data && runtime.read_memory && runtime.mapped &&
 	    runtime.user_data.size() < 64 && !runtime.native_words &&
 	    !runtime.current_resource_branch && plan.resource_tracking_complete &&
