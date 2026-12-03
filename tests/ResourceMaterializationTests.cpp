@@ -2880,6 +2880,29 @@ static void TestWholeLiveProducerTable() {
         .SetFlags(MemoryFlags{.index = uint32_t(program.memory_info.size())});
     program.memory_info.push_back(info);
   }
+  // A V# must follow the same joint GPU selection as T#/S#.
+  DescriptorSource buffer_descriptor;
+  buffer_descriptor.dword_count = 4;
+  for (uint32_t word = 0; word < 4; ++word)
+    buffer_descriptor.dwords[word] = append_word(entry, 48 + word);
+  program.descriptor_sources.push_back(buffer_descriptor);
+  program.info.buffers.push_back({.source = 3, .read = true, .vector_access = true});
+  auto& v_handle = entry.AppendNewInst(ValueOpcode::GetBufferResource,
+      {buffer_descriptor.dwords[0], buffer_descriptor.dwords[1],
+       buffer_descriptor.dwords[2], buffer_descriptor.dwords[3]});
+  MemoryInfo v_memory{};
+  v_memory.kind = ResourceKind::Buffer;
+  v_memory.resource = 0;
+  entry.AppendNewInst(ValueOpcode::LoadBufferU32,
+      {Value(&v_handle), Value(0u), Value(0u), Value(0u), Value(true)})
+      .SetFlags(MemoryFlags{.index = uint32_t(program.memory_info.size())});
+  program.memory_info.push_back(v_memory);
+  // Exercise every DWORD, not only a hand-picked matrix or descriptor.
+  for (uint32_t word = 0; word < table_words; ++word) {
+    if (word == 196 || (word >= 160 && word < 164) ||
+        (word >= 48 && word < 52) || (word >= 760 && word < 776)) continue;
+    append_word(entry, word);
+  }
   auto plan = ExtractResourcePlan(program);
   Check(!plan.control_flow.empty(), "fixture must have a significant resource branch");
 
@@ -2919,6 +2942,11 @@ static void TestWholeLiveProducerTable() {
   runtime.live_image_limit = 8;
   runtime.producer_sampler_limit = 8;
   runtime.get_producer_sampler_mirror = +[](uint64_t address, ProducerSamplerDomain::Samplers& values) {
+    if (address == table + 48 * 4) {
+      values = {{0x400000, 0x00040002, 32, 0x00014004},
+                {0x500000, 0x00040002, 64, 0x00014004}};
+      return true;
+    }
     Check(address == table + 160 * 4, "wrong sampler address");
     values = {{1, 2, 3, 4}, {5, 6, 7, 8}};
     return true;
@@ -2928,13 +2956,19 @@ static void TestWholeLiveProducerTable() {
   ResourceSpecialization spec;
   Check(MaterializeLiveProducerTable(plan, runtime, snapshot, spec),
         "whole live table did not materialize");
-  Check(state.host_reads == 0 && state.mirror_reads == 2 && spec.live_srt_buffer == 0 &&
-            spec.live_srt_words.size() == 21 && spec.live_srt_words.front() == 196,
+  Check(state.host_reads == 0 && state.mirror_reads == 2 && spec.live_srt_buffer == 2 &&
+            spec.live_srt_words.size() == table_words && spec.live_srt_words.front() == 196,
         "table passed to a CPU reader or branch failed to retain both resources");
-  Check(snapshot.buffers.size() == 1 && snapshot.buffers[0].dwords[2] == table_words &&
+  auto covered = spec.live_srt_words;
+  std::ranges::sort(covered);
+  for (uint32_t word = 0; word < table_words; ++word)
+    Check(covered[word] == word, "table DWORD omitted from the GPU route");
+  Check(snapshot.buffers.size() == 3 && snapshot.buffers[2].dwords[2] == table_words &&
+            spec.buffers[0].live_srt_word == 48 && spec.buffers[0].indirect_root == 0 &&
+            spec.buffers[1].indirect_root == 0 &&
             snapshot.images.size() == 4 && spec.images[0].live_srt_word == 760 &&
             spec.images[1].live_srt_word == 768 && spec.samplers[0].producer_word == 160 &&
-            spec.samplers[0].producer_buffer == 0 && snapshot.samplers.size() == 2,
+            spec.samplers[0].producer_buffer == 2 && snapshot.samplers.size() == 2,
         "live table, texture or sampler candidates lost");
   state = {.stale = true};
   Check(!MaterializeLiveProducerTable(plan, runtime, snapshot, spec) && state.host_reads == 0,

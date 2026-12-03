@@ -347,6 +347,31 @@ uint32_t SelectGuardedLoad(EmitterState& state, uint32_t valid, uint32_t index, 
 	              load(Select(state, TypeU32(state), valid, index, zero)), zero);
 }
 
+// Select the V# actually written by the guest producer. The final
+// alternative is the complement in the exhaustive joint domain.
+uint32_t EmitLiveBufferIndex(EmitterState& state, const IR::BufferResource& buffer) {
+    std::array<uint32_t, 4> actual{};
+    for (uint32_t word = 0; word < actual.size(); ++word)
+        actual[word] = LoadProducerSamplerWord(state, state.program.info.live_srt_buffer,
+                                              buffer.live_srt_word + word);
+    const auto count = static_cast<uint32_t>(buffer.indirect_resources.size());
+    auto selected = ConstantU32(state, count - 1);
+    for (uint32_t candidate = 0; candidate + 1 < count; ++candidate) {
+        auto equal = ConstantBool(state, true);
+        for (uint32_t word = 0; word < actual.size(); ++word) {
+            const auto pointer = state.builder.AllocateId();
+            state.builder.AddFunction(spv::OpAccessChain, TypeStorageBufferElementPointer(state),
+                pointer, state.flattened_srt_variable, ConstantU32(state, 0),
+                ConstantU32(state, buffer.indirect_mapping_offset + 4 * candidate + word));
+            const auto expected = EmitNative<spv::OpLoad, IR::Type::U32>(state, pointer);
+            equal = Binary(state, spv::OpLogicalAnd, TypeBool(state), equal,
+                           Binary(state, spv::OpIEqual, TypeBool(state), actual[word], expected));
+        }
+        selected = Select(state, TypeU32(state), equal, ConstantU32(state, candidate), selected);
+    }
+    return selected;
+}
+
 template <typename Fn>
 auto EmitBufferAccess(ValueEmitContext& ctx, const IR::Inst& inst, IR::MemoryInfo mem,
                       uint32_t components, Fn&& emit) {
@@ -372,6 +397,12 @@ auto EmitBufferAccess(ValueEmitContext& ctx, const IR::Inst& inst, IR::MemoryInf
 	}
 	const auto root_resource = mem.resource;
 	const auto& buffer = state.program.info.buffers[root_resource];
+    if (buffer.live_srt_word != UINT32_MAX) {
+        const auto selected = EmitLiveBufferIndex(state, buffer);
+        return EmitIndexSwitch(state, selected, buffer.indirect_resources.size(),
+            has_result ? TypeU32Composite(state, components) : 0u,
+            [&](uint32_t ordinal) { return access(buffer.indirect_resources[ordinal]); });
+    }
 	const auto& handle = *inst.Arg(0).ResolveInstruction();
 	const auto selected = ctx.Arg(handle, 0);
 	const auto representative = SharedIndirectBufferResource(state, root_resource);
@@ -1968,40 +1999,51 @@ void EmitReadConstBuffer(ValueEmitContext& ctx, const IR::Inst& inst) {
 		ctx.Define(inst, LoadIndirectScalarBuffer(ctx, inst));
 		return;
 	}
-	if (mem.kind == IR::ResourceKind::ScalarBuffer &&
-	    ctx.state.program.info.buffers.at(mem.resource).uniform) {
-		ctx.Define(inst, LoadUniformConstant(ctx, inst, mem));
-		return;
-	}
-	auto& state        = ctx.state;
-	mem.kind           = IR::ResourceKind::ScalarBuffer;
-	const auto offset = inst.Arg(1).Resolve();
-	// Match the indirect scalar BDA path and the host SRT walker:
-	// (dynamic byte offset + instruction immediate) is aligned once.
-	// Separate >>2 operations discard carries between low two bits.
-	const auto combined = offset.IsImmediate()
-	    ? ConstantU32(state, offset.U32() + mem.offset)
-	    : Binary(state, spv::OpIAdd, TypeU32(state), ctx.Arg(inst, 1),
-	             ConstantU32(state, mem.offset));
-	auto index = offset.IsImmediate()
-	    ? ConstantU32(state, (offset.U32() + mem.offset) >> 2u)
-	    : Binary(state, spv::OpShiftRightLogical, TypeU32(state),
-	             combined, ConstantU32(state, 2));
-	const auto access    = PrepareMemoryResourceAccess(state, mem);
-	// Scalar buffer addressing aligns the base and each offset independently.
-	const auto element = Binary(
-	    state, spv::OpIAdd, TypeU32(state), index,
-	    Binary(state, spv::OpShiftRightLogical, TypeU32(state), access.byte_offset, ConstantU32(state, 2)));
-	const auto condition = EmitMemoryElementInBounds(state, access, element);
-	ctx.Define(inst, EmitValueOrZeroIfCondition(state, condition, [&]() {
-		           return EmitNative<spv::OpLoad, IR::Type::U32>(
-		               state, EmitMemoryElementPointer(state, access, element));
-	           }));
+    auto& state = ctx.state;
+    const auto& root = state.program.info.buffers.at(mem.resource);
+    const auto read = [&](IR::MemoryInfo mem) -> uint32_t {
+    	if (mem.kind == IR::ResourceKind::ScalarBuffer &&
+    	    ctx.state.program.info.buffers.at(mem.resource).uniform) {
+    		return LoadUniformConstant(ctx, inst, mem);
+    	}
+    	auto& state        = ctx.state;
+    	mem.kind           = IR::ResourceKind::ScalarBuffer;
+    	const auto offset = inst.Arg(1).Resolve();
+    	// Match the indirect scalar BDA path and the host SRT walker:
+    	// (dynamic byte offset + instruction immediate) is aligned once.
+    	// Separate >>2 operations discard carries between low two bits.
+    	const auto combined = offset.IsImmediate()
+    	    ? ConstantU32(state, offset.U32() + mem.offset)
+    	    : Binary(state, spv::OpIAdd, TypeU32(state), ctx.Arg(inst, 1),
+    	             ConstantU32(state, mem.offset));
+    	auto index = offset.IsImmediate()
+    	    ? ConstantU32(state, (offset.U32() + mem.offset) >> 2u)
+    	    : Binary(state, spv::OpShiftRightLogical, TypeU32(state),
+    	             combined, ConstantU32(state, 2));
+    	const auto access    = PrepareMemoryResourceAccess(state, mem);
+    	// Scalar buffer addressing aligns the base and each offset independently.
+    	const auto element = Binary(
+    	    state, spv::OpIAdd, TypeU32(state), index,
+    	    Binary(state, spv::OpShiftRightLogical, TypeU32(state), access.byte_offset, ConstantU32(state, 2)));
+    	const auto condition = EmitMemoryElementInBounds(state, access, element);
+    	return EmitValueOrZeroIfCondition(state, condition, [&]() {
+    		           return EmitNative<spv::OpLoad, IR::Type::U32>(
+    		               state, EmitMemoryElementPointer(state, access, element));
+    	           });
+    };
+    if (root.indirect_root == mem.resource && root.live_srt_word != UINT32_MAX) {
+        const auto selected = EmitLiveBufferIndex(state, root);
+        ctx.Define(inst, EmitIndexSwitch(state, selected, root.indirect_resources.size(), TypeU32(state),
+            [&](uint32_t ordinal) { auto chosen = mem; chosen.resource = root.indirect_resources[ordinal]; return read(chosen); }));
+    } else {
+        ctx.Define(inst, read(mem));
+    }
 }
 
 uint32_t EmitGetBufferResourceIndex(ValueEmitContext& ctx, const IR::Inst& inst) {
 	const auto& buffer = ctx.state.program.info.buffers.at(inst.Flags<uint32_t>());
 	if (buffer.indirect_resources.empty()) return ConstantU32(ctx.state, 0u);
+    if (buffer.live_srt_word != UINT32_MAX) return EmitLiveBufferIndex(ctx.state, buffer);
 	return EmitIndirectResourceIndex(ctx.state, ctx.Arg(inst, 0), buffer.indirect_mapping_offset,
 	                                 buffer.indirect_search_iterations, UINT32_MAX);
 }

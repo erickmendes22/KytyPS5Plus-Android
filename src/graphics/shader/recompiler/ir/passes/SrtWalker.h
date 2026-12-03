@@ -117,6 +117,10 @@ struct SrtRuntime {
     bool (*get_live_producer_images)(uint64_t, const ProducerSamplerDomain::LiveTable&,
                                      ProducerSamplerDomain::RecordDomain<8>&) = nullptr;
     uint32_t live_image_limit = 0;
+    // Read-only table bindings must be disjoint from the actual output
+    // footprint. The renderer supplies its normal image layout calculation.
+    bool (*live_image_write_disjoint)(const ImageResource&, const DescriptorValue&,
+                                      const ProducerSamplerDomain::LiveTable&) = nullptr;
     LiveSrtWalk* live_srt = nullptr;
     // The authoritative walk may bind proven GPU-only leaves directly.
     // It must never retry the resource walk after a rejected native owner.

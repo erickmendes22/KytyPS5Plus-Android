@@ -22,6 +22,7 @@ struct ResourceSpecialization {
 		uint32_t               indirect_root                   = BufferResource::NoIndirectBuffer;
 		uint32_t               indirect_mapping_offset         = 0;
 		uint32_t               indirect_search_iterations      = 0;
+        uint32_t               live_srt_word = UINT32_MAX;
 		bool                   producer_sampler_words = false;
 		bool                   operator==(const Buffer&) const = default;
 	};

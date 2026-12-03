@@ -1345,11 +1345,10 @@ bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDoma
 bool BufferCache::GetLiveProducerTable(uint64_t address, uint64_t bytes,
                                        ProducerSamplerDomain::LiveTable& table) {
     const auto* record = m_exact_producer_reads.FindDescriptor(address, bytes);
-    if (!record || record->destination.bytes != ExactSmallProducer::MaxWords * sizeof(uint32_t))
-        return false;
+    if (!record) return false;
     if (CertifiedProducerDescriptor(record->destination.address, nullptr,
                                     record->destination.bytes) != record) return false;
-    table = {record->destination.address, record->writer, ExactSmallProducer::MaxWords};
+    table = {record->destination.address, record->writer, uint32_t(record->destination.bytes / sizeof(uint32_t))};
     return true;
 }
 

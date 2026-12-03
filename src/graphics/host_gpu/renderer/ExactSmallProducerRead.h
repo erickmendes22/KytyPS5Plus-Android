@@ -285,15 +285,13 @@ public:
         ProducerSamplerDomain::LiveTableRanges ranges{};
         for (size_t i = 0; i < m_entries.size(); ++i) {
             const auto& entry = m_entries[i];
-            if (entry.writer && entry.destination.bytes == MaxWords * sizeof(uint32_t))
-                ranges[i] = {entry.destination.address, entry.writer, MaxWords};
+            if (entry.writer)
+                ranges[i] = {entry.destination.address, entry.writer, uint32_t(entry.destination.bytes / sizeof(uint32_t))};
         }
         return ranges;
     }
     [[nodiscard]] bool HasWholeTable() const {
-        return Active() && std::ranges::any_of(m_entries, [](const auto& entry) {
-            return entry.writer && entry.destination.bytes == MaxWords * sizeof(uint32_t);
-        });
+        return Active();
     }
     [[nodiscard]] ReadRecord* Find(uint64_t address,uint64_t bytes) {
         if(!Active())return nullptr;

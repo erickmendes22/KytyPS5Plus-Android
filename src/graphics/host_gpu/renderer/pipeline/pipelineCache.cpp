@@ -583,7 +583,8 @@ struct PipelineCache::ProgramCache {
                 resource_plan.control_flow.empty() && resource_plan.info.images.empty() &&
                 resource_plan.info.samplers.empty()) return false;
             auto candidate = runtime;
-            candidate.live_leaves_single_pass = false;
+            // Strict descriptor probing must not repeat raw-only work.
+            candidate.live_leaves_single_pass = runtime.live_leaves_single_pass;
             candidate.get_producer_sampler_mirror = Libs::LibKernel::Memory::GetProducerSamplerMirror;
             if (!ShaderRecompiler::IR::MaterializeLiveProducerTable(
                     resource_plan, candidate, gated_resources, gated_specialization)) return false;
@@ -1430,11 +1431,12 @@ struct PipelineCache::ProgramCache {
             }();
             if(batch_replay&&!diagnostic)runtime.compare_clean_batch=Libs::LibKernel::Memory::CompareCleanShaderResourceBatch;
             if (!diagnostic && DemonsSrtHot::Enabled() && Libs::LibKernel::Memory::HasLiveScalarTable()) {
+                runtime.live_image_write_disjoint = LiveTableImageWriteDisjoint;
                 runtime.get_live_scalar_table = Libs::LibKernel::Memory::GetLiveScalarTable;
                 runtime.get_live_scalar_ranges = Libs::LibKernel::Memory::GetLiveScalarRanges;
             }
-            if (!diagnostic && graphics.optional_features.sampled_image_array_non_uniform_indexing &&
-                DemonsSrtHot::Enabled() && Libs::LibKernel::Memory::HasLiveProducerTable()) {
+            if (!diagnostic && DemonsSrtHot::Enabled() && Libs::LibKernel::Memory::HasLiveProducerTable()) {
+                runtime.live_image_write_disjoint = LiveTableImageWriteDisjoint;
                 runtime.get_live_producer_table = Libs::LibKernel::Memory::GetLiveProducerTable;
                 runtime.get_live_producer_ranges = Libs::LibKernel::Memory::GetLiveProducerRanges;
                 runtime.get_live_producer_images = Libs::LibKernel::Memory::GetLiveProducerImages;
