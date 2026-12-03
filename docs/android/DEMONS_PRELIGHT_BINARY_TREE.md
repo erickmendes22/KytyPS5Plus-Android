@@ -4,6 +4,11 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Contrato ativo após captura #914 — DWORD 80 da tabela de 180 palavras
+
+Produtor 22e0328668b00aa3 → faixa 0x20ed7fcb0/720 B → DWORD 80 (0x20ed7fdf0) → ced3513fca739c65 / 0x15 → espera. A captura 20261203-174441 confirma ISA/forma inicial e o sintoma, não contém todos os operandos e versões de cada leitura quente. Nas duas sessões, a testemunha é pelo menos 12,70/8,04 ms/flip. A prova de seletividade global tem contraexemplo C++ isolado (mudança disjunta modelada); o controle de invalidação real passa. O código do sampler com um candidato conserva a materialização CPU. Único contrato ativo: separar mudança global de perda de autoridade local do mesmo intervalo, mantendo o mesmo produtor e consumidor. MATCH exige a mesma versão/saída e nenhuma espera de leitura quando apenas uma mutação alheia ocorre; DIVERGENCE identifica o primeiro estado de autoridade/binding divergente; INCOMPLETE exige reconstruir identidade e operandos antes de liberar uma correção. A tabela inteira, os demais consumidores, a espera de downloads e a PM4 continuam abertos; preservar 0x16. Nenhuma correção de produção ou APK novo nesta análise.
+
+
 ## Contrato ativo após testar escalares e descritores em conjunto
 
 Escritor `22e0328668b00aa3` → versão de 3.184 bytes → condição,

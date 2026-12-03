@@ -4,6 +4,19 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Após captura #914 — testemunha de espera da tabela de 180 palavras
+
+| Aresta | Evidência | Estado |
+|---|---|---|
+| Produtor 22e0328668b00aa3 → faixa 0x20ed7fcb0/720 B | 176 bytes de ISA idênticos ao certificado, despacho e descritores observados no tick 6 das duas sessões do ZIP 20261203-174441; DWORD 80 em 0x20ed7fdf0. | MATCH de identidade e forma; não certifica os valores de cada versão posterior. |
+| Faixa → ced3513fca739c65 / 0x15 | 85 chamadas hot em 141 flips, 12,70 ms/flip; controle de segunda sessão 44/99, 8,04 ms/flip. Três registros de espelho com um candidato nas duas sessões. | MATCH da localização e do sintoma; INCOMPLETE da identidade completa do writer e dos operandos por chamada. |
+| Geração global → registro de autoridade | Causa de recusa mapping_or_owner_epoch registrada para o leitor; o código de LiveScalarTableRegistry exclui registros com stamp divergente. Ensaio C++ isolado: 10.000/10.000 perdas de admissão com mudança global disjunta modelada, 10.000/10.000 rejeições de sobreposição real. | DIVERGENCE de seletividade no caso sintético; INCOMPLETE quanto à atribuição causal de toda a espera real. |
+| S# → seleção Vulkan sem readback | Caminho de um candidato ainda copia o descritor CPU; múltiplos candidatos usam SSBO e seleção nativa. | INCOMPLETE para toda a tabela, todos os consumidores e versões. |
+| 0x16 → espera | 0,019/0,058 ms/flip nos recortes. | Preservar. |
+
+Contrato ativo: comprovar autoridade local do intervalo e discriminar remap alheio de remap/sobreposição/publicação real; preservar identidade física, aliases, writer e ordem. Não afrouxar verificações de segurança ou declarar o ganho sintético como gameplay. Ver registro de eliminação.
+
+
 ## Após a #909 — preparação de descritores no buffer nativo
 
 | Aresta | Evidência | Estado |

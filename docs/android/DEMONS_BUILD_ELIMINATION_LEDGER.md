@@ -4,6 +4,13 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## #914 — captura 20261203-174441 (03/12/2026)
+
+Núcleo observado 1d36bb0 nas duas sessões. O replay offline verificou CRC do ZIP, os 44 DWORDs da ISA do produtor 22e0328668b00aa3 e os descritores do despacho de 180 palavras no tick 6 de ambas as sessões. Recortes consecutivos de carga, janelas DS_COST 10–15 (session.log, numeração 1-based) e 10–13 (previous-session.log), sem equivalência comprovada de câmera: 141 flips/30,562 s (216,75 ms/flip) e 99/20,242 s (204,46 ms/flip). Downloads: 23,33 e 17,91 ms/flip. O leitor ced3513fca739c65, opcode 0x15, 0x20ed7fdf0/4 B, representa pelo menos 12,70 e 8,04 ms/flip, 85 e 44 chamadas nos registros hot, respectivamente. A faixa do produtor de 180 palavras começa em 0x20ed7fcb0 (720 B); a testemunha está no DWORD 80. Os espelhos registrados desse endereço têm um candidato, mas um evento de recusa mapping_or_owner_epoch aparece no session.log. Não há vínculo individual da recusa com todas as esperas.
+
+Nenhum ramo completo de espera foi eliminado nesta análise; 0x16 continua residual (0,019 e 0,058 ms/flip). O código de MappingStamp usa gerações globais, e LiveScalarTableRegistry exclui todos os registros com geração diferente. Um ensaio C++ isolado dos trechos da implementação reproduziu 10.000/10.000 exclusões por mudança global modelada fora da faixa e 10.000/10.000 rejeições corretas após sobreposição de 4 bytes. É um contraexemplo de seletividade, não uma reprodução das mutações reais da captura nem validação de um fix. A rota de S# com um candidato materializa o descritor na CPU; a de múltiplos candidatos usa seleção nativa com limites Vulkan. Permanecem abertos o vínculo produtor/consumidor com versões e valores completos, a autoridade por intervalo, a eliminação de downloads e o custo PM4. O checkout integral não foi obtido nesta sessão: git ls-remote falhou por DNS; leitura do código pelo conector funcionou. Nenhuma alteração de produção, build ou APK novo neste checkpoint documental. Não remover guardas para forçar admissão.
+
+
 ## Após validação #909 — escalares, V#, T# e S# no mesmo shader
 
 Base de testes `7831f3e`, [CI nativa #909](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/47157439146).
