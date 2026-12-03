@@ -252,6 +252,10 @@ inline constexpr bool Producer(uint64_t shader){return shader==0x1cb7de463e98c8d
 inline bool WantCode(uint64_t shader) {
     if (Consumer(shader) || Producer(shader) || shader == DispatchReadShader ||
         shader == 0xc32e209b1c986a3bull || shader == 0xb358b44018ddbcafull) return true;
+    // The #907 trace names these remaining table readers but did not export
+    // their ISA. Capture one copy of the source within the existing size limit.
+    if (shader == 0xd95ac098a977da71ull || shader == 0xacae9f33e95dd9c9ull ||
+        shader == 0xd60f1ba105f5f71cull || shader == 0x6254880342eb8db4ull) return true;
     for (const auto& reader: readers) if (shader && reader.writer == shader) return true;
     return shader && dispatch_binding.writer == shader && dispatch_read_reports < DispatchReadBudget;
 }

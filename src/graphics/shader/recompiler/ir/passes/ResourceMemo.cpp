@@ -336,15 +336,24 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
                                Output output, void* live_context,
                                bool (*live_materialize)(void*, const SrtRuntime&)) {
 	const auto last_output = std::exchange(m_retained_slot, NoSlot);
+	bool counted_exact_attempt = false;
+	const auto bypass_cpu_memo = [&] {
+		if (std::exchange(counted_exact_attempt, false)) --m_exact_attempts;
+	};
 	bool live_attempted = false;
 	const auto try_live = [&] {
 		if (live_attempted || !live_materialize || !runtime.get_live_producer_table ||
 		    !runtime.read_clean_memory) return false;
 		live_attempted = true;
-		return live_materialize(live_context, runtime);
+		if (!live_materialize(live_context, runtime)) return false;
+		bypass_cpu_memo();
+		return true;
 	};
 	const auto materialize_uncached = [&] {
-		return try_live() || MaterializeResources(plan, runtime, snapshot, specialization);
+		if (try_live()) return true;
+		const bool ok = MaterializeResources(plan, runtime, snapshot, specialization);
+		if (ok && specialization.live_srt_buffer != UINT32_MAX) bypass_cpu_memo();
+		return ok;
 	};
 	// Linked call sources read their code through source_reads, outside the log.
 	// F needs the actual address-to-value read log for this draw; rebasing a
@@ -410,6 +419,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 			}
 		} else {
 			++m_exact_attempts;
+			counted_exact_attempt = true;
 		}
 	}
 	uint64_t user_data_mask = UINT64_MAX;
@@ -540,7 +550,12 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
                     }
                     return false;
                 };
-                if (candidate()) { Forget(slot); return materialize_uncached(); }
+                if (candidate()) {
+                    // The old CPU log is still eligible for revalidation when
+                    // the table stops being GPU-owned. Keep its memo entry.
+                    bypass_cpu_memo();
+                    return materialize_uncached();
+                }
             }
         }
         if (!memory_free && runtime.get_live_producer_ranges && live_materialize) {
@@ -550,7 +565,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 				return read.kind != SrtReadLog::Kind::Mapped &&
 				    Probe::Intersects(ranges, read.address, read.bytes, Kernel::AddressFold::FoldSpan);
 			});
-			if (touches_live && try_live()) { Forget(slot); return true; }
+			if (touches_live && try_live()) return true;
 		}
 		if (bases_valid) {
 			if (relocated) {
@@ -635,10 +650,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	const bool keep_exact_key = exact && slot != NoSlot;
 	if (exact && !keep_exact_key) exact_key.Assign(m_key);
 	// Native slots carry GPU addresses rather than CPU value witnesses.
-	if (try_live()) {
-		if (slot != NoSlot) Forget(slot);
-		return true;
-	}
+	if (try_live()) return true;
 	bool ok = false;
 	{
 		m_log.max_value_bytes = exact ? 4096 : SrtReadLog::MaxValueBytes;
@@ -647,7 +659,11 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		ok = MaterializeResources(plan, scope.Runtime(), snapshot, specialization);
 	}
 	if (!ok) return false;
-	if (snapshot.native_srt || specialization.live_srt_buffer != UINT32_MAX || !m_log.complete || (root_rebase && !m_exact_root.LogEligible(m_log, snapshot, root_base))) {
+	if (specialization.live_srt_buffer != UINT32_MAX) {
+		bypass_cpu_memo();
+		return true;
+	}
+	if (snapshot.native_srt || !m_log.complete || (root_rebase && !m_exact_root.LogEligible(m_log, snapshot, root_base))) {
 		if (slot != NoSlot) Forget(slot);
 		return true;
 	}

@@ -2832,12 +2832,16 @@ static void TestWholeLiveProducerTable() {
   auto& first = *program.srt_reads[0].value.Instruction();
   auto& handle = *first.Arg(0).Instruction();
   first.SetArg(1, Value(196u * 4u));
+  auto& flat = entry.AppendNewInst(ValueOpcode::GetSrtResource);
   const auto append_word = [&](Block& block, uint32_t word) {
     auto& load = block.AppendNewInst(ValueOpcode::LoadAddressU32,
         {Value(&handle), Value(word * 4u), Value(0u), Value(true)});
     load.SetFlags(MemoryFlags{.index = 0});
-    program.srt_reads.push_back({Value(&load), uint32_t(program.srt_reads.size())});
-    return Value(&load);
+    const auto slot = static_cast<uint32_t>(program.srt_reads.size());
+    program.srt_reads.push_back({Value(&load), slot});
+    // The CFG associates live slots with ReadConst instructions in the
+    // shader. The raw LoadAddress is only the planning expression.
+    return Value(&block.AppendNewInst(ValueOpcode::ReadConst, {Value(&flat), Value(slot)}));
   };
   auto& condition = entry.AppendNewInst(ValueOpcode::INotEqual32, {Value(&first), Value(0u)});
   DescriptorSource sampler_descriptor;
@@ -2911,6 +2915,8 @@ static void TestWholeLiveProducerTable() {
     uint32_t mirror_reads = 0;
     uint32_t proofs = 0;
     bool stale = false;
+    bool refuse = false;
+    bool expanded_write = false;
   } state;
   static State* test;
   test = &state;
@@ -2926,7 +2932,7 @@ static void TestWholeLiveProducerTable() {
   runtime.get_live_producer_table = +[](uint64_t address, uint64_t bytes, ProducerSamplerDomain::LiveTable& t) {
     ++test->proofs;
     t = {table, test->stale && test->proofs > 1 ? 2u : 1u, table_words};
-    return t.Contains(address, bytes);
+    return !test->refuse && t.Contains(address, bytes);
   };
   runtime.get_live_producer_images = +[](uint64_t address, const ProducerSamplerDomain::LiveTable& t,
              ProducerSamplerDomain::RecordDomain<8>& values) {
@@ -2945,6 +2951,10 @@ static void TestWholeLiveProducerTable() {
     if (address == table + 48 * 4) {
       values = {{0x400000, 0x00040002, 32, 0x00014004},
                 {0x500000, 0x00040002, 64, 0x00014004}};
+      if (test->expanded_write) {
+        constexpr uint64_t start = table - 16u;
+        values.front() = {uint32_t(start), uint32_t(start >> 32u), 4u, 0x20014004u};
+      }
       return true;
     }
     Check(address == table + 160 * 4, "wrong sampler address");
@@ -2990,6 +3000,31 @@ static void TestWholeLiveProducerTable() {
   Check(!MaterializeLiveProducerTable(plan, runtime, snapshot, spec) &&
         state.proofs == 0 && state.host_reads == 0,
         "writable image reached the speculative producer proof");
+  plan.info.images.front().written = false;
+  plan.control_flow.clear();
+  runtime.live_leaves_single_pass = true;
+  runtime.get_live_producer_ranges = +[] {
+    ProducerSamplerDomain::LiveTableRanges ranges{};
+    ranges[0] = {table, 1, table_words};
+    return ranges;
+  };
+  state = {.refuse = true};
+  Check(!MaterializeLiveProducerTable(plan, runtime, snapshot, spec) &&
+        state.proofs == 1 && state.host_reads == 0 && state.mirror_reads == 0,
+        "straight-line descriptor rejection re-walked the table or rebuilt resources");
+  state = {};
+  Check(MaterializeLiveProducerTable(plan, runtime, snapshot, spec) &&
+        state.host_reads == 0 && spec.buffers.front().live_srt_word == 48,
+        "straight-line V# preparation was excluded with native scalar leaves enabled");
+  plan.info.buffers.front().written = true;
+  plan.info.buffers.front().max_byte_extent = 16;
+  state = {.expanded_write = true};
+  Check(MaterializeLiveProducerTable(plan, runtime, snapshot, spec) && state.host_reads == 0,
+        "adjacent writable V# rejected a disjoint table");
+  plan.info.buffers.front().max_byte_extent = 32;
+  state = {.expanded_write = true};
+  Check(!MaterializeLiveProducerTable(plan, runtime, snapshot, spec) && state.host_reads == 0,
+        "zero-stride writable V# overlapped the table after payload expansion");
 }
 
 static void TestAuthoritativeLiveScalarTable() {
@@ -3021,7 +3056,8 @@ static void TestAuthoritativeLiveScalarTable() {
 
   struct State {
     unsigned table_reads = 0, external_reads = 0, proofs = 0;
-    bool reject = false, stale = false;
+    unsigned image_checks = 0;
+    bool reject = false, stale = false, image_overlap = false, hide_table = false;
   } state;
   static State* test;
   test = &state;
@@ -3048,7 +3084,7 @@ static void TestAuthoritativeLiveScalarTable() {
   };
   runtime.get_live_producer_ranges = +[] {
     ProducerSamplerDomain::LiveTableRanges ranges{};
-    ranges[0] = {table, 10, words};
+    if (!test->hide_table) ranges[0] = {table, 10, words};
     return ranges;
   };
   runtime.get_live_producer_table = +[](uint64_t address, uint64_t bytes, ProducerSamplerDomain::LiveTable& out) {
@@ -3067,6 +3103,12 @@ static void TestAuthoritativeLiveScalarTable() {
 
   ResourceSnapshot snapshot;
   ResourceSpecialization spec;
+  auto strict = runtime;
+  strict.get_live_producer_table = runtime.get_live_scalar_table;
+  strict.get_live_producer_ranges = runtime.get_live_scalar_ranges;
+  Check(!MaterializeLiveProducerTable(plan, strict, snapshot, spec) &&
+        state.proofs == 0 && state.table_reads == 0 && state.external_reads == 0,
+        "raw leaves started an unnecessary descriptor trial before the normal walk");
   Check(MaterializeResources(plan, runtime, snapshot, spec) &&
         state.table_reads == 0 && state.external_reads == 1 && state.proofs == 2 &&
         spec.live_srt_buffer == 0 && spec.live_srt_words == std::vector<uint32_t>{48, UINT32_MAX} &&
@@ -3085,6 +3127,58 @@ static void TestAuthoritativeLiveScalarTable() {
         spec.live_srt_buffer == UINT32_MAX && snapshot.buffers.empty() &&
         snapshot.flattened_srt == std::vector<uint32_t>{0x12345678u, 0xaabbccddu},
         "changed owner did not restore only the deferred leaf");
+
+  DescriptorSource image;
+  image.dword_count = 8;
+  image.dwords.fill(Value(0u));
+  image.dwords[0] = Value(0x200000u);
+  image.dwords[1] = Value(uint32_t(Prospero::BufferFormat::k32UInt) << 20u);
+  image.dwords[3] = Value(uint32_t(Prospero::ImageType::kColor2D) << 28u);
+  plan.descriptor_sources.push_back(image);
+  plan.info.images.push_back({.source = 0, .resource_class = ImageResourceClass::Storage,
+      .dimension = ShaderRecompiler::Decoder::ImageDimension::Dim2D, .written = true});
+  runtime.live_image_write_disjoint = +[](const ImageResource& resource, const DescriptorValue& value,
+                                         const ProducerSamplerDomain::LiveTable& live) {
+    ++test->image_checks;
+    Check(resource.written && resource.numeric_class == Prospero::TextureNumericClass::Uint &&
+          value.dword_count == 8 && value.dwords[0] == 0x200000u && live.address == table,
+          "storage alias check did not use the specialized image and actual table");
+    return !test->image_overlap;
+  };
+  state = {};
+  Check(MaterializeResources(plan, runtime, snapshot, spec) &&
+        state.table_reads == 0 && state.external_reads == 1 && state.image_checks == 1 &&
+        spec.live_srt_buffer == 0,
+        "disjoint storage image unnecessarily forced table data to the CPU");
+  state = {.image_overlap = true};
+  Check(MaterializeResources(plan, runtime, snapshot, spec) &&
+        state.table_reads == 1 && state.external_reads == 1 && state.image_checks == 1 &&
+        spec.live_srt_buffer == UINT32_MAX,
+        "overlapping storage image did not restore only the deferred table word");
+
+  ResourceMemo memo;
+  ResourceMemo::SetEnabled(true);
+  auto memo_runtime = runtime;
+  memo_runtime.read_clean_memory = read;
+  state = {.hide_table = true};
+  Check(memo.Materialize(plan, memo_runtime, snapshot, spec) && memo.Size() == 1,
+        "CPU table control did not create its exact memo entry");
+  (void)ResourceMemo::TakeStats();
+  state = {};
+  constexpr uint32_t calls = 256;
+  for (uint32_t call = 0; call < calls; ++call) {
+    state.reject = (call & 1) != 0;
+    Check(memo.Materialize(plan, memo_runtime, snapshot, spec) &&
+          (spec.live_srt_buffer == UINT32_MAX) == state.reject,
+          "memo reused a CPU snapshot for the live table");
+  }
+  Check(state.external_reads == calls && state.table_reads == calls / 2 && memo.Size() == 1,
+        "repeated live table admission or refusal retried input reads or evicted the CPU entry");
+  state = {.hide_table = true};
+  Check(memo.Materialize(plan, memo_runtime, snapshot, spec) &&
+        spec.live_srt_buffer == UINT32_MAX && ResourceMemo::TakeStats().hits == 1,
+        "returning to coherent memory did not revalidate and reuse the CPU memo");
+  ResourceMemo::SetEnabled(false);
 }
 
 int main() {

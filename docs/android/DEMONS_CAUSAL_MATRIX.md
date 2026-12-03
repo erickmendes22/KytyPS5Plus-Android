@@ -4,6 +4,14 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Após a #909 — preparação de descritores no buffer nativo
+
+| Aresta | Evidência | Estado |
+|---|---|---|
+| V# completo → seleção e offset do buffer | A fixture conjunta expôs um ID SPIR-V zero causado pela ausência de offset e uma carga curta que ignorava a seleção. A execução local do módulo corrigido comparou as cargas e confirmou qual destino mudou. | DIVERGENCE corrigida no Vulkan local. |
+| Versão da tabela → escalares, imagens e samplers | Os 796 slots da fixture são encaminhados ao buffer nativo. No replay dos quatro binários guest há zero callbacks para a faixa, com entradas externas modeladas. | MATCH local. As versões vivas restantes aguardam confirmação Android. |
+| Recusa da rota nativa → caminhada coerente | Uma prova recusada na faixa, zero consultas ao produtor fora da faixa, sem reexecutar a leitura externa. Em 256 preparações alternadas, a entrada quente voltou a ser usada depois de revalidada. | MATCH do controle sintético de custo e conservação do memo. |
+
 ## #907 — publicação da faixa de recursos
 
 | Aresta | Evidência | Estado |

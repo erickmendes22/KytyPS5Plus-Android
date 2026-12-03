@@ -260,8 +260,8 @@ void CheckProducerSamplerTopology(const char* output_path) {
   std::printf("[host]    %-32s ok\n",name);
 }
 
-void CheckLiveProducerImageTopology(const char* output_path) {
-  constexpr const char* name = "LiveProducerImageTopology";
+void CheckLiveProducerResourceTopology(const char* output_path) {
+  constexpr const char* name = "LiveProducerResourceTopology";
   using namespace ShaderRecompiler::IR;
   Program program{};
   program.stage = ShaderType::Compute;
@@ -276,7 +276,7 @@ void CheckLiveProducerImageTopology(const char* output_path) {
   auto& sampler = block->AppendNewInst(ValueOpcode::GetSamplerResource,
       {Value(0u), Value(0u), Value(0u), Value(0u)});
   auto& coords = block->AppendNewInst(ValueOpcode::MakeImageAddress,
-      {Value(0x3f000000u), Value(0x3f000000u), Value(0x3f000000u), Value(0u), Value(0u), Value(0u),
+      {Value(0xbf800000u), Value(0x3f000000u), Value(0x3f000000u), Value(0u), Value(0u), Value(0u),
        Value(0u), Value(0u), Value(0u), Value(0u), Value(0u), Value(0u), Value(0u)});
   program.memory_info.push_back({.kind = ResourceKind::Image, .resource = 0, .sampler = 0});
   auto& sample_info = program.memory_info[0];
@@ -290,6 +290,7 @@ void CheckLiveProducerImageTopology(const char* output_path) {
   auto& x = block->AppendNewInst(ValueOpcode::CompositeExtractU32x4, {Value(&sample), Value(0u)});
   auto& output = block->AppendNewInst(ValueOpcode::GetBufferResource,
       {Value(0u), Value(0u), Value(0u), Value(0u)});
+  output.SetFlags<uint32_t>(1u);
   auto& srt = block->AppendNewInst(ValueOpcode::GetSrtResource);
   auto& condition = block->AppendNewInst(ValueOpcode::ReadConst, {Value(&srt), Value(0u)});
   program.srt_reads.push_back({Value(0u), 0});
@@ -301,9 +302,27 @@ void CheckLiveProducerImageTopology(const char* output_path) {
   };
   store(0, x);
   store(4, condition);
-  program.descriptor_sources.resize(3);
+  auto& input = block->AppendNewInst(ValueOpcode::GetBufferResource,
+      {Value(0u), Value(0u), Value(0u), Value(0u)});
+  input.SetFlags<uint32_t>(2u);
+  program.memory_info.push_back({.kind = ResourceKind::Buffer, .resource = 2});
+  auto& vector_word = block->AppendNewInst(ValueOpcode::LoadBufferU32,
+      {Value(&input), Value(0u), Value(0u), Value(0u), Value(true)});
+  vector_word.SetFlags(MemoryFlags{.index = 2});
+  program.memory_info.push_back({.kind = ResourceKind::ScalarBuffer, .resource = 2});
+  auto& scalar_word = block->AppendNewInst(ValueOpcode::ReadConstBuffer,
+      {Value(&input), Value(4u)});
+  scalar_word.SetFlags(MemoryFlags{.index = 3});
+  store(8, vector_word);
+  store(12, scalar_word);
+  block->AppendNewInst(ValueOpcode::StoreBufferU32,
+      {Value(&input), Value(2u), Value(0u), Value(0u), Value(&condition), Value(true)})
+      .SetFlags(MemoryFlags{.index = 2});
+  program.descriptor_sources.resize(4);
   program.descriptor_sources[0].dword_count = 8;
   program.descriptor_sources[1].dword_count = 4;
+  program.descriptor_sources[2].dword_count = 4;
+  program.descriptor_sources[3].dword_count = 4;
   ImageResource texture{};
   texture.source = 0;
   texture.resource_class = ImageResourceClass::Sampled;
@@ -330,7 +349,27 @@ void CheckLiveProducerImageTopology(const char* output_path) {
   result.written = true;
   result.packed_stride = 4;
   program.info.buffers.push_back(result);
-  program.info.samplers.push_back({.source = 1});
+  BufferResource candidate{};
+  candidate.source = 3;
+  candidate.packed_stride = 4;
+  candidate.read = candidate.written = candidate.vector_access = candidate.scalar = true;
+  candidate.indirect_root = 2;
+  candidate.indirect_mapping_offset = 24;
+  candidate.live_srt_word = 48;
+  candidate.indirect_resources = {2u, 3u};
+  program.info.buffers.push_back(candidate);
+  candidate.live_srt_word = UINT32_MAX;
+  candidate.indirect_resources.clear();
+  program.info.buffers.push_back(candidate);
+  SamplerResource sampling{};
+  sampling.source = 1;
+  sampling.indirect_root = 0;
+  sampling.indirect_mapping_offset = 16;
+  sampling.indirect_resources = {0u, 1u};
+  sampling.producer_buffer = 0;
+  sampling.producer_word = 160;
+  program.info.samplers.push_back(sampling);
+  program.info.samplers.push_back({.source = 1, .snapshot_index = 1, .indirect_root = 0});
   program.info.sampled_pairs.push_back({0u, 0u, 0u});
   program.info.live_srt_buffer = 0;
   program.info.live_srt_words = {196};
@@ -340,13 +379,15 @@ void CheckLiveProducerImageTopology(const char* output_path) {
   ValidateSpirv(name, spirv);
   uint32_t compares = 0;
   uint32_t samples = 0;
+  uint32_t switches = 0;
   for (size_t offset = 5; offset < spirv.size(); offset += spirv[offset] >> 16u) {
     const auto op = static_cast<spv::Op>(spirv[offset] & 0xffffu);
     compares += op == spv::OpIEqual;
     samples += op == spv::OpImageSampleExplicitLod;
+    switches += op == spv::OpSwitch;
   }
-  Require(name, "complete T# and live scalar", compares >= 8 && samples == 2,
-          "live image selection must compare eight DWORDs and retain both samples");
+  Require(name, "live scalar, V#, T# and S#", compares >= 24 && samples == 2 && switches >= 4,
+          "the runtime descriptors must compare complete records and preserve both resource alternatives");
   if (output_path) {
     Require(name, "Vulkan fixture push offsets",
         program.bindings.memory_offset_dword == 0u && program.bindings.UsesPushData(),
@@ -355,9 +396,10 @@ void CheckLiveProducerImageTopology(const char* output_path) {
     file.write(reinterpret_cast<const char*>(spirv.data()), spirv.size() * sizeof(uint32_t));
     Require(name, "Vulkan fixture export", file.good(), "could not write native SPIR-V");
     using Kind = DescriptorBindingKind;
-    std::printf("images buffers=%u producer=%u output=%u table=%u samplers=%u image=%u\n",
+    std::printf("buffers=%u producer=%u output=%u input0=%u input1=%u table=%u samplers=%u image=%u\n",
         NativeBinding(program.stage, Kind::Buffers), program.info.buffers[0].descriptor_index,
-        program.info.buffers[1].descriptor_index, NativeBinding(program.stage, Kind::FlattenedSrt),
+        program.info.buffers[1].descriptor_index, program.info.buffers[2].descriptor_index,
+        program.info.buffers[3].descriptor_index, NativeBinding(program.stage, Kind::FlattenedSrt),
         NativeBinding(program.stage, Kind::Samplers),
         NativeBinding(program.stage, *DescriptorBindingForImage(program.info.images[0])));
   }
@@ -375,5 +417,5 @@ int main(int argc, char** argv) {
   ShaderInit();
   CheckBindlessImageTopology();
   CheckProducerSamplerTopology(argc >= 2 ? argv[1] : nullptr);
-  CheckLiveProducerImageTopology(argc == 3 ? argv[2] : nullptr);
+  CheckLiveProducerResourceTopology(argc == 3 ? argv[2] : nullptr);
 }

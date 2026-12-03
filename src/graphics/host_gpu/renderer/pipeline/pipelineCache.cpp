@@ -576,15 +576,7 @@ struct PipelineCache::ProgramCache {
 
         bool TryLiveProducerTable(const ShaderRecompiler::IR::SrtRuntime& runtime) {
             if (!runtime.get_live_producer_table) return false;
-            // For a straight-line buffer-only plan the strict trial has
-            // no extra descriptor or control capability. Its raw leaves
-            // belong in the single authoritative walk below.
-            if (runtime.live_leaves_single_pass && !resource_plan.srt_native_leaf_slots.empty() &&
-                resource_plan.control_flow.empty() && resource_plan.info.images.empty() &&
-                resource_plan.info.samplers.empty()) return false;
             auto candidate = runtime;
-            // Strict descriptor probing must not repeat raw-only work.
-            candidate.live_leaves_single_pass = runtime.live_leaves_single_pass;
             candidate.get_producer_sampler_mirror = Libs::LibKernel::Memory::GetProducerSamplerMirror;
             if (!ShaderRecompiler::IR::MaterializeLiveProducerTable(
                     resource_plan, candidate, gated_resources, gated_specialization)) return false;
@@ -1310,7 +1302,7 @@ struct PipelineCache::ProgramCache {
 		// graphics hashes in F instead of the old sample-only allowlist.
 		const auto [label, stage_name] = StageLabels(stage);
 		if(DemonsSrtHot::Enabled()&&DemonsSrtHot::WantCode(params.hash)){
-			static thread_local std::array<uint64_t,17> dumped{};
+			static thread_local std::array<uint64_t,21> dumped{};
 			const auto quota = params.hash == DemonsSrtHot::DispatchReadShader
 			    ? std::span(dumped).first(1) : std::span(dumped).subspan(1);
 			if(std::ranges::find(quota,params.hash)==quota.end())

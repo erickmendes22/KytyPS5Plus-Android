@@ -4,6 +4,22 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Contrato ativo após testar escalares e descritores em conjunto
+
+Escritor `22e0328668b00aa3` → versão de 3.184 bytes → condição,
+constantes e seleção V#/T#/S# → bindings do shader e saídas observáveis.
+O teste Vulkan isolou e corrigiu dois erros no vínculo do V#.
+Preservar o memo da CPU em recusas e verificar a separação das imagens
+e buffers de saída da faixa viva. O teste combinado cobre as quatro
+classes de leitura. Os replays dos binários guest não fazem readback
+da tabela com o modelo de posse e entradas externas aceito.
+
+Na sessão Android equivalente à #907, o ramo MATCH exige preservar as
+saídas e retirar a espera da faixa sem elevar o tempo ativo da PM4.
+Se qualquer leitor ainda for cobrado, os registros existentes unem o
+intervalo e tick do escritor à ISA do leitor. A cota de código inclui
+os quatro leitores cujo binário faltou na captura da #907.
+
 ## Contrato ativo após #907
 
 A mesma faixa de 3184 bytes permanece com 16,34 ms/flip de espera. Testemunha 0x2088800d0, produtor 22e0328668b00aa3, tick 23072. Separar identidade nativa do destino e reconstrução CPU do espelho S#/T#, preservando as provas de propriedade e sem condicionar folhas escalares à indexação de imagens. Exercitar aceitação, perda de propriedade, alias e publicação. Próxima decisão: medir espera da faixa inteira e PM4, ou identificar motivo de recusa associado à versão e consumidor. A correção de folhas escalares não demonstra por si a equivalência de todos os recursos. Nenhum corte global novo confirmado.

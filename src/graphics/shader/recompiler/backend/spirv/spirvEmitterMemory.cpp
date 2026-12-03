@@ -445,6 +445,26 @@ auto EmitBufferAccess(ValueEmitContext& ctx, const IR::Inst& inst, IR::MemoryInf
 	}
 }
 
+static bool UsesLiveBuffer(const EmitterState& state, const IR::MemoryInfo& mem) {
+	return mem.kind == IR::ResourceKind::Buffer &&
+	       state.program.info.buffers[mem.resource].live_srt_word != UINT32_MAX;
+}
+
+template <typename Fn>
+uint32_t LoadPreparedBufferWord(ValueEmitContext& ctx, const IR::Inst& inst,
+                                const IR::MemoryInfo& mem, Fn&& load) {
+	const auto predicate = ctx.Arg(inst, inst.NumArgs() - 1);
+	const bool branchless = BranchlessLoads(ctx.state);
+	const auto emit = [&]() {
+		const auto read = [&](const auto& selected, const auto& resource) {
+			return load(selected, resource, branchless ? predicate : 0u);
+		};
+		if (UsesLiveBuffer(ctx.state, mem)) return EmitBufferAccess(ctx, inst, mem, 1u, read);
+		return read(mem, PrepareMemoryResourceAccess(ctx.state, mem));
+	};
+	return branchless ? emit() : EmitValueOrZeroIfCondition(ctx.state, predicate, emit);
+}
+
 uint32_t BufferIndexInBounds(ValueEmitContext& ctx, const IR::Inst& inst,
                              const IR::MemoryInfo& mem, const MemoryResourceAccess& resource,
                              uint32_t payload_in_bounds) {
@@ -495,13 +515,8 @@ uint32_t LoadWordPrepared(ValueEmitContext& ctx, const IR::Inst& inst, const IR:
 }
 
 uint32_t LoadWord(ValueEmitContext& ctx, const IR::Inst& inst, IR::MemoryInfo mem) {
-	if (BranchlessLoads(ctx.state)) {
-		const auto resource = PrepareMemoryResourceAccess(ctx.state, mem);
-		return LoadWordPrepared(ctx, inst, mem, resource, ctx.Arg(inst, inst.NumArgs() - 1));
-	}
-	return EmitValueOrZeroIfCondition(ctx.state, ctx.Arg(inst, inst.NumArgs() - 1), [&]() {
-		const auto resource = PrepareMemoryResourceAccess(ctx.state, mem);
-		return LoadWordPrepared(ctx, inst, mem, resource);
+	return LoadPreparedBufferWord(ctx, inst, mem, [&](const auto& selected, const auto& resource, uint32_t guard) {
+		return LoadWordPrepared(ctx, inst, selected, resource, guard);
 	});
 }
 
@@ -563,14 +578,8 @@ uint32_t LoadSubwordInBounds(ValueEmitContext& ctx, const MemoryResourceAccess& 
 
 uint32_t LoadSubword(ValueEmitContext& ctx, const IR::Inst& inst, IR::MemoryInfo mem, uint32_t bits,
                      bool sign_extend) {
-	if (BranchlessLoads(ctx.state)) {
-		const auto resource = PrepareMemoryResourceAccess(ctx.state, mem);
-		return LoadSubwordPrepared(ctx, inst, mem, resource, bits, sign_extend,
-		                           ctx.Arg(inst, inst.NumArgs() - 1));
-	}
-	return EmitValueOrZeroIfCondition(ctx.state, ctx.Arg(inst, inst.NumArgs() - 1), [&]() {
-		const auto resource = PrepareMemoryResourceAccess(ctx.state, mem);
-		return LoadSubwordPrepared(ctx, inst, mem, resource, bits, sign_extend);
+	return LoadPreparedBufferWord(ctx, inst, mem, [&](const auto& selected, const auto& resource, uint32_t guard) {
+		return LoadSubwordPrepared(ctx, inst, selected, resource, bits, sign_extend, guard);
 	});
 }
 
@@ -776,17 +785,20 @@ template <typename Fn>
 uint32_t EmitAtomicAccess(ValueEmitContext& ctx, const IR::Inst& inst,
                           const IR::MemoryInfo& mem, Fn&& operation) {
 	return EmitValueOrZeroIfCondition(ctx.state, ctx.Arg(inst, inst.NumArgs() - 1), [&]() {
-		auto index = DwordIndex(ctx, inst, mem);
-		if (mem.kind == IR::ResourceKind::Lds || mem.kind == IR::ResourceKind::Gds) {
-			// Keep region-address truncation local to DS atomics.
-			index = Binary(ctx.state, spv::OpBitwiseAnd, TypeU32(ctx.state), index,
-			               ConstantU32(ctx.state, 0x3fffu));
-		}
-		const auto resource = PrepareMemoryResourceAccess(ctx.state, mem);
-		return EmitValueOrZeroIfCondition(
-		    ctx.state, EmitMemoryElementInBounds(ctx.state, resource, index), [&]() {
-			    return operation(EmitMemoryElementPointer(ctx.state, resource, index));
-		    });
+		const auto atomic = [&](const auto& selected, const auto& resource) {
+			auto index = DwordIndex(ctx, inst, selected);
+			if (selected.kind == IR::ResourceKind::Lds || selected.kind == IR::ResourceKind::Gds) {
+				// Keep region-address truncation local to DS atomics.
+				index = Binary(ctx.state, spv::OpBitwiseAnd, TypeU32(ctx.state), index,
+				               ConstantU32(ctx.state, 0x3fffu));
+			}
+			return EmitValueOrZeroIfCondition(
+			    ctx.state, EmitMemoryElementInBounds(ctx.state, resource, index), [&]() {
+				    return operation(EmitMemoryElementPointer(ctx.state, resource, index));
+			    });
+		};
+		if (UsesLiveBuffer(ctx.state, mem)) return EmitBufferAccess(ctx, inst, mem, 1u, atomic);
+		return atomic(mem, PrepareMemoryResourceAccess(ctx.state, mem));
 	});
 }
 
@@ -1737,9 +1749,10 @@ uint32_t EmitBufferAtomic64(ValueEmitContext& ctx, const IR::Inst& inst) {
 	}
 	return EmitValueOrDefaultIfCondition(
 	    state, ctx.Arg(inst, inst.NumArgs() - 1), TypeU64(state), ConstantU64(state, 0), [&]() {
+		const auto atomic = [&](const IR::MemoryInfo& selected) {
 		    const auto resource =
-		        PrepareStorageBufferResourceAccess(state, mem, state.storage_buffers[3]);
-		    const auto byte_address = ByteAddress(ctx, inst, mem, resource.byte_offset);
+		        PrepareStorageBufferResourceAccess(state, selected, state.storage_buffers[3]);
+		    const auto byte_address = ByteAddress(ctx, inst, selected, resource.byte_offset);
 		    const auto index = Binary(state, spv::OpShiftRightLogical, TypeU32(state), byte_address,
 		                              ConstantU32(state, 3u));
 		    return EmitValueOrDefaultIfCondition(
@@ -1751,6 +1764,17 @@ uint32_t EmitBufferAtomic64(ValueEmitContext& ctx, const IR::Inst& inst) {
 			        EmitAtomicMemoryBarrier(state, mem.kind);
 			        return old;
 		        });
+		};
+		if (UsesLiveBuffer(state, mem)) {
+			const auto& root = state.program.info.buffers[mem.resource];
+			return EmitIndexSwitch(state, EmitLiveBufferIndex(state, root), root.indirect_resources.size(),
+			                       TypeU64(state), [&](uint32_t ordinal) {
+				                       auto selected = mem;
+				                       selected.resource = root.indirect_resources[ordinal];
+				                       return atomic(selected);
+			                       });
+		}
+		return atomic(mem);
 	    });
 }
 

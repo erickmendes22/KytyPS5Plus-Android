@@ -4,6 +4,50 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Após validação #909 — escalares, V#, T# e S# no mesmo shader
+
+Base de testes `7831f3e`, [CI nativa #909](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/47157439146).
+A [#908](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/47151902056)
+foi cancelada. Na revisão seguinte, o primeiro shader sintético que
+misturou V#, imagem, sampler e escalares expôs duas divergências. As
+alternativas V# despachadas por `OpSwitch` não tinham os offsets dos
+bindings emitidos. A leitura vetorial curta usava o primeiro binding
+sem selecionar o descritor nativo. A correção aplica a escolha do V#
+às cargas, stores e atomics e usa o offset de cada alternativa.
+
+O teste de materialização contém os 796 `ReadConst` do fluxo de
+controle, com zero leituras CPU da faixa. Outros controles cobrem
+perda da versão, capacidade, escritas não rastreadas, expansão de
+buffer de stride zero e sobreposição de uma imagem de saída. A prova
+de alias de imagens usa a especialização real e um callback modelado.
+Com 256 preparações consecutivas alternando admissão e recusa, cada
+entrada externa foi lida uma vez, a CPU leu apenas a palavra recusada
+e a entrada antiga do memo voltou a ser validada e reaproveitada.
+
+O módulo emitido pelo próprio recompilador executou em Vulkan com a
+camada de validação. Cada versão foi escrita por compute. Em 320
+execuções, a saída escalar, as cargas vetorial e escalar do V#, o texel
+e a escolha do sampler coincidiram com a referência. Outras 640
+verificações conferiram a escrita no destino selecionado e a guarda do
+destino alternativo. Em 144 pares do ensaio sintético, a mediana com a
+transferência intermediária foi 513,23 μs, ante 316,18 μs sem ela.
+
+| ISA da #907, validada por XXH3 | Palavras passadas à GPU | Leituras CPU da faixa |
+|---|---:|---:|
+| `aff9c7ef505c6253` | 18 | 0 |
+| `1114dd977f3d0adb` | 21 | 0 |
+| `c32e209b1c986a3b` | 80 | 0 |
+| `b358b44018ddbcaf` | 26 | 0 |
+
+Os replays usam as ISAs capturadas e modelam a memória externa e a
+propriedade GPU. Quatro hashes sem ISA nos ZIPs locais responderam por
+1,64 ms/flip da faixa nas seis janelas finais da #907. A captura de
+código existente poderá registrar essas ISAs uma vez por sessão, sem
+ler a tabela. A próxima comparação confere time/flip, PM4 e toda a
+faixa. Se ficar espera residual, usar endereço, tick, motivo e ISA do
+mesmo caso antes de mudar a implementação. Nenhum corte de gameplay
+novo foi medido na revisão candidata.
+
 ## Captura #907 (20261203-131946) — identidade nativa versus reconstrução CPU
 
 Nas seis janelas finais de alta carga, #907: 236,99 ms/flip, PM4 ativo 192,81, download 17,77, página 0x208880000 16,34, write-fault 8,69. #904: 291,90, 248,85, 18,75, 16,16, 2,90 respectivamente; #902: 210,17 ms/flip. Testemunha #907: leitor aff9c7ef505c6253, 0x2088800d0, 4 bytes, escritor 22e0328668b00aa3 e tick 23072, intervalo 0x208880010+3184, 65.692.292 ns em três cobranças da janela. O produtor também registra source_not_authoritative para 796 palavras no tick 1128; a recusa específica do tick 23072 não foi gravada.

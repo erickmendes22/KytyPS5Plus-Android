@@ -113,7 +113,8 @@ Prospero::BufferFormat StorageBufferFormat(const EmitterState& state, const IR::
 uint32_t SharedIndirectBufferResource(const EmitterState& state, uint32_t resource) {
 	const auto& buffers = state.program.info.buffers;
 	const auto& root = buffers[resource];
-	if (root.indirect_root != resource || root.descriptor_index == UINT32_MAX ||
+	if (root.indirect_root != resource || root.live_srt_word != UINT32_MAX ||
+	    root.descriptor_index == UINT32_MAX ||
 	    root.indirect_resources.size() < 2u) {
 		return UINT32_MAX;
 	}

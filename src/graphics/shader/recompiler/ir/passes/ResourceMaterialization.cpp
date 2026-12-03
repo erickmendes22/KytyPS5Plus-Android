@@ -1385,6 +1385,17 @@ bool BufferSpecializedAsUniform(const ResourcePlan& program, uint32_t buffer, co
 	       descriptor.Type() == 0 && UniformConstantBuffer(program, program.info.buffers[buffer], descriptor);
 }
 
+static ResourcePlan::DirectAddressRead LiveDescriptorRead(const ResourcePlan& plan, Value value) {
+    auto* leaf = value.Resolve().TryInstruction();
+    if (leaf && leaf->GetOpcode() == ValueOpcode::ReadConst) {
+        const auto key = leaf->Arg(1).Resolve();
+        if (!key.IsImmediate() || key.GetType() != Type::U32 || key.U32() >= plan.srt_reads.size())
+            return {};
+        leaf = plan.srt_reads[key.U32()].value.Resolve().TryInstruction();
+    }
+    return DecodeDirectSrtRead(plan, leaf);
+}
+
 ResourcePlan ExtractResourcePlan(const Program& program) {
 	ResourcePlan plan;
 	plan.stage                      = program.stage;
@@ -1680,6 +1691,16 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 			for (const auto source: block.sources) plan.sources_outside_blocks.at(source) = 0u;
 	}
 	CompileSrtWalker(plan);
+	if (plan.srt_plan_complete && plan.resource_tracking_complete && !plan.srt_reads.empty()) {
+		for (const auto& source : plan.descriptor_sources) {
+			if (source.indirect_descriptor || (source.dword_count != 4u && source.dword_count != 8u)) continue;
+			const auto first = LiveDescriptorRead(plan, source.dwords[0]);
+			if (first.inst && std::ranges::all_of(std::span(source.dwords).subspan(1, source.dword_count - 1),
+			        [&](Value word) { return LiveDescriptorRead(plan, word).inst != nullptr; })) {
+				plan.srt_live_descriptor_starts.push_back(first);
+			}
+		}
+	}
 	if (DemonsSrtHot::Enabled() && plan.stage == ShaderType::Compute &&
 	    plan.srt_plan_complete && plan.resource_tracking_complete && !program.has_address_writes &&
 	    !plan.info.uses_dma && !plan.info.bda_writes && plan.info.images.empty() &&
@@ -1926,6 +1947,31 @@ bool MaterializeGatedWriteDescriptor(const ResourcePlan& program, ResourcePlan::
 	return true;
 }
 
+static bool LiveBufferWritesDisjoint(const ResourcePlan& program, const ResourceSnapshot& snapshot,
+                                     const ResourceSpecialization& specialization,
+                                     const ProducerSamplerDomain::LiveTable& table) {
+    const auto bytes = uint64_t{table.words} * sizeof(uint32_t);
+    uint64_t begin = 0;
+    if (!Kernel::AddressFold::FoldSpan(table.address, bytes, &begin)) return false;
+    for (size_t i = 0; i < snapshot.buffers.size(); ++i) {
+        const auto root = i < program.info.buffers.size() ? i : specialization.buffers[i].indirect_root;
+        if (root >= program.info.buffers.size() || !program.info.buffers[root].written) continue;
+        const auto& resource = program.info.buffers[root];
+        ShaderBufferResource descriptor;
+        if (!DecodeBufferDescriptor(snapshot.buffers[i], descriptor)) return false;
+        auto size = descriptor.GetSize();
+        if (!size) continue;
+        // FindBuffers expands a zero-stride vector view with OOB_SELECT=2 to
+        // cover the payload, even when NumRecords names a shorter interval.
+        if (!resource.scalar && descriptor.Stride() == 0 && descriptor.OutOfBounds() == 2)
+            size = std::max(size, uint64_t{resource.max_byte_extent});
+        uint64_t address = 0;
+        if (!Kernel::AddressFold::FoldSpan(descriptor.Base48(), size, &address) ||
+            (address >= begin ? address - begin < bytes : begin - address < size)) return false;
+    }
+    return true;
+}
+
 // Called after BuildResourceSpecialization has established the image type.
 static bool LiveImageWritesDisjoint(const ResourcePlan& program, const SrtRuntime& runtime,
                                     const ResourceSnapshot& snapshot, const ResourceSpecialization& specialization,
@@ -1957,6 +2003,8 @@ bool MaterializeLiveProducerTable(const ResourcePlan& program, const SrtRuntime&
         (!original.live_image_write_disjoint &&
          std::ranges::any_of(program.info.images, [](const auto& i) { return i.written || i.atomic; })))
         return false;
+    const bool descriptor_probe = original.live_leaves_single_pass && program.control_flow.empty();
+    if (descriptor_probe && program.srt_live_descriptor_starts.empty()) return false;
     struct Trial {
         const SrtRuntime& original;
         SrtRuntime runtime;
@@ -1991,8 +2039,6 @@ bool MaterializeLiveProducerTable(const ResourcePlan& program, const SrtRuntime&
         const bool previous = std::exchange(t_write_descriptor_trial, true);
         ~ScopedTrial() { t_write_descriptor_trial = previous; }
     } scoped_trial;
-    const auto slots = program.srt_reads.size();
-    trial.live.slots.assign(slots, UINT32_MAX);
     auto& runtime = trial.runtime;
     runtime.userdata = &trial;
     runtime.live_srt = &trial.live;
@@ -2006,16 +2052,22 @@ bool MaterializeLiveProducerTable(const ResourcePlan& program, const SrtRuntime&
     runtime.skip_uniform_fill = true;
     {
         SrtWalker probe(program, program.scratch, CleanRuntime(runtime));
-        for (size_t slot = 0; slot < program.srt_reads.size(); ++slot) {
-            if (original.live_leaves_single_pass && slot < program.srt_native_leaf_slots.size() &&
-                program.srt_native_leaf_slots[slot]) continue;
-            const auto direct = slot < program.srt_direct_reads.size() &&
-                                program.srt_direct_reads[slot].inst
-                ? program.srt_direct_reads[slot]
-                : DecodeDirectSrtRead(program, program.srt_reads[slot].value.ResolveInstruction());
+        const auto inspect = [&](const ResourcePlan::DirectAddressRead& direct) {
             uint64_t address = 0;
-            if (probe.ResolveDirectAddress(direct, address) &&
-                SelectLiveProducerTable(runtime, address, sizeof(uint32_t))) break;
+            return probe.ResolveDirectAddress(direct, address) &&
+                SelectLiveProducerTable(runtime, address, sizeof(uint32_t));
+        };
+        if (descriptor_probe) {
+            (void)std::ranges::any_of(program.srt_live_descriptor_starts, inspect);
+        } else {
+            for (size_t slot = 0; slot < program.srt_reads.size(); ++slot) {
+                if (original.live_leaves_single_pass && slot < program.srt_native_leaf_slots.size() &&
+                    program.srt_native_leaf_slots[slot]) continue;
+                const auto direct = slot < program.srt_direct_reads.size() && program.srt_direct_reads[slot].inst
+                    ? program.srt_direct_reads[slot]
+                    : DecodeDirectSrtRead(program, program.srt_reads[slot].value.Resolve().TryInstruction());
+                if (inspect(direct)) break;
+            }
         }
         if (!trial.live.table.writer) return false;
         trial.refused = false;
@@ -2028,21 +2080,8 @@ bool MaterializeLiveProducerTable(const ResourcePlan& program, const SrtRuntime&
     // during host preparation.
     const auto& table = trial.live.table;
     const auto table_size = uint64_t{table.words} * sizeof(uint32_t);
-    uint64_t table_address = 0;
-    if (!Kernel::AddressFold::FoldSpan(table.address, table_size, &table_address)) return false;
-    for (size_t i = 0; i < snapshot.buffers.size(); ++i) {
-        const auto root = i < program.info.buffers.size() ? i : specialization.buffers[i].indirect_root;
-        if (root >= program.info.buffers.size() || !program.info.buffers[root].written) continue;
-        ShaderBufferResource buffer;
-        if (!DecodeBufferDescriptor(snapshot.buffers[i], buffer)) return false;
-        const auto size = buffer.GetSize();
-        if (!size) continue;
-        uint64_t address = 0;
-        if (!Kernel::AddressFold::FoldSpan(buffer.Base48(), size, &address)) return false;
-        if (address < table_address + table_size &&
-            (address >= table_address || size > table_address - address)) return false;
-    }
-    if (!LiveImageWritesDisjoint(program, original, snapshot, specialization, table)) return false;
+    if (!LiveBufferWritesDisjoint(program, snapshot, specialization, table) ||
+        !LiveImageWritesDisjoint(program, original, snapshot, specialization, table)) return false;
     ProducerSamplerDomain::LiveTable verified;
     return original.get_live_producer_table(table.address, table_size, verified) && verified == table;
 }
@@ -2207,14 +2246,7 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
             source.indirect_descriptor || !source.dword_count) return false;
         const auto& table = runtime.live_srt->table;
         for (size_t word = 0; word < source.dword_count; ++word) {
-            auto* leaf = source.dwords[word].ResolveInstruction();
-            if (leaf && leaf->GetOpcode() == ValueOpcode::ReadConst) {
-                const auto key = leaf->Arg(1).Resolve();
-                if (!key.IsImmediate() || key.GetType() != Type::U32 ||
-                    key.U32() >= program.srt_reads.size()) return false;
-                leaf = program.srt_reads[key.U32()].value.ResolveInstruction();
-            }
-            const auto direct = DecodeDirectSrtRead(program, leaf);
+            const auto direct = LiveDescriptorRead(program, source.dwords[word]);
             uint64_t current = 0;
             if (!clean.ResolveDirectAddress(direct, current) || (current % sizeof(uint32_t)) ||
                 !table.Contains(current, sizeof(uint32_t)) ||
@@ -2626,24 +2658,9 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
         const auto& table = authoritative_leaves.table;
         const auto bytes = uint64_t{table.words} * sizeof(uint32_t);
         ProducerSamplerDomain::LiveTable verified;
-        uint64_t begin = 0;
-        bool usable = Kernel::AddressFold::FoldSpan(table.address, bytes, &begin) &&
-            scalar_owner(table.address, bytes, verified) && verified == table;
-        // Audit the actual writable V# candidates after all resource
-        // preparation, not a shader hash or a guess at a hot address.
-        for (size_t i = 0; usable && i < snapshot.buffers.size(); ++i) {
-            const auto root = i < program.info.buffers.size() ? i : specialization.buffers[i].indirect_root;
-            if (root >= program.info.buffers.size() || !program.info.buffers[root].written) continue;
-            ShaderBufferResource desc;
-            if (!DecodeBufferDescriptor(snapshot.buffers[i], desc)) { usable = false; break; }
-            const auto size = desc.GetSize();
-            if (!size) continue;
-            uint64_t address = 0;
-            if (!Kernel::AddressFold::FoldSpan(desc.Base48(), size, &address) ||
-                (address >= begin ? address - begin < bytes : begin - address < size))
-                usable = false;
-        }
-        if (usable) usable = LiveImageWritesDisjoint(program, runtime, snapshot, specialization, table);
+        const bool usable = scalar_owner(table.address, bytes, verified) && verified == table &&
+            LiveBufferWritesDisjoint(program, snapshot, specialization, table) &&
+            LiveImageWritesDisjoint(program, runtime, snapshot, specialization, table);
         if (!usable || !bind_live_table(authoritative_leaves)) {
             // A genuine owner/capacity change restores only the affected
             // leaves. Never repeat the resource graph, descriptor work or
