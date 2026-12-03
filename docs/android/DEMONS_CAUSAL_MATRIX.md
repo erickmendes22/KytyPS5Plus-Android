@@ -4,6 +4,13 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Entrega solicitada após #906
+
+| Aresta | Evidência | Estado |
+|---|---|---|
+| Admissão da tabela → leitura pré-decodificada | Reutilização do plano e rejeição antecipada de escritas não rastreadas ou imagens graváveis; teste de regressão integrado. | Em validação. |
+| Faixa integral → zero espera | Não há replay completo de todos os consumidores. A entrega solicitada não fecha a aresta. | INCOMPLETE. |
+
 ## Validação nativa da correção #904 (revisões e156fab e e283b46)
 
 | Aresta | Evidência | Estado |

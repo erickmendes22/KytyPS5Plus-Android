@@ -139,6 +139,7 @@ bool ValidImageDescriptor(const DescriptorValue& descriptor, bool r128 = false) 
 /// corrupt table from growing the set without limit.
 void ReportRejectedImageDescriptor(const ResourcePlan& program, uint32_t index,
                                    const DescriptorValue& descriptor) {
+	if (t_write_descriptor_trial) return;
 	if (std::all_of(descriptor.dwords.begin(), descriptor.dwords.end(),
 	                [](uint32_t w) { return w == 0u; })) {
 		return;
@@ -1929,7 +1930,10 @@ bool MaterializeLiveProducerTable(const ResourcePlan& program, const SrtRuntime&
                                   ResourceSnapshot& snapshot, ResourceSpecialization& specialization) {
     if (!original.get_live_producer_table || !original.get_live_producer_images ||
         !original.read_clean_memory || !original.live_image_limit || !program.srt_plan_complete ||
-        program.srt_reads.empty() || !program.source_reads.empty()) return false;
+        program.srt_reads.empty() || !program.source_reads.empty() ||
+        !program.resource_tracking_complete || program.info.bda_writes ||
+        std::ranges::any_of(program.info.images, [](const auto& i) { return i.written || i.atomic; }))
+        return false;
     struct Trial {
         const SrtRuntime& original;
         SrtRuntime runtime;
@@ -1979,8 +1983,11 @@ bool MaterializeLiveProducerTable(const ResourcePlan& program, const SrtRuntime&
     runtime.skip_uniform_fill = true;
     {
         SrtWalker probe(program, program.scratch, CleanRuntime(runtime));
-        for (const auto& read : program.srt_reads) {
-            const auto direct = DecodeDirectSrtRead(program, read.value.ResolveInstruction());
+        for (size_t slot = 0; slot < program.srt_reads.size(); ++slot) {
+            const auto direct = slot < program.srt_direct_reads.size() &&
+                                program.srt_direct_reads[slot].inst
+                ? program.srt_direct_reads[slot]
+                : DecodeDirectSrtRead(program, program.srt_reads[slot].value.ResolveInstruction());
             uint64_t address = 0;
             if (probe.ResolveDirectAddress(direct, address) &&
                 SelectLiveProducerTable(runtime, address, sizeof(uint32_t))) break;

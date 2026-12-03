@@ -4,6 +4,10 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Entrega Android solicitada após #906
+
+Por instrução posterior do usuário, a revisão seguinte habilita novamente o APK na branch original. As duas revisões nativas anteriores passaram nos testes rápidos; a regressão completa ainda está em execução. O preflight reutiliza os leitores diretos pré-decodificados, recusa escritas GPU sem rastreamento ou imagens graváveis antes de consultar o produtor e não publica diagnósticos de descritor de uma tentativa pura. Não houve nova medição de gameplay; a remoção total dos downloads da tabela permanece não comprovada. O workflow separa validação nativa de entrega para não cancelar a #906. O APK será avaliado contra #902/#904 na mesma cena e configuração; não contabilizar ganho previsto como medido.
+
 ## Validação nativa #905 e #906 — sem APK
 
 - `e156fab` / [#905](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/47142208389): testes rápidos de renderer e domínio de samplers concluídos com sucesso. Admissão por intervalo e versão, memo antes da tentativa e uma consulta de proprietário recusado por alias durante a caminhada pura.

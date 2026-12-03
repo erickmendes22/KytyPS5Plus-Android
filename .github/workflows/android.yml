@@ -17,7 +17,9 @@ on:
         default: false
 
 concurrency:
-  group: android-${{ github.ref }}-gpu-srt-readiness
+  # Native-only validation and signed APK delivery must not cancel each
+  # other. Retain cancellation of superseded runs of the same kind.
+  group: android-${{ github.ref }}-gpu-srt-readiness-${{ contains(github.event.head_commit.message, '[native-only]') && 'native' || 'apk' }}
   cancel-in-progress: true
 
 permissions:

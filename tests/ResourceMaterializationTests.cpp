@@ -2943,6 +2943,19 @@ static void TestWholeLiveProducerTable() {
   runtime.live_image_limit = 3;
   Check(!MaterializeLiveProducerTable(plan, runtime, snapshot, spec) && state.host_reads == 0,
         "partial texture domain accepted");
+  // Untracked GPU writes and writable images cannot certify a read-only
+  // table binding. Reject before querying the producer or reading memory.
+  state = {};
+  runtime.live_image_limit = 8;
+  plan.info.bda_writes = true;
+  Check(!MaterializeLiveProducerTable(plan, runtime, snapshot, spec) &&
+        state.proofs == 0 && state.host_reads == 0,
+        "untracked writes reached the speculative producer proof");
+  plan.info.bda_writes = false;
+  plan.info.images.front().written = true;
+  Check(!MaterializeLiveProducerTable(plan, runtime, snapshot, spec) &&
+        state.proofs == 0 && state.host_reads == 0,
+        "writable image reached the speculative producer proof");
 }
 
 static void TestAuthoritativeLiveScalarTable() {

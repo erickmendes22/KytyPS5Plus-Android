@@ -4,6 +4,10 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Entrega Android solicitada após #906
+
+A entrega de APK volta a ser habilitada por ordem posterior do usuário. Manter o contrato ativo da faixa integral, o controle #902 e a regressão #904; validar os testes locais/CI, registrar revisão e assinatura e distinguir qualquer medição de gameplay posterior. Nenhum corte global da tabela foi demonstrado.
+
 ## Atualização do contrato ativo — e156fab / e283b46
 
 A validação rápida de #905 e #906 passou. A consulta de propriedade por intervalo tem certificado local; o efeito no tempo de frame não foi medido. A segunda revisão integra folhas exclusivamente GPU na caminhada autoritativa com restauração localizada. A regressão completa de #906 ainda está em execução. O contrato ativo continua sendo a mesma tabela de 3184 bytes, com zero leituras host e sem repetir trabalho de admissão recusada; não houve corte causal global. A comparação de todos os consumidores exige suas entradas reais: o ZIP 120808 não as inclui e a materialização dos ZIPs históricos foi negada pelo serviço de arquivos nesta sessão. Não inferir equivalência de descritores V#, T#, S# ou endereços dependentes a partir das folhas escalares. Não gerar APK de correção parcial.
