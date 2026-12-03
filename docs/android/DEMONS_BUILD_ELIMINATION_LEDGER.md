@@ -4,6 +4,14 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## APK #907 / 51b57f0 — entrega assinada e verificada (03/12/2026)
+
+[Execução #907](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/47146645710), [artefato APK](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/47146645710/artifacts/15747342392). Revisão integral `51b57f0b607db5e763d77fe24957729b58d61343`, confirmada no manifesto e em libmain.so. APK de 18.902.306 bytes, versionCode 1007, pacote com.kytyps5.plus, minSdk 31, ABI ARM64. SHA-256 `749e423b8a87b60abd326c65a69e48fbd27ee68743d5439e09891efd24d6730e`. Assinatura V2 e digest do pacote verificados independentemente, além do apksigner no CI. Mesmo certificado SHA-256 da #904: `8f5f176fc9fc9654de485ac73a8d1873ceb2b61122fd93f9da95717aa1309ee0`.
+
+- #906 (e283b46): nove grupos de regressão de shaders aprovados conforme LastTest.log baixado; testes de áudio/memória e rápidos também aprovados. #907: testes rápidos, compilação ARM64, unitários Android, auditoria de dependências e assinatura aprovados. Regressão nativa completa da #907 ainda em execução no momento da entrega.
+- Reexame da ISA do leitor 1114dd977f3d0adb, extraída do ZIP 120808 e decodificada com LLVM gfx1010: 0x74, 0x7c, 0x84 e 0x8c carregam 21 DWORDs de s[18:19] para constantes usadas pelas operações vetoriais subsequentes; os descritores V# dos buffers são obtidos por outros operandos. O plano registrado tem 39 slots, 21 folhas mistas, sem controle de recursos. Isso fundamenta a rota de folhas GPU da revisão e283b46; não comprova o resultado em jogo.
+- Nenhum ramo causal de gameplay novo fechado. A espera da faixa de 3184 bytes e a recuperação da regressão de PM4 permanecem aguardando captura na mesma cena/driver. Comparar #902 (210,17 ms/flip; 20,10 ms/flip de espera da página) e #904 (291,90/300,46 ms/flip), incluindo a matriz e todos os demais consumidores. Não tratar ganho previsto como medido.
+
 ## Entrega Android solicitada após #906
 
 Por instrução posterior do usuário, a revisão seguinte habilita novamente o APK na branch original. As duas revisões nativas anteriores passaram nos testes rápidos; a regressão completa ainda está em execução. O preflight reutiliza os leitores diretos pré-decodificados, recusa escritas GPU sem rastreamento ou imagens graváveis antes de consultar o produtor e não publica diagnósticos de descritor de uma tentativa pura. Não houve nova medição de gameplay; a remoção total dos downloads da tabela permanece não comprovada. O workflow separa validação nativa de entrega para não cancelar a #906. O APK será avaliado contra #902/#904 na mesma cena e configuração; não contabilizar ganho previsto como medido.

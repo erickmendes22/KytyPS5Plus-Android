@@ -4,6 +4,10 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## APK #907 — contrato ativo após entrega
+
+APK da revisão 51b57f0 compilado, assinado e verificado; controles sintéticos anteriores aprovados na #906, testes rápidos e Android aprovados na #907. O leitor da matriz 1114dd977f3d0adb foi novamente decodificado da captura 120808: seus 21 DWORDs nos PCs 0x74/0x7c/0x84/0x8c são usados em cálculos vetoriais, não nos descritores de buffer. A próxima comparação da mesma faixa/tick e cena deve medir readback de toda a tabela, custo PM4, saída e tempo/flip. A entrega não certifica ganho real nem fecha a causa global. Ver [registro de eliminação](DEMONS_BUILD_ELIMINATION_LEDGER.md).
+
 ## Entrega Android solicitada após #906
 
 A entrega de APK volta a ser habilitada por ordem posterior do usuário. Manter o contrato ativo da faixa integral, o controle #902 e a regressão #904; validar os testes locais/CI, registrar revisão e assinatura e distinguir qualquer medição de gameplay posterior. Nenhum corte global da tabela foi demonstrado.

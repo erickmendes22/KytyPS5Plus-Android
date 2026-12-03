@@ -4,6 +4,14 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## APK #907 — evidência de entrega, sem resultado de gameplay
+
+| Aresta | Evidência | Estado |
+|---|---|---|
+| Admissão → materialização autoritativa | #906: nove grupos de regressão de shaders aprovados, inclusive resource_materialization; #907: testes rápidos e compilação Android aprovados. | MATCH local nos casos testados. |
+| Matriz → uso vetorial | ISA real do leitor 1114dd977f3d0adb: PCs 0x74/0x7c/0x84/0x8c, 21 DWORDs usados como constantes, descritores V# separados. | MATCH local da função dos operandos; zero espera no aparelho não comprovada. |
+| Faixa integral → zero espera | APK #907 assinado e verificado, sem nova captura. | INCOMPLETE. |
+
 ## Entrega solicitada após #906
 
 | Aresta | Evidência | Estado |
