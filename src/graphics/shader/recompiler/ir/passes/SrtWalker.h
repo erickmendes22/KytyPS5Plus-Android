@@ -4,6 +4,7 @@
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
 #include "common/srtBatchCompare.h"
 #include "graphics/host_gpu/renderer/ProducerSamplerDomain.h"
+#include "graphics/host_gpu/renderer/LiveProducerProbe.h"
 
 #include <algorithm>
 #include <array>
@@ -53,6 +54,7 @@ struct LiveSrtWalk {
     ProducerSamplerDomain::LiveTable table;
     std::vector<uint32_t> slots;
     bool incompatible = false;
+    ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4> probe;
 };
 
 struct SrtRuntime {
@@ -110,6 +112,7 @@ struct SrtRuntime {
     // Limit of the actual enabled native descriptor set; zero means unavailable.
     uint32_t producer_sampler_limit = 0; 
     bool (*get_live_producer_table)(uint64_t, uint64_t, ProducerSamplerDomain::LiveTable&) = nullptr;
+    ProducerSamplerDomain::LiveTableRanges (*get_live_producer_ranges)() = nullptr;
     bool (*get_live_producer_images)(uint64_t, const ProducerSamplerDomain::LiveTable&,
                                      ProducerSamplerDomain::RecordDomain<8>&) = nullptr;
     uint32_t live_image_limit = 0;

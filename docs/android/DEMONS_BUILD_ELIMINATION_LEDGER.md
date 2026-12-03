@@ -4,6 +4,32 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## #904 / 5438b3f — regressoes e correcao em validacao (sem APK)
+
+Captura `20261203-120808`, duas sessoes. Referencia #902: 210,17 ms/flip;
+#904: 291,90 e 300,46 ms/flip. Na primeira sessao, PM4 ativo 248,85
+contra 160,65 ms/flip; a espera de downloads caiu de 23,83 para 18,75
+ms/flip, mas a matriz continuou esperando 13,39 ms/flip. Exemplo:
+`0x2088800d0`, tick 12408, produtor `22e0328668b00aa3`, consumidor
+`1114dd977f3d0adb`, faixa `0x208880010+3184`, 53.553.958 ns em duas
+cobrancas na janela. A tentativa anterior ao cache e a repeticao de
+consultas de propriedade sao custos demonstraveis no codigo. A recusa
+especifica da matriz nao foi registrada no ZIP.
+
+Etapa de teste nativo apenas: consultar memo antes da tentativa, usar
+intervalos dos produtores ativos e memorizar recusas de propriedade
+somente durante uma caminhada pura. GCC e Clang: fixture isolada com
+103.209 verificacoes, 100.000 consultas externas sem chamada ao produtor,
+796 palavras recusadas com uma chamada, duas aliases com duas chamadas.
+A integracao inclui um teste usando a tabela de registros real.
+
+Nenhuma causa de gameplay nova eliminada. Ainda faltam a prova integrada
+para os consumidores da tabela, incluindo V#, enderecos dependentes e
+leituras externas sujas, e a eliminacao da caminhada duplicada nos casos
+que ainda recusam. Nao gerar APK desta etapa. A proxima decisao exige
+zero leituras host da faixa nos casos com entradas equivalentes, sem
+trabalho de materializacao duplicado para recusas.
+
 ## APK após a #902 — tabela de 796 DWORDs no buffer nativo
 
 A [CI #903](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/47130298636)

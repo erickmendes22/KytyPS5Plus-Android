@@ -1,4 +1,6 @@
 #include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
+#include "graphics/host_gpu/renderer/LiveProducerProbe.h"
+#include "kernel/addressFold.h"
 #include <cassert>
 #include <cstdio>
 #include <limits>
@@ -35,6 +37,56 @@ void CheckInterleavedProducers(std::array<uint32_t,12> sgprs) {
     assert(!table.FindSamplerMirror(shapes[0].destination.address + 192));
 }
 
+void CheckLiveProbe(std::array<uint32_t,12> sgprs) {
+    namespace D = Libs::Graphics::ProducerSamplerDomain;
+    using Probe = D::LiveProducerProbe<D::LiveTable, 4>;
+    ReadTable table;
+    sgprs[2] = sgprs[6] = MaxWords;
+    const auto shape = Describe(sgprs, 13);
+    std::array<uint32_t, MaxWords> input{};
+    assert(shape.Valid());
+    assert(table.Arm(shape, input, std::array{uint32_t(MaxWords), uint32_t(MaxWords), 0u, 0u}, {1, 2}, 10, 1));
+    const auto base = shape.destination.address;
+    const auto ranges = table.WholeTableRanges();
+    assert(ranges[0].address == base && ranges[0].writer == 10 && ranges[0].words == MaxWords);
+    struct Fixture {
+        static unsigned& Calls() { static unsigned n=0; return n; }
+        static bool& Accept() { static bool value=false; return value; }
+        static uint64_t& Base() { static uint64_t value=0; return value; }
+        static bool Get(uint64_t address,uint64_t bytes,D::LiveTable& t) {
+            ++Calls();
+            uint64_t folded=0;
+            if (!Accept() || !Kernel::AddressFold::FoldSpan(address,bytes,&folded) || folded!=Base()) return false;
+            t={address,10,MaxWords};
+            return true;
+        }
+    };
+    Fixture::Base()=base;
+    Fixture::Calls()=0; Fixture::Accept()=false;
+    Probe p{.ranges=ranges,.indexed=true};
+    D::LiveTable out{};
+    for (unsigned i=0;i<100000;++i)
+        assert(!p.Lookup(base+0x2000+4*(i%256),4,out,Kernel::AddressFold::FoldSpan,Fixture::Get));
+    assert(Fixture::Calls()==0);
+    for (unsigned i=0;i<MaxWords;++i)
+        assert(!p.Lookup(base+4*i,4,out,Kernel::AddressFold::FoldSpan,Fixture::Get));
+    assert(Fixture::Calls()==1);
+    for (unsigned i=0;i<MaxWords;++i)
+        assert(!p.Lookup(base+Kernel::AddressFold::kFoldSize+4*i,4,out,Kernel::AddressFold::FoldSpan,Fixture::Get));
+    assert(Fixture::Calls()==2);
+    assert(Probe::Intersects(ranges,base-4,8,Kernel::AddressFold::FoldSpan));
+    assert(!Probe::Intersects(ranges,base-4,4,Kernel::AddressFold::FoldSpan));
+    assert(!Probe::Intersects(ranges,base+4*MaxWords,4,Kernel::AddressFold::FoldSpan));
+    Fixture::Accept()=true;
+    p={.ranges=ranges,.indexed=true};
+    assert(p.Lookup(base+4*(MaxWords-1),4,out,Kernel::AddressFold::FoldSpan,Fixture::Get));
+    assert(out.address==base && out.writer==10 && Fixture::Calls()==3);
+    table.Invalidate(base+4,4);
+    const auto empty=table.WholeTableRanges();
+    assert(std::ranges::none_of(empty,[](const auto& r){return r.writer!=0;}));
+    std::printf("live producer range routing: unrelated=0, rejected 796-word table=1, two aliases=2, new walk revalidates\n");
+}
+
 int main() {
     for (const auto opcode : {0x15u, 0x25u, 0x2du, 0x35u, 0x38u}) {
         assert(!MayReadOrdinary(opcode, 4, false));
@@ -50,6 +102,7 @@ int main() {
         0x16ffe810,0x00100002,1,0x0004dfac};
     const auto shape=Describe(sgprs,3);
     CheckInterleavedProducers(sgprs);
+    CheckLiveProbe(sgprs);
     assert(shape.Valid() && shape.destination.address==0x20ed7fcb0ull && shape.destination.bytes==720);
     assert(!Describe(sgprs,2).Valid());
     auto alias=sgprs;alias[0]=alias[4];assert(!Describe(alias,3).Valid());

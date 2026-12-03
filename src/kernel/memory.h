@@ -152,6 +152,7 @@ std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureProfiledShaderWords(
 bool GetProducerSamplerMirror(uint64_t address, Graphics::ProducerSamplerDomain::Samplers& output);
 bool GetLiveProducerTable(uint64_t address, uint64_t bytes, Graphics::ProducerSamplerDomain::LiveTable& table);
 bool HasLiveProducerTable();
+Graphics::ProducerSamplerDomain::LiveTableRanges GetLiveProducerRanges();
 bool GetLiveProducerImages(uint64_t address, const Graphics::ProducerSamplerDomain::LiveTable& table,
                             Graphics::ProducerSamplerDomain::RecordDomain<8>& output);
 bool GetProducerWritableCandidate(uint64_t address, std::array<uint32_t, 4>& expected);

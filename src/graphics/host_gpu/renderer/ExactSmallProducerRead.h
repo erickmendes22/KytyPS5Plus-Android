@@ -227,6 +227,15 @@ public:
         }
         return nullptr;
     }
+    [[nodiscard]] ProducerSamplerDomain::LiveTableRanges WholeTableRanges() const {
+        ProducerSamplerDomain::LiveTableRanges ranges{};
+        for (size_t i = 0; i < m_entries.size(); ++i) {
+            const auto& entry = m_entries[i];
+            if (entry.writer && entry.destination.bytes == MaxWords * sizeof(uint32_t))
+                ranges[i] = {entry.destination.address, entry.writer, MaxWords};
+        }
+        return ranges;
+    }
     [[nodiscard]] bool HasWholeTable() const {
         return Active() && std::ranges::any_of(m_entries, [](const auto& entry) {
             return entry.writer && entry.destination.bytes == MaxWords * sizeof(uint32_t);

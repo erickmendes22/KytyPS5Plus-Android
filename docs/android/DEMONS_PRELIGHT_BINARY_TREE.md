@@ -4,6 +4,16 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Contrato ativo #904 — custo da admissao e leitura residual da tabela
+
+Mesmo produtor, mesma faixa de 3184 bytes, matriz em 0x2088800d0 no
+tick 12408 -> materializacao -> descarga de quatro bytes. Corrigir o
+custo da tentativa antes do cache e o excesso de consultas sem presumir
+que isso remove a leitura. A etapa nativa sem APK testa apenas o custo
+da admissao e sua invalidacao. O contrato completo permanece aberto ate
+que todos os operandos da tabela sejam consumidos no GPU sem espera e
+com saidas equivalentes. Preservar a cobertura de T# e S# ja certificada.
+
 ## Contrato ativo após integrar a tabela nativa
 
 Versão de 796 DWORDs publicada no buffer nativo → materialização dos

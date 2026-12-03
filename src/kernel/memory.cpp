@@ -1509,6 +1509,10 @@ bool GetLiveProducerTable(uint64_t guest, uint64_t bytes, Graphics::ProducerSamp
 bool HasLiveProducerTable() {
     return g_gpu_resources && GetGpuResources().GetBufferCache().HasLiveProducerTable();
 }
+Graphics::ProducerSamplerDomain::LiveTableRanges GetLiveProducerRanges() {
+    if (!g_gpu_resources) return {};
+    return GetGpuResources().GetBufferCache().LiveProducerRanges();
+}
 bool GetLiveProducerImages(uint64_t guest, const Graphics::ProducerSamplerDomain::LiveTable& table,
                             Graphics::ProducerSamplerDomain::RecordDomain<8>& output) {
     constexpr uint64_t bytes = sizeof(std::array<uint32_t, 8>);

@@ -102,6 +102,9 @@ public:
     [[nodiscard]] bool GetLiveProducerTable(uint64_t address, uint64_t bytes,
                                             ProducerSamplerDomain::LiveTable& table);
     [[nodiscard]] bool HasLiveProducerTable() const { return m_exact_producer_reads.HasWholeTable(); }
+    [[nodiscard]] ProducerSamplerDomain::LiveTableRanges LiveProducerRanges() const {
+        return m_exact_producer_reads.WholeTableRanges();
+    }
     [[nodiscard]] bool GetLiveProducerImages(uint64_t address,
                                              const ProducerSamplerDomain::LiveTable& table,
                                              ProducerSamplerDomain::RecordDomain<8>& output);

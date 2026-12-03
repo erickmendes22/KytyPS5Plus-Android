@@ -4,6 +4,14 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## #904 — regressao de preparacao da tabela, sem nova APK
+
+| Aresta | Evidencia | Estado |
+|---|---|---|
+| Consulta ao cache -> tentativa nativa | A #904 tenta materializar antes de consultar o memo. A fixture de roteamento elimina 100.000 chamadas externas e reduz 796 chamadas recusadas a uma por alias. | DIVERGENCE do custo local, correcao em validacao integrada. |
+| Escritor -> leitura da matriz | ZIP 120808: tick 12408, produtor 22e0328668b00aa3, leitor 1114dd977f3d0adb, 0x2088800d0, dentro da faixa 3184 bytes. O download continua. | INCOMPLETE: motivo concreto da recusa nao registrado. |
+| Tabela -> todos os consumidores GPU | #904 tem prova sintetica de apenas tres binarios e nao do conjunto completo. | INCOMPLETE; nao atribuir ganho ou corte global. |
+
 ## Após a #902 — versão nativa da tabela no renderer
 
 | Aresta | Evidência | Estado |

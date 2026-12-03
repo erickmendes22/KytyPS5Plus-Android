@@ -1954,6 +1954,16 @@ bool MaterializeLiveProducerTable(const ResourcePlan& program, const SrtRuntime&
             return trial.original.read_clean_memory(trial.original.userdata, address, words);
         }
     } trial {original, original, {}};
+    if (original.get_live_producer_ranges) {
+        trial.live.probe.ranges = original.get_live_producer_ranges();
+        trial.live.probe.indexed = true;
+        if (std::ranges::none_of(trial.live.probe.ranges, [](const auto& r) { return r.writer != 0; }))
+            return false;
+    }
+    struct ScopedTrial {
+        const bool previous = std::exchange(t_write_descriptor_trial, true);
+        ~ScopedTrial() { t_write_descriptor_trial = previous; }
+    } scoped_trial;
     const auto slots = program.srt_reads.size();
     trial.live.slots.assign(slots, UINT32_MAX);
     auto& runtime = trial.runtime;

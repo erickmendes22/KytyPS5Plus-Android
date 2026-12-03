@@ -599,7 +599,6 @@ struct PipelineCache::ProgramCache {
 				EXIT_IF(!ShaderRecompiler::IR::MaterializeResources(
 				    resource_plan, runtime, resources, specialization));
 			} else {
-                if (TryLiveProducerTable(runtime)) return MatchPermutation<HasCalls>(push_data_cursor);
 				if(auto* deferred=TryDeferredCounter(runtime,push_data_cursor))return deferred;
 				if (runtime.allow_write_descriptor_gate && runtime.read_clean_memory &&
 				    resource_plan.sole_write_buffer != UINT32_MAX &&
@@ -640,7 +639,10 @@ struct PipelineCache::ProgramCache {
 				const bool retain = retain_output && runtime.read_clean_memory != nullptr &&
 				    resource_plan.shader_hash != DemonsMaterialScalarPolicy::Shader;
 				EXIT_IF(!memo.Materialize(resource_plan, execution, resources, specialization,
-				                          retain ? Output::Retain : Output::Copy));
+				                          retain ? Output::Retain : Output::Copy, this,
+				                          +[](void* context, const ShaderRecompiler::IR::SrtRuntime& rt) {
+				                              return static_cast<SourceEntry*>(context)->TryLiveProducerTable(rt);
+				                          }));
 				RememberCounterWitness();
 			}
 			return MatchPermutation<HasCalls>(push_data_cursor);
@@ -661,7 +663,7 @@ struct PipelineCache::ProgramCache {
 		unsigned counter_admits=0,counter_refusals=0;
 		DemonsSrtRetry counter_retry;
 		void RememberCounterWitness(){
-			if(!resource_plan.ds_counter_gate||resources.native_srt||
+			if(!resource_plan.ds_counter_gate||resources.native_srt||specialization.live_srt_buffer!=UINT32_MAX||
 			   std::ranges::any_of(counter_witnesses,[&](const auto& w){return w.Matches(resources,specialization);}))return;
 			if(counter_witnesses.size()==8)counter_witnesses.pop_front();
 			counter_witnesses.push_back({resources.buffers,resources.images,resources.samplers,specialization});
@@ -1420,6 +1422,7 @@ struct PipelineCache::ProgramCache {
             if (!diagnostic && graphics.optional_features.sampled_image_array_non_uniform_indexing &&
                 DemonsSrtHot::Enabled() && Libs::LibKernel::Memory::HasLiveProducerTable()) {
                 runtime.get_live_producer_table = Libs::LibKernel::Memory::GetLiveProducerTable;
+                runtime.get_live_producer_ranges = Libs::LibKernel::Memory::GetLiveProducerRanges;
                 runtime.get_live_producer_images = Libs::LibKernel::Memory::GetLiveProducerImages;
                 runtime.live_image_limit = std::min({
                     native_limits.maxPerStageDescriptorSampledImages,

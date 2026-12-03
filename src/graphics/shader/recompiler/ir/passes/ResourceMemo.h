@@ -43,7 +43,8 @@ public:
 	// Retain is for a caller that keeps the same outputs and never edits them
 	// between calls. InvalidateOutput() before replacing or editing either output.
 	bool Materialize(const ResourcePlan& plan, const SrtRuntime& runtime, ResourceSnapshot& snapshot,
-	                 ResourceSpecialization& specialization, Output output = Output::Copy);
+	                 ResourceSpecialization& specialization, Output output = Output::Copy,
+	                 void* live_context = nullptr, bool (*live_materialize)(void*, const SrtRuntime&) = nullptr);
 	void InvalidateOutput() { m_retained_slot = NoSlot; }
 
 	[[nodiscard]] size_t Size() const { return m_entries.size(); }

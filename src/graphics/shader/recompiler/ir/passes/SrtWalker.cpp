@@ -1,3 +1,4 @@
+#include "kernel/addressFold.h"
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
 #include "graphics/shader/recompiler/ir/passes/srtInvariantGuards.h"
@@ -2242,7 +2243,8 @@ bool SelectLiveProducerTable(const SrtRuntime& runtime, uint64_t address, uint64
     auto& live = *runtime.live_srt;
     if (live.table.Contains(address, bytes)) return true;
     ProducerSamplerDomain::LiveTable table;
-    if (!runtime.get_live_producer_table(address, bytes, table) || !table.Contains(address, bytes))
+    if (!live.probe.Lookup(address, bytes, table, Kernel::AddressFold::FoldSpan,
+                           runtime.get_live_producer_table) || !table.Contains(address, bytes))
         return false;
     if (live.table.writer && live.table != table) live.incompatible = true;
     else live.table = table;

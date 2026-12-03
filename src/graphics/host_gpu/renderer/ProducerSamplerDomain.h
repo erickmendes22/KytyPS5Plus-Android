@@ -36,6 +36,7 @@ struct LiveTable {
     }
     bool operator==(const LiveTable&) const = default;
 };
+using LiveTableRanges = std::array<LiveTable, 4>;
 
 // Partition at 32 lanes, conservatively covering wave32 and wave64.
 // Within a partition the correction is shared, while the reciprocal seeds

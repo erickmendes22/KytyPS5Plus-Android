@@ -2,6 +2,7 @@
 #include "graphics/shader/recompiler/ir/passes/ExactMemoKey.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMemoRebase.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
+#include "kernel/addressFold.h"
 
 #include <algorithm>
 #include <array>
@@ -332,14 +333,25 @@ void ResourceMemo::Forget(uint32_t index) {
 
 bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runtime,
                                ResourceSnapshot& snapshot, ResourceSpecialization& specialization,
-                               Output output) {
+                               Output output, void* live_context,
+                               bool (*live_materialize)(void*, const SrtRuntime&)) {
 	const auto last_output = std::exchange(m_retained_slot, NoSlot);
+	bool live_attempted = false;
+	const auto try_live = [&] {
+		if (live_attempted || !live_materialize || !runtime.get_live_producer_table ||
+		    !runtime.read_clean_memory) return false;
+		live_attempted = true;
+		return live_materialize(live_context, runtime);
+	};
+	const auto materialize_uncached = [&] {
+		return try_live() || MaterializeResources(plan, runtime, snapshot, specialization);
+	};
 	// Linked call sources read their code through source_reads, outside the log.
 	// F needs the actual address-to-value read log for this draw; rebasing a
 	// previous snapshot would preserve values but make its addresses stale.
 	if (!Enabled() || !plan.source_reads.empty() || DemonsCausalMatrix::Mode()==DemonsCausalMatrix::Trace) {
 		Bump(g_uncached);
-		return MaterializeResources(plan, runtime, snapshot, specialization);
+		return materialize_uncached();
 	}
 	// Rebase on/off changes the key layout: start over when it flips.
 	const bool exact = runtime.read_clean_memory != nullptr;
@@ -394,7 +406,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 			if (m_index.empty()) {
 				Bump(g_cooldown_skips);
 				Bump(g_uncached);
-				return MaterializeResources(plan, runtime, snapshot, specialization);
+				return materialize_uncached();
 			}
 		} else {
 			++m_exact_attempts;
@@ -472,7 +484,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		if (entry.clean_retry != 0) {
 			--entry.clean_retry;
 			Bump(g_uncached);
-			return MaterializeResources(plan, runtime, snapshot, specialization);
+			return materialize_uncached();
 		}
 		// Compile validation only on the first matching key that reads memory.
 		const bool memory_free = entry.log.complete && entry.log.entries.empty();
@@ -483,6 +495,17 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		    m_exact_buffer_bases.Validate(entry.snapshot, runtime.user_data);
 		bool log_matches = false;
 		const bool relocated = root_rebase && entry.root_base != root_base;
+		// Do not replay CPU table values just because the writer completed.
+		// Only an intersecting witness can request native preparation here.
+		if (!memory_free && runtime.get_live_producer_ranges && live_materialize) {
+			const auto ranges = runtime.get_live_producer_ranges();
+			using Probe = ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>;
+			const bool touches_live = relocated || std::ranges::any_of(entry.log.entries, [&](const auto& read) {
+				return read.kind != SrtReadLog::Kind::Mapped &&
+				    Probe::Intersects(ranges, read.address, read.bytes, Kernel::AddressFold::FoldSpan);
+			});
+			if (touches_live && try_live()) { Forget(slot); return true; }
+		}
 		if (bases_valid) {
 			if (relocated) {
 				// Only the pure batch callback can validate a shifted log. Never
@@ -531,7 +554,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 				// after repeated refusals of this key, up to 31 opportunities.
 				entry.clean_retry = (1u << entry.clean_refusals) - 1u;
 				if (entry.clean_refusals < 5u) ++entry.clean_refusals;
-				return MaterializeResources(plan, runtime, snapshot, specialization);
+				return materialize_uncached();
 			}
 		}
 		// An observed-key match may have a different full static hash.
@@ -541,13 +564,13 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		if (exact && !collect) {
 			Bump(g_cooldown_skips);
 			Bump(g_uncached);
-			return MaterializeResources(plan, runtime, snapshot, specialization);
+			return materialize_uncached();
 		}
 		if (exact && m_index.size() >= std::min<size_t>(8, MaxEntries()) &&
 		    !m_exact_admission.Observe(m_hash)) {
 			Bump(g_admission_skips);
 			Bump(g_uncached);
-			return MaterializeResources(plan, runtime, snapshot, specialization);
+			return materialize_uncached();
 		}
 		Bump(g_misses);
 		if (!exact && TraceEnabled() && !m_entries.empty()) TraceMiss();
@@ -557,7 +580,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		// as uncached. Discard it; do not collect new logs in cooldown.
 		if (slot != NoSlot) Forget(slot);
 		Bump(g_cooldown_skips);
-		return MaterializeResources(plan, runtime, snapshot, specialization);
+		return materialize_uncached();
 	}
 	// Capture a new key before the first reader, as BuildKey did. For a
 	// matching but stale entry its stored key is already that exact snapshot;
@@ -565,6 +588,11 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	// have changed. Hits and rejected misses never need a temporary key copy.
 	const bool keep_exact_key = exact && slot != NoSlot;
 	if (exact && !keep_exact_key) exact_key.Assign(m_key);
+	// Native slots carry GPU addresses rather than CPU value witnesses.
+	if (try_live()) {
+		if (slot != NoSlot) Forget(slot);
+		return true;
+	}
 	bool ok = false;
 	{
 		m_log.max_value_bytes = exact ? 4096 : SrtReadLog::MaxValueBytes;
