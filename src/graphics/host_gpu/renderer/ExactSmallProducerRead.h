@@ -91,18 +91,41 @@ struct ReadRecord {
     uint32_t successful_reads=0;
     // Keyed by the descriptor's actual first DWORD. No fixed 180-word/offset restriction.
     std::map<uint32_t, ProducerSamplerDomain::Samplers> sampler_mirrors;
+    std::map<uint32_t, ProducerSamplerDomain::RecordDomain<8>> image_mirrors;
+    [[nodiscard]] bool CoversDescriptor(uint64_t address, uint64_t bytes) const {
+        return writer && proof.Valid() && bytes && !((address | bytes) & 3u) &&
+            destination.bytes >= bytes && address >= destination.address &&
+            address - destination.address <= destination.bytes - bytes;
+    }
+    template<std::size_t Width>
+    [[nodiscard]] ProducerSamplerDomain::RecordDomain<Width>
+    DescriptorMirror(uint64_t address) const {
+        if (!CoversDescriptor(address, Width * sizeof(uint32_t))) return {};
+        const auto first = uint32_t((address - destination.address) / sizeof(uint32_t));
+        const auto words = uint32_t(destination.bytes / sizeof(uint32_t));
+        const auto input = std::span(source).first(words);
+        if constexpr (Width == 4) {
+            return ProducerSamplerDomain::Mirror(input, ProducerSamplerDomain::Get(proof.period, first, words));
+        } else {
+            return ProducerSamplerDomain::Mirror(
+                input, ProducerSamplerDomain::BuildIndexDomain<Width>(proof.period, first, words));
+        }
+    }
     [[nodiscard]] bool CoversSampler(uint64_t address) const {
-        return writer && proof.Valid() && !(address & 3u) &&
-            destination.bytes >= 16 && address >= destination.address &&
-            address - destination.address <= destination.bytes - 16;
+        return CoversDescriptor(address, sizeof(ProducerSamplerDomain::Descriptor));
+    }
+    [[nodiscard]] const ProducerSamplerDomain::RecordDomain<8>& ImageMirror(uint64_t address) {
+        static const ProducerSamplerDomain::RecordDomain<8> empty;
+        if (!CoversDescriptor(address, 32)) return empty;
+        const auto first = static_cast<uint32_t>((address - destination.address) / 4);
+        if (auto it = image_mirrors.find(first); it != image_mirrors.end()) return it->second;
+        return image_mirrors.emplace(first, DescriptorMirror<8>(address)).first->second;
     }
     [[nodiscard]] std::span<const ProducerSamplerDomain::Descriptor> SamplerMirror(uint64_t address) {
         if(!CoversSampler(address))return {};
         const auto first=uint32_t((address-destination.address)/4);
         if(auto found=sampler_mirrors.find(first);found!=sampler_mirrors.end())return found->second;
-        const auto words=uint32_t(destination.bytes/4);
-        auto values=ProducerSamplerDomain::Mirror(std::span(source).first(words),
-            ProducerSamplerDomain::Get(proof.period,first,words));
+        auto values = DescriptorMirror<4>(address);
         return sampler_mirrors.emplace(first,std::move(values)).first->second;
     }
     [[nodiscard]] bool Covers(uint64_t address, uint64_t bytes) const {
@@ -172,6 +195,7 @@ public:
         std::copy(source.begin(),source.end(),r.source.begin());
         // Only materialize mirrors for actually consumed S# descriptors.
         r.sampler_mirrors.clear();
+        r.image_mirrors.clear();
         return true;
     }
     // Atomic result: a refused lane cannot leak a partial descriptor.
@@ -193,10 +217,17 @@ public:
         if(record.successful_reads!=UINT32_MAX)++record.successful_reads;
         return true;
     }
-    [[nodiscard]] ReadRecord* FindSamplerMirror(uint64_t address) {
+    [[nodiscard]] ReadRecord* FindDescriptor(uint64_t address, uint64_t bytes) {
         if(!Active())return nullptr;
-        for(auto& r:m_entries)if(r.CoversSampler(address))return &r;
+        for (auto& record : m_entries) {
+            if (record.CoversDescriptor(address, bytes)) return &record;
+        }
         return nullptr;
+    }
+    [[nodiscard]] bool HasWholeTable() const {
+        return Active() && std::ranges::any_of(m_entries, [](const auto& entry) {
+            return entry.writer && entry.destination.bytes == MaxWords * sizeof(uint32_t);
+        });
     }
     [[nodiscard]] ReadRecord* Find(uint64_t address,uint64_t bytes) {
         if(!Active())return nullptr;

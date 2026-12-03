@@ -260,6 +260,109 @@ void CheckProducerSamplerTopology(const char* output_path) {
   std::printf("[host]    %-32s ok\n",name);
 }
 
+void CheckLiveProducerImageTopology(const char* output_path) {
+  constexpr const char* name = "LiveProducerImageTopology";
+  using namespace ShaderRecompiler::IR;
+  Program program{};
+  program.stage = ShaderType::Compute;
+  program.wave_size = 32;
+  program.srt_plan_complete = true;
+  program.resource_tracking_complete = true;
+  program.block_storage.push_back(std::make_unique<Block>());
+  auto* block = program.block_storage.back().get();
+  program.blocks.push_back(block);
+  auto& image = block->AppendNewInst(ValueOpcode::GetImageResource,
+      {Value(0u), Value(0u), Value(0u), Value(0u), Value(0u), Value(0u), Value(0u), Value(0u)});
+  auto& sampler = block->AppendNewInst(ValueOpcode::GetSamplerResource,
+      {Value(0u), Value(0u), Value(0u), Value(0u)});
+  auto& coords = block->AppendNewInst(ValueOpcode::MakeImageAddress,
+      {Value(0x3f000000u), Value(0x3f000000u), Value(0x3f000000u), Value(0u), Value(0u), Value(0u),
+       Value(0u), Value(0u), Value(0u), Value(0u), Value(0u), Value(0u), Value(0u)});
+  program.memory_info.push_back({.kind = ResourceKind::Image, .resource = 0, .sampler = 0});
+  auto& sample_info = program.memory_info[0];
+  sample_info.dmask = 0xf;
+  sample_info.image_sample_flags = ShaderRecompiler::Decoder::ImageSampleFlagLod;
+  sample_info.image_dimension = ShaderRecompiler::Decoder::ImageDimension::Dim3D;
+  sample_info.image_address_components = 4;
+  auto& sample = block->AppendNewInst(ValueOpcode::ImageSampleRaw,
+      {Value(&image), Value(&sampler), Value(&coords), Value(true)});
+  sample.SetFlags(MemoryFlags{.index = 0});
+  auto& x = block->AppendNewInst(ValueOpcode::CompositeExtractU32x4, {Value(&sample), Value(0u)});
+  auto& output = block->AppendNewInst(ValueOpcode::GetBufferResource,
+      {Value(0u), Value(0u), Value(0u), Value(0u)});
+  auto& srt = block->AppendNewInst(ValueOpcode::GetSrtResource);
+  auto& condition = block->AppendNewInst(ValueOpcode::ReadConst, {Value(&srt), Value(0u)});
+  program.srt_reads.push_back({Value(0u), 0});
+  program.memory_info.push_back({.kind = ResourceKind::Buffer, .resource = 1});
+  const auto store = [&](uint32_t offset, Inst& value) {
+    block->AppendNewInst(ValueOpcode::StoreBufferU32,
+        {Value(&output), Value(offset), Value(0u), Value(0u), Value(&value), Value(true)})
+        .SetFlags(MemoryFlags{.index = 1});
+  };
+  store(0, x);
+  store(4, condition);
+  program.descriptor_sources.resize(3);
+  program.descriptor_sources[0].dword_count = 8;
+  program.descriptor_sources[1].dword_count = 4;
+  ImageResource texture{};
+  texture.source = 0;
+  texture.resource_class = ImageResourceClass::Sampled;
+  texture.numeric_class = Prospero::TextureNumericClass::Float;
+  texture.dimension = ShaderRecompiler::Decoder::ImageDimension::Dim3D;
+  texture.read = true;
+  texture.indirect_root = 0;
+  texture.live_srt_word = 760;
+  texture.indirect_resources = {0, 1};
+  program.info.images.push_back(texture);
+  texture.live_srt_word = UINT32_MAX;
+  texture.indirect_resources.clear();
+  program.info.images.push_back(texture);
+  BufferResource native{};
+  native.source = UINT32_MAX;
+  native.read = true;
+  native.vector_access = true;
+  native.max_byte_extent = 796 * 4;
+  native.packed_stride = 4;
+  native.producer_sampler_words = true;
+  program.info.buffers.push_back(native);
+  BufferResource result{};
+  result.source = 2;
+  result.written = true;
+  result.packed_stride = 4;
+  program.info.buffers.push_back(result);
+  program.info.samplers.push_back({.source = 1});
+  program.info.sampled_pairs.push_back({0u, 0u, 0u});
+  program.info.live_srt_buffer = 0;
+  program.info.live_srt_words = {196};
+  ShaderComputeInputInfo compute{};
+  CollectShaderInfo(program, {.compute = &compute});
+  const auto spirv = ShaderRecompiler::Spirv::EmitProgram(program, {.compute = &compute});
+  ValidateSpirv(name, spirv);
+  uint32_t compares = 0;
+  uint32_t samples = 0;
+  for (size_t offset = 5; offset < spirv.size(); offset += spirv[offset] >> 16u) {
+    const auto op = static_cast<spv::Op>(spirv[offset] & 0xffffu);
+    compares += op == spv::OpIEqual;
+    samples += op == spv::OpImageSampleExplicitLod;
+  }
+  Require(name, "complete T# and live scalar", compares >= 8 && samples == 2,
+          "live image selection must compare eight DWORDs and retain both samples");
+  if (output_path) {
+    Require(name, "Vulkan fixture push offsets",
+        program.bindings.memory_offset_dword == 0u && program.bindings.UsesPushData(),
+        "live buffer test requires zero offsets in push data");
+    std::ofstream file(output_path, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(spirv.data()), spirv.size() * sizeof(uint32_t));
+    Require(name, "Vulkan fixture export", file.good(), "could not write native SPIR-V");
+    using Kind = DescriptorBindingKind;
+    std::printf("images buffers=%u producer=%u output=%u table=%u samplers=%u image=%u\n",
+        NativeBinding(program.stage, Kind::Buffers), program.info.buffers[0].descriptor_index,
+        program.info.buffers[1].descriptor_index, NativeBinding(program.stage, Kind::FlattenedSrt),
+        NativeBinding(program.stage, Kind::Samplers),
+        NativeBinding(program.stage, *DescriptorBindingForImage(program.info.images[0])));
+  }
+}
+
 int main(int argc, char** argv) {
   Common::InitializeThreads();
   Common::Subsystems subsystems;
@@ -271,5 +374,6 @@ int main(int argc, char** argv) {
   subsystems.Initialize<Libs::LibKernel::Memory::Lifecycle>();
   ShaderInit();
   CheckBindlessImageTopology();
-  CheckProducerSamplerTopology(argc == 2 ? argv[1] : nullptr);
+  CheckProducerSamplerTopology(argc >= 2 ? argv[1] : nullptr);
+  CheckLiveProducerImageTopology(argc == 3 ? argv[2] : nullptr);
 }

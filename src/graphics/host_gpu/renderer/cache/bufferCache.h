@@ -99,6 +99,12 @@ public:
         uint32_t adjustment);
     [[nodiscard]] bool TryReadExactProducer(uint64_t address, void* data, uint64_t bytes,uint64_t shader);
     [[nodiscard]] bool GetProducerSamplerMirror(uint64_t address, ProducerSamplerDomain::Samplers& output);
+    [[nodiscard]] bool GetLiveProducerTable(uint64_t address, uint64_t bytes,
+                                            ProducerSamplerDomain::LiveTable& table);
+    [[nodiscard]] bool HasLiveProducerTable() const { return m_exact_producer_reads.HasWholeTable(); }
+    [[nodiscard]] bool GetLiveProducerImages(uint64_t address,
+                                             const ProducerSamplerDomain::LiveTable& table,
+                                             ProducerSamplerDomain::RecordDomain<8>& output);
     [[nodiscard]] uint64_t GetProducerWritableCandidate(uint64_t address, std::array<uint32_t, 4>& expected);
     [[nodiscard]] const char* PrepareNativeDsBufferClear(uint64_t address, uint64_t root, uint64_t counts,
                                                          DemonsNativeBufferClear::Bindings& bindings);
@@ -392,7 +398,8 @@ private:
 	std::unique_ptr<MeshEmulationRing>                m_indirect_draw_ring;
 	Buffer* NativeSrtWordSource(uint64_t guest,uint64_t& address);
     ExactSmallProducer::ReadRecord* CertifiedProducerDescriptor(uint64_t address,
-                                                                const char** failure = nullptr);
+                                                                 const char** failure = nullptr,
+                                                                 uint64_t bytes = 16);
 	std::shared_ptr<Buffer> m_native_srt_mixed_buffer;
 	std::vector<std::weak_ptr<const NativeSrtSnapshot>> m_native_srt_mixed_slots;
 	size_t m_next_native_srt_mixed_slot=0;

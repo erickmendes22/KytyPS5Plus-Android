@@ -1303,7 +1303,7 @@ bool TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,
 			static std::atomic_uint32_t dirty_buffer {0};
 			const auto n = dirty_buffer.fetch_add(1u, std::memory_order_relaxed) + 1u;
 			if (n <= 12u || (n & (n - 1u)) == 0u) {
-				std::printf("[DS_SRT_BUFFER_READY] count=%u addr=0x%llx bytes=%llu\\n",
+				std::printf("[DS_SRT_BUFFER_READY] count=%u addr=0x%llx bytes=%llu\n",
 				            n, static_cast<unsigned long long>(vaddr),
 				            static_cast<unsigned long long>(size));
 			}
@@ -1495,6 +1495,28 @@ bool GetProducerSamplerMirror(uint64_t guest, Graphics::ProducerSamplerDomain::S
     return g_gpu_resources && Kernel::AddressFold::FoldSpan(guest,16,&address) &&
         IsGpuAddressRange(address,16) && IsMappedRange(guest,16) &&
         GetGpuResources().GetBufferCache().GetProducerSamplerMirror(address,output);
+}
+bool GetLiveProducerTable(uint64_t guest, uint64_t bytes, Graphics::ProducerSamplerDomain::LiveTable& table) {
+    uint64_t folded = 0;
+    if (!g_gpu_resources || !Kernel::AddressFold::FoldSpan(guest, bytes, &folded) ||
+        !IsGpuAddressRange(folded, bytes) ||
+        !GetGpuResources().GetBufferCache().GetLiveProducerTable(folded, bytes, table)) return false;
+    const auto offset = folded - table.address;
+    if (offset > guest) return false;
+    table.address = guest - offset;
+    return true;
+}
+bool HasLiveProducerTable() {
+    return g_gpu_resources && GetGpuResources().GetBufferCache().HasLiveProducerTable();
+}
+bool GetLiveProducerImages(uint64_t guest, const Graphics::ProducerSamplerDomain::LiveTable& table,
+                            Graphics::ProducerSamplerDomain::RecordDomain<8>& output) {
+    constexpr uint64_t bytes = sizeof(std::array<uint32_t, 8>);
+    uint64_t folded = 0;
+    auto native_table = table;
+    return g_gpu_resources && Kernel::AddressFold::FoldSpan(guest, bytes, &folded) &&
+        Kernel::AddressFold::FoldSpan(table.address, uint64_t{table.words} * 4, &native_table.address) &&
+        GetGpuResources().GetBufferCache().GetLiveProducerImages(folded, native_table, output);
 }
 bool GetProducerWritableCandidate(uint64_t address, std::array<uint32_t, 4>& expected) {
     return g_gpu_resources && GetGpuResources().GetBufferCache().GetProducerWritableCandidate(address, expected) != 0;

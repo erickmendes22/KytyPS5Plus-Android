@@ -49,6 +49,12 @@ struct ProducerSamplerUse {
     ProducerSamplerDomain::Samplers descriptors;
 };
 
+struct LiveSrtWalk {
+    ProducerSamplerDomain::LiveTable table;
+    std::vector<uint32_t> slots;
+    bool incompatible = false;
+};
+
 struct SrtRuntime {
 	std::span<const uint32_t> user_data;
 	uint64_t                  shader_base                = 0;
@@ -103,6 +109,11 @@ struct SrtRuntime {
     std::vector<ProducerSamplerUse>* producer_sampler_uses = nullptr;
     // Limit of the actual enabled native descriptor set; zero means unavailable.
     uint32_t producer_sampler_limit = 0; 
+    bool (*get_live_producer_table)(uint64_t, uint64_t, ProducerSamplerDomain::LiveTable&) = nullptr;
+    bool (*get_live_producer_images)(uint64_t, const ProducerSamplerDomain::LiveTable&,
+                                     ProducerSamplerDomain::RecordDomain<8>&) = nullptr;
+    uint32_t live_image_limit = 0;
+    LiveSrtWalk* live_srt = nullptr;
     // Finalize native leaves inside the authoritative walk, never in a second
     // speculative materialization. The callback records no GPU work on failure.
     std::shared_ptr<const NativeSrtSnapshot> (*capture_mixed_srt)(
@@ -233,6 +244,7 @@ void CompileSrtWalker(ResourcePlan& program);
 SrtRuntime CleanRuntime(SrtRuntime runtime);
 // Reads every value through read_branch_memory (requires it).
 SrtRuntime BranchRuntime(SrtRuntime runtime);
+bool SelectLiveProducerTable(const SrtRuntime& runtime, uint64_t address, uint64_t bytes);
 
 // Nonnegative affine coefficients: element zero is constant, remaining elements are
 // caller-selected leaves. Runtime range proofs must additionally exclude U32 wrap.

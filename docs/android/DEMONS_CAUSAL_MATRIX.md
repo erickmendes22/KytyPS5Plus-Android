@@ -4,6 +4,21 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Após a #902 — versão nativa da tabela no renderer
+
+| Aresta | Evidência | Estado |
+|---|---|---|
+| Intervalo de 3.184 bytes no tick escritor → binding de buffer do shader | O renderer exige propriedade GPU em toda a faixa e a mesma versão na entrada e saída da materialização. Os três binários capturados foram materializados sem callback de leitura host da tabela, com entradas externas modeladas. | MATCH local da materialização. Cobertura das versões vivas no Android aguarda captura. |
+| Condição, T# e S# → seleção nas palavras da mesma versão | A preparação mantém ambos os destinos de controle e o emissor opera sobre as palavras do buffer nativo. O módulo de teste produzido pelo recompilador passou 320 verificações Vulkan. | MATCH da fixture. O ganho de timeline e as saídas em gameplay aguardam comparação à #902. |
+
+## #902 — recursos consumidos pela tabela compartilhada
+
+| Aresta | Evidência | Estado |
+|---|---|---|
+| Condição da CPU → espera da mesma página | `0x208880320`: 201 cobranças na #901 e zero no recorte #902. `c32e209b1c986a3b` é cobrado pelo T# em `0x208880c10`; `b358b44018ddbcaf` pelo T# em `0x208880bf0`. A página ainda soma 20,10 ms/flip de duração atribuída. | MATCH do deslocamento entre leitores e endereços. Sem corte da tabela. |
+| T# vivo → amostragem | A carga de oito DWORDs no PC `0x13c` do VS alimenta `image_sample_lz` 3D no PC `0x148`. No CS, a carga no PC `0x280` alimenta a amostragem no PC `0x2b4`. O teste do bit 10 do DWORD 196 também está na ISA dos dois leitores. | MATCH entre a função da tabela e o código guest. Faltam os T# vivos nas versões lentas e a seleção equivalente no renderer. |
+| T# completo da versão viva → imagem Vulkan | Protótipo Vulkan compara os oito DWORDs completos, usa duas imagens 3D e verifica a saída de ambos os leitores e a impressão digital dos 796 DWORDs. O único readback mede o resultado final do teste. | MATCH do protótipo. Integração e cobertura de todos os consumidores permanecem abertas. |
+
 ## Após a #901 — coleta, preparação e faixa compartilhada
 
 | Aresta | Evidência | Estado |

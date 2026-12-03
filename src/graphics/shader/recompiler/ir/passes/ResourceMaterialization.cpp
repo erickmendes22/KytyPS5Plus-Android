@@ -12,6 +12,7 @@
 #include "graphics/shader/recompiler/BufferFormat.h"
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
 #include "graphics/shader/shaderBindings.h"
+#include "kernel/addressFold.h"
 
 #include <algorithm>
 #include <array>
@@ -1039,15 +1040,6 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, ResourceSna
 		if (root.indirect_root != root_index || root.bindless) {
 			continue;
 		}
-		const auto key_count = root.indirect_mapping_offset < snapshot.flattened_srt.size()
-		                           ? snapshot.flattened_srt[root.indirect_mapping_offset]
-		                           : 0u;
-		if (key_count == 0u ||
-		    static_cast<size_t>(root.indirect_mapping_offset) + 1u +
-		            static_cast<size_t>(key_count) * (root.indirect_search_iterations == 0u ? 1u : 2u) >
-		        snapshot.flattened_srt.size()) {
-			return SpecializationFail("indirect image specialization has an invalid key mapping");
-		}
 		uint32_t exemplar       = ImageResource::NoIndirectImage;
 		uint32_t resource_count = 0;
 		for (uint32_t resource = 0; resource < specialization.images.size(); resource++) {
@@ -1063,6 +1055,18 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, ResourceSna
 		if (resource_count < 2u || exemplar == ImageResource::NoIndirectImage) {
 			return SpecializationFail("indirect image specialization has no typed candidate");
 		}
+        const auto mapping = static_cast<size_t>(root.indirect_mapping_offset);
+        if (root.live_srt_word != UINT32_MAX) {
+            if (specialization.live_srt_buffer == UINT32_MAX ||
+                mapping + 8ull * resource_count > snapshot.flattened_srt.size())
+                return SpecializationFail("live image specialization has an incomplete T# domain");
+        } else {
+            const auto key_count = mapping < snapshot.flattened_srt.size()
+                ? snapshot.flattened_srt[mapping] : 0u;
+            if (!key_count || mapping + 1ull + uint64_t{key_count} *
+                (root.indirect_search_iterations == 0u ? 1u : 2u) > snapshot.flattened_srt.size())
+                return SpecializationFail("indirect image specialization has an invalid key mapping");
+        }
 		const auto& image_class = specialization.images[exemplar];
 		const auto& base = program.info.images[root_index];
 		const bool storage_swizzle = base.unfiltered_access_only &&
@@ -1921,6 +1925,85 @@ bool MaterializeGatedWriteDescriptor(const ResourcePlan& program, ResourcePlan::
 	return true;
 }
 
+bool MaterializeLiveProducerTable(const ResourcePlan& program, const SrtRuntime& original,
+                                  ResourceSnapshot& snapshot, ResourceSpecialization& specialization) {
+    if (!original.get_live_producer_table || !original.get_live_producer_images ||
+        !original.read_clean_memory || !original.live_image_limit || !program.srt_plan_complete ||
+        program.srt_reads.empty() || !program.source_reads.empty()) return false;
+    struct Trial {
+        const SrtRuntime& original;
+        SrtRuntime runtime;
+        LiveSrtWalk live;
+        bool refused = false;
+
+        static bool Read(void* opaque, uint64_t address, std::span<uint32_t> words) {
+            auto& trial = *static_cast<Trial*>(opaque);
+            if (SelectLiveProducerTable(trial.runtime, address, words.size_bytes())) {
+                trial.refused = true;
+                return false;
+            }
+            const bool ok = trial.original.read_clean_memory(trial.original.userdata, address, words);
+            trial.refused |= !ok;
+            return ok;
+        }
+        static bool ReadBranch(void* opaque, uint64_t address, std::span<uint32_t> words) {
+            auto& trial = *static_cast<Trial*>(opaque);
+            // The shader branches on the live table. Both successors must
+            // contribute their resource requirements to this preparation.
+            if (SelectLiveProducerTable(trial.runtime, address, words.size_bytes())) return false;
+            return trial.original.read_clean_memory(trial.original.userdata, address, words);
+        }
+    } trial {original, original, {}};
+    const auto slots = program.srt_reads.size();
+    trial.live.slots.assign(slots, UINT32_MAX);
+    auto& runtime = trial.runtime;
+    runtime.userdata = &trial;
+    runtime.live_srt = &trial.live;
+    runtime.read_memory = runtime.read_specialization_memory = runtime.read_clean_memory = Trial::Read;
+    runtime.read_branch_memory = Trial::ReadBranch;
+    runtime.read_clean_run = runtime.read_scalar_run = runtime.read_completed_ordinary = nullptr;
+    runtime.compare_clean_batch = nullptr;
+    runtime.capture_native_srt = nullptr;
+    runtime.capture_mixed_srt = nullptr;
+    runtime.elide_invariant_guards = false;
+    runtime.skip_uniform_fill = true;
+    {
+        SrtWalker probe(program, program.scratch, CleanRuntime(runtime));
+        for (const auto& read : program.srt_reads) {
+            const auto direct = DecodeDirectSrtRead(program, read.value.ResolveInstruction());
+            uint64_t address = 0;
+            if (probe.ResolveDirectAddress(direct, address) &&
+                SelectLiveProducerTable(runtime, address, sizeof(uint32_t))) break;
+        }
+        if (!trial.live.table.writer) return false;
+        trial.refused = false;
+    }
+    if (!MaterializeResources(program, program.scratch, runtime, snapshot, specialization) ||
+        trial.refused || trial.live.incompatible || specialization.live_srt_buffer == UINT32_MAX) {
+        return false;
+    }
+    // A draw/dispatch that also writes the table cannot use a version frozen
+    // during host preparation.
+    const auto& table = trial.live.table;
+    const auto table_size = uint64_t{table.words} * sizeof(uint32_t);
+    uint64_t table_address = 0;
+    if (!Kernel::AddressFold::FoldSpan(table.address, table_size, &table_address)) return false;
+    for (size_t i = 0; i < snapshot.buffers.size(); ++i) {
+        const auto root = i < program.info.buffers.size() ? i : specialization.buffers[i].indirect_root;
+        if (root >= program.info.buffers.size() || !program.info.buffers[root].written) continue;
+        ShaderBufferResource buffer;
+        if (!DecodeBufferDescriptor(snapshot.buffers[i], buffer)) return false;
+        const auto size = buffer.GetSize();
+        if (!size) continue;
+        uint64_t address = 0;
+        if (!Kernel::AddressFold::FoldSpan(buffer.Base48(), size, &address)) return false;
+        if (address < table_address + table_size &&
+            (address >= table_address || size > table_address - address)) return false;
+    }
+    ProducerSamplerDomain::LiveTable verified;
+    return original.get_live_producer_table(table.address, table_size, verified) && verified == table;
+}
+
 bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& scratch,
                           const SrtRuntime& incoming_runtime, ResourceSnapshot& snapshot,
                           ResourceSpecialization& specialization) {
@@ -1934,8 +2017,10 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 		diagnostic_scope.emplace(diagnostic_log, incoming_runtime, true);
 	}
 	auto runtime = diagnostic ? diagnostic_scope->Runtime() : incoming_runtime;
+    specialization.live_srt_buffer = UINT32_MAX;
+    specialization.live_srt_words.clear();
     std::vector<ProducerSamplerUse> producer_uses;
-    if(!diagnostic && runtime.get_producer_sampler_mirror && runtime.producer_sampler_limit && !program.producer_sampler_slots.empty()) {
+    if(!diagnostic && !runtime.live_srt && runtime.get_producer_sampler_mirror && runtime.producer_sampler_limit && !program.producer_sampler_slots.empty()) {
         producer_uses.resize(program.info.samplers.size());
         runtime.producer_sampler_uses=&producer_uses;
         // No CPU replay may consume placeholders. The four live words are
@@ -2140,7 +2225,45 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 	}
 	snapshot.bindless_heaps.clear();
 	snapshot.images.resize(program.info.images.size());
-	specialization.images.resize(program.info.images.size());
+	specialization.images.assign(program.info.images.size(), {});
+    if (runtime.live_srt && runtime.live_srt->table.writer) {
+        const auto& table = runtime.live_srt->table;
+        if (snapshot.buffers.size() >= ShaderInfo::MaxBufferRoots) return false;
+        specialization.live_srt_buffer = static_cast<uint32_t>(snapshot.buffers.size());
+        specialization.live_srt_words = runtime.live_srt->slots;
+        DescriptorValue buffer{.dword_count = 4};
+        buffer.dwords[0] = uint32_t(table.address);
+        buffer.dwords[1] = uint32_t(table.address >> 32) | (4u << 16);
+        buffer.dwords[2] = table.words;
+        buffer.dwords[3] = 0x00014004u;
+        snapshot.buffers.push_back(buffer);
+        ResourceSpecialization::Buffer native;
+        native.packed_stride = 4;
+        native.producer_sampler_words = true;
+        specialization.buffers.push_back(native);
+        snapshot.specialization_reads.emplace_back(table.address, table.words * 4ull);
+    }
+    const auto live_descriptor_address = [&](const DescriptorSource& source, uint64_t& address) {
+        if (!runtime.live_srt || specialization.live_srt_buffer == UINT32_MAX ||
+            source.indirect_descriptor || !source.dword_count) return false;
+        const auto& table = runtime.live_srt->table;
+        for (size_t word = 0; word < source.dword_count; ++word) {
+            auto* leaf = source.dwords[word].ResolveInstruction();
+            if (leaf && leaf->GetOpcode() == ValueOpcode::ReadConst) {
+                const auto key = leaf->Arg(1).Resolve();
+                if (!key.IsImmediate() || key.GetType() != Type::U32 ||
+                    key.U32() >= program.srt_reads.size()) return false;
+                leaf = program.srt_reads[key.U32()].value.ResolveInstruction();
+            }
+            const auto direct = DecodeDirectSrtRead(program, leaf);
+            uint64_t current = 0;
+            if (!clean.ResolveDirectAddress(direct, current) || (current % sizeof(uint32_t)) ||
+                !table.Contains(current, sizeof(uint32_t)) ||
+                (word && current != address + 4 * word)) return false;
+            if (!word) address = current;
+        }
+        return true;
+    };
 	for (uint32_t i = 0; i < program.info.images.size(); ++i) {
 		const auto& image = program.info.images[i];
 		specialization.images[i] = {
@@ -2183,6 +2306,40 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 				return resource_failed("image", i, image.source, snapshot.images.size(), UINT32_MAX);
 			}
 		} else {
+            uint64_t address = 0;
+            if ((active.empty() || active[image.source]) && source->dword_count == 8u &&
+                live_descriptor_address(*source, address)) {
+                    const auto& table = runtime.live_srt->table;
+                    if (image.resource_class != ImageResourceClass::Sampled || image.r128 ||
+                        image.written || image.atomic || image.texel_access) return false;
+                    ProducerSamplerDomain::RecordDomain<8> candidates;
+                    if (!runtime.get_live_producer_images(address, table, candidates) ||
+                        candidates.empty() ||
+                        snapshot.images.size() - 1 + candidates.size() > runtime.live_image_limit)
+                        return false;
+                    auto& root = specialization.images[i];
+                    if (candidates.size() > 1) {
+                        root.indirect_root = i;
+                        root.live_srt_word = static_cast<uint32_t>((address - table.address) / 4);
+                        root.indirect_mapping_offset = static_cast<uint32_t>(snapshot.flattened_srt.size());
+                        for (const auto& raw : candidates)
+                            snapshot.flattened_srt.insert(snapshot.flattened_srt.end(), raw.begin(), raw.end());
+                    }
+                    const auto candidate_type = root;
+                    for (size_t j = 0; j < candidates.size(); ++j) {
+                        DescriptorValue value{.dword_count = 8};
+                        value.dwords = candidates[j];
+                        if (!ValidImageDescriptor(value)) value.dwords.fill(0);
+                        if (j == 0) snapshot.images[i] = value;
+                        else {
+                            snapshot.images.push_back(value);
+                            auto child = candidate_type;
+                            child.live_srt_word = UINT32_MAX;
+                            specialization.images.push_back(child);
+                        }
+                    }
+                    continue;
+            }
 			if (!evaluate(image.source, snapshot.images[i], image.written)) {
 				return false;
 			}
@@ -2252,6 +2409,38 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 			auto source = program.info.samplers[i].source;
 			const auto* descriptor = Source(program, source);
 			if (descriptor == nullptr) return false;
+            uint64_t address = 0;
+            if ((active.empty() || active[source]) && descriptor->dword_count == 4 &&
+                live_descriptor_address(*descriptor, address)) {
+                ProducerSamplerDomain::Samplers candidates;
+                if (!runtime.get_producer_sampler_mirror || !runtime.producer_sampler_limit ||
+                    program.info.samplers[i].gather_lod ||
+                    !runtime.get_producer_sampler_mirror(address, candidates) ||
+                    candidates.empty() ||
+                    snapshot.samplers.size() - 1 + candidates.size() > runtime.producer_sampler_limit)
+                    return false;
+                auto& root = specialization.samplers[i];
+                if (candidates.size() > 1) {
+                    root.producer_buffer = specialization.live_srt_buffer;
+                    root.producer_word = static_cast<uint32_t>((address - runtime.live_srt->table.address) / 4);
+                    root.indirect_root = i;
+                    root.indirect_mapping_offset = static_cast<uint32_t>(snapshot.flattened_srt.size());
+                    for (const auto& raw : candidates)
+                        snapshot.flattened_srt.insert(snapshot.flattened_srt.end(), raw.begin(), raw.end());
+                }
+                for (uint32_t j = 0; j < candidates.size(); ++j) {
+                    DescriptorValue value{.dword_count = 4};
+                    std::ranges::copy(candidates[j], value.dwords.begin());
+                    if (!j) snapshot.samplers[i] = value;
+                    else {
+                        snapshot.samplers.push_back(value);
+                        ResourceSpecialization::Sampler child;
+                        child.indirect_root = i;
+                        specialization.samplers.push_back(child);
+                    }
+                }
+                continue;
+            }
             if(i<producer_uses_requiring_read.size() && producer_uses_requiring_read[i]) {
                 // The only refusal here is an existing Vulkan/backend resource
                 // limit, not a speculative arithmetic test. Restore exactly
@@ -2363,6 +2552,8 @@ void ApplyResourceSpecialization(Program& program, const ResourceSpecialization&
 	        program.info.images.size() > specialization.images.size() ||
 	        program.info.samplers.size() > specialization.samplers.size());
 
+	program.info.live_srt_buffer = specialization.live_srt_buffer;
+	program.info.live_srt_words = specialization.live_srt_words;
 	auto& buffers = program.info.buffers;
 	const auto original_buffer_count = buffers.size();
 	buffers.reserve(specialization.buffers.size());
@@ -2419,6 +2610,7 @@ void ApplyResourceSpecialization(Program& program, const ResourceSpecialization&
 		image.indirect_root              = source.indirect_root;
 		image.indirect_mapping_offset    = source.indirect_mapping_offset;
 		image.indirect_search_iterations = source.indirect_search_iterations;
+		image.live_srt_word              = source.live_srt_word;
 		image.cube                       = source.cube;
 		image.bindless                   = source.bindless;
 		image.indirect_resources.clear();
@@ -2446,6 +2638,7 @@ void ApplyResourceSpecialization(Program& program, const ResourceSpecialization&
 		samplers[index].indirect_mapping_offset = source.indirect_mapping_offset;
 		samplers[index].indirect_search_iterations = source.indirect_search_iterations;
         samplers[index].producer_buffer=source.producer_buffer;
+        samplers[index].producer_word=source.producer_word;
         samplers[index].producer_slots=source.producer_slots;
 	}
 	for (uint32_t index = 0; index < samplers.size(); ++index) {

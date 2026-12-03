@@ -150,6 +150,10 @@ bool CanCaptureProfiledSrtLeaf(uint64_t address);
 std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureProfiledShaderWords(
     std::span<const uint32_t> flat, std::span<const Graphics::NativeSrtWord> words);
 bool GetProducerSamplerMirror(uint64_t address, Graphics::ProducerSamplerDomain::Samplers& output);
+bool GetLiveProducerTable(uint64_t address, uint64_t bytes, Graphics::ProducerSamplerDomain::LiveTable& table);
+bool HasLiveProducerTable();
+bool GetLiveProducerImages(uint64_t address, const Graphics::ProducerSamplerDomain::LiveTable& table,
+                            Graphics::ProducerSamplerDomain::RecordDomain<8>& output);
 bool GetProducerWritableCandidate(uint64_t address, std::array<uint32_t, 4>& expected);
 const char* DeferredDsCounterRefusal(const Graphics::ShaderRecompiler::IR::CompiledShaderInfo& program,
     const Graphics::ShaderRecompiler::IR::ResourceSnapshot& snapshot,uint64_t counter);

@@ -4,7 +4,36 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## Contrato ativo após a #901
+## Contrato ativo após integrar a tabela nativa
+
+Versão de 796 DWORDs publicada no buffer nativo → materialização dos
+recursos por proveniência → condições, constantes e seleção de T# e S#
+na GPU. O contrato abrange a faixa inteira, sem seleção de consumidores
+por hash. Os três binários capturados passaram pelo materializador com
+dados externos modelados e zero leituras host da faixa. O comparador de
+Vulkan executou o SPIR-V emitido pelo recompilador e verificou as saídas
+com as mesmas entradas nos dois caminhos. A prova local aceita versões
+certificadas e verifica recusa por versão ou capacidade incompatível.
+
+Na captura Android comparável à #902, conferir tempo por flip, timeline
+total, saídas e leituras da faixa do mesmo produtor. Se houver leitura
+residual, preservar o endereço, tick e ISA do consumidor para localizar
+a primeira dependência host desse caso. Se a faixa ficar sem readback e
+as saídas coincidirem, fechar esta aresta no escopo da captura.
+
+## Contrato da captura #902
+
+O bit 10 do DWORD 196 é uma das decisões da tabela, e o desaparecimento
+da sua cobrança deslocou parte dos readbacks para T# de texturas 3D.
+O contrato ativo cobre os 796 DWORDs e seus consumidores. O caminho
+precisa ligar cada T# à imagem Vulkan corrente com a mesma versão
+que fornece as condições e os valores escalares ao shader. O
+protótipo Vulkan validou a seleção de dois T# completos e a
+amostragem sem retorno intermediário ao host. A análise de saída
+e custo no [balanço da #902](DEMONS_BUILD_ELIMINATION_LEDGER.md#apk-902--3a143f0--coleta-preparação-e-faixa-compartilhada)
+continua sendo o controle para a futura integração.
+
+## Contrato após a #901
 
 Produtor da matriz → versão da página `0x208880000` → matriz do
 `0x35` e predicados da seleção de recursos que leem `0x208880320`
@@ -14,7 +43,7 @@ preserva a leitura coerente e impede gravar uma cópia extra da página.
 
 A comparação da revisão combinada usa a soma das esperas nos opcodes,
 a timeline total e o tempo por flip. Coleta e preparação do PM4 têm
-controles sintéticos próprios e medidas de referência no [balanço](DEMONS_BUILD_ELIMINATION_LEDGER.md#alteração-combinada-após-a-901).
+controles sintéticos próprios e medidas de referência no [balanço da #902](DEMONS_BUILD_ELIMINATION_LEDGER.md#apk-902--3a143f0--coleta-preparação-e-faixa-compartilhada).
 
 ## Contrato ativo após a captura #894
 

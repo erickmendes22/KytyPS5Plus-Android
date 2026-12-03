@@ -574,6 +574,23 @@ struct PipelineCache::ProgramCache {
 			return revision != call_source->revision;
 		}
 
+        bool TryLiveProducerTable(const ShaderRecompiler::IR::SrtRuntime& runtime) {
+            if (!runtime.get_live_producer_table) return false;
+            auto candidate = runtime;
+            candidate.get_producer_sampler_mirror = Libs::LibKernel::Memory::GetProducerSamplerMirror;
+            if (!ShaderRecompiler::IR::MaterializeLiveProducerTable(
+                    resource_plan, candidate, gated_resources, gated_specialization)) return false;
+            memo.InvalidateOutput();
+            std::swap(resources, gated_resources);
+            std::swap(specialization, gated_specialization);
+            return true;
+        }
+
+        bool MaterializeInitial(const ShaderRecompiler::IR::SrtRuntime& runtime) {
+            return TryLiveProducerTable(runtime) ||
+                ShaderRecompiler::IR::MaterializeResources(resource_plan, runtime, resources, specialization);
+        }
+
 		template <bool HasCalls>
 		Permutation* FindPermutation(const ShaderRecompiler::IR::SrtRuntime& runtime,
 		                             uint32_t push_data_cursor) {
@@ -582,6 +599,7 @@ struct PipelineCache::ProgramCache {
 				EXIT_IF(!ShaderRecompiler::IR::MaterializeResources(
 				    resource_plan, runtime, resources, specialization));
 			} else {
+                if (TryLiveProducerTable(runtime)) return MatchPermutation<HasCalls>(push_data_cursor);
 				if(auto* deferred=TryDeferredCounter(runtime,push_data_cursor))return deferred;
 				if (runtime.allow_write_descriptor_gate && runtime.read_clean_memory &&
 				    resource_plan.sole_write_buffer != UINT32_MAX &&
@@ -1399,6 +1417,15 @@ struct PipelineCache::ProgramCache {
                 const char* v=std::getenv("KYTY_DS_SRT_BATCH_COMPARE");return !v||std::strcmp(v,"1")==0;
             }();
             if(batch_replay&&!diagnostic)runtime.compare_clean_batch=Libs::LibKernel::Memory::CompareCleanShaderResourceBatch;
+            if (!diagnostic && graphics.optional_features.sampled_image_array_non_uniform_indexing &&
+                DemonsSrtHot::Enabled() && Libs::LibKernel::Memory::HasLiveProducerTable()) {
+                runtime.get_live_producer_table = Libs::LibKernel::Memory::GetLiveProducerTable;
+                runtime.get_live_producer_images = Libs::LibKernel::Memory::GetLiveProducerImages;
+                runtime.live_image_limit = std::min({
+                    native_limits.maxPerStageDescriptorSampledImages,
+                    native_limits.maxDescriptorSetSampledImages,
+                    ShaderRecompiler::IR::ShaderInfo::MaxImages});
+            }
             runtime.read_clean_run = +[](void*, uint64_t addr, std::span<uint32_t> words) {
                 return !words.empty() && Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(
                     addr, words.data(), words.size_bytes());
@@ -1525,9 +1552,7 @@ struct PipelineCache::ProgramCache {
 				}
 				{
 					const Common::PerfStats::ScopedTranslatePhase phase(Common::PerfStats::TranslatePhase::Materialize);
-					EXIT_IF(!ShaderRecompiler::IR::MaterializeResources(
-					    entry->second.resource_plan, runtime, entry->second.resources,
-					    entry->second.specialization));
+					EXIT_IF(!entry->second.MaterializeInitial(runtime));
 				}
 				return install(CompilePermutation(graphics, stage_name, job->options,
 				                                  std::move(job->translated),
@@ -1565,9 +1590,7 @@ struct PipelineCache::ProgramCache {
 				entry = programs.try_emplace(lookup_key, std::move(plan), std::move(retained)).first;
 			}
 			const Common::PerfStats::ScopedTranslatePhase phase(Common::PerfStats::TranslatePhase::Materialize);
-			EXIT_IF(!ShaderRecompiler::IR::MaterializeResources(
-			    entry->second.resource_plan, runtime, entry->second.resources,
-			    entry->second.specialization));
+			EXIT_IF(!entry->second.MaterializeInitial(runtime));
 		} else if (source_changed) {
 			{
 				const Common::PerfStats::ScopedTranslatePhase phase(Common::PerfStats::TranslatePhase::Plan);

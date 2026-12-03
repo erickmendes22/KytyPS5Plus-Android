@@ -4,7 +4,87 @@
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
-## Alteração combinada após a #901
+## APK após a #902 — tabela de 796 DWORDs no buffer nativo
+
+Referência `3a143f0`, captura `110207`. Na #902 a página
+`0x208880000` somou 20,10 ms/flip de espera atribuída a downloads.
+No caso aceito pelo renderer, o buffer do escritor passa inteiro ao
+shader. A CPU usa o domínio dos recursos derivado das entradas
+certificadas do produtor. A GPU escolhe o T# pela igualdade dos oito
+DWORDs e o S# pela igualdade dos quatro DWORDs. O mesmo buffer entrega
+as constantes, inclusive as condições. A preparação verifica a autoria
+do intervalo inteiro, a versão e os limites de descritores, inclusive
+nas duas saídas de uma condição da GPU.
+
+| Binário guest da captura | DWORDs encaminhados ao buffer nativo no replay | Leituras host da tabela |
+|---|---:|---:|
+| `aff9c7ef505c6253` | 18 | 0 |
+| `c32e209b1c986a3b` | 80 | 0 |
+| `b358b44018ddbcaf` | 26 | 0 |
+
+Os replays usam os binários guest da captura e entradas modeladas para
+os recursos fora da tabela. O teste diferencial de domínios verificou
+457.920 casos. O SPIR-V emitido pelo recompilador foi executado no Vulkan
+em 320 verificações de saída, incluindo 144 pares cronometrados. Com a
+camada de validação ativa, a mediana caiu de 539,0 para 312,23 μs ao
+retirar o download intermediário do teste. Esses tempos são do cenário
+Vulkan sintético. O teste de materialização usa autoria alterada e
+capacidade de imagens insuficiente como controles de recusa.
+
+Nenhum ramo de gameplay eliminado na revisão atual sem nova captura.
+Na comparação com a #902, a duração atribuída a leituras dentro dos
+3.184 bytes deve chegar a zero, com as mesmas saídas e sem aumento da
+timeline total. Se restar espera nessa faixa, cruzar o endereço, o tick
+do último escritor e a ISA do consumidor da mesma amostra para localizar
+a primeira dependência que ainda exige o host. A mudança mantém a rota
+coerente anterior quando a versão ou a preparação de recursos não pode
+ser certificada.
+
+## APK #902 / 3a143f0 — coleta, preparação e faixa compartilhada
+
+A [CI Android #902](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/47118956587)
+aprovou os testes obrigatórios e gerou o [artefato ARM64 assinado](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/runs/47118956587/artifacts/15730290745).
+O APK baixado contém a revisão `3a143f0bc4ae5a8dc8673f13fc881b5aa687e4c4`,
+usa a chave da #901 e tem `versionCode=1002` (a #901 usava 1001).
+SHA-256 `0a3e3a5b40f30c2e703c2f952786ef9bd4ccfaa58318575af859226100800eaf`.
+Captura Android `110207`, ZIP SHA-256
+`64ee322978bef2e0910a13554faff350e88d48beb3cd242de83615a2b00d749f`.
+A janela com 28 flips estava concatenada à linha anterior por um
+`\n` literal. Após recuperar essa linha, os relógios dos seis
+intervalos ficaram em 30,265 s (flips) e 30,267 s (esperas).
+
+| Métrica em ms/flip | #896 | #901 | #902 |
+|---|---:|---:|---:|
+| Tempo de frame | 211,03 | 219,26 | 210,17 |
+| CPU ativa do PM4 | 166,01 | 168,73 | 160,65 |
+| Espera total de timeline | 37,14 | 38,45 | 38,87 |
+| Espera de downloads | 29,41 | 25,00 | 23,83 |
+| Espera do coletor | 0,10 | 7,60 | 5,41 |
+| Espera de escrita da CPU convidada | 7,62 | 5,74 | 9,62 |
+| Readbacks atribuídos a `0x208880000` | 5,92 | 20,59 | 20,10 |
+
+O coletor da #902 mediu 4,38 ms/flip em buffers e 1,03 em imagens.
+Os reusos de uploads somaram 7.785 nos pacotes amostrados.
+A condição em `0x208880320` deixou de concentrar readback no
+recorte. Os dois leitores seguintes, `c32e209b1c986a3b` e
+`b358b44018ddbcaf`, foram cobrados por `0x208880c10` e
+`0x208880bf0`. A ISA guest capturada e validada por XXH3
+identifica cargas completas de T# e amostragem de textura 3D.
+A matriz em `0x2088800d0` ainda registra 13,68 ms/flip. A
+timeline subiu e a espera da tabela inteira permanece aberta.
+
+A condição para o próximo APK é manter na GPU todas as leituras
+da tabela de 796 DWORDs. A preparação de imagens Vulkan pode usar
+as entradas certificadas no produtor. A escolha do T#, a condição
+e as constantes usam as palavras da versão viva da GPU. No protótipo
+Vulkan independente, 144 versões da tabela foram comparadas palavra
+por palavra, com 288 resultados iguais ao oráculo para duas texturas
+3D. As mutações de cada DWORD dos dois T# foram rejeitadas. Para
+o período 796 registrado em `110207`, o domínio inteiro de cada
+T# em 760 e 768 contém duas alternativas de índices da fonte. O
+teste distingue a invalidação do produtor e a publicação de nova
+versão. Os valores reais dos T# e a integração ao recompilador e
+ao renderer ainda precisam ser validados.
 
 | Comparação nas seis janelas finais | #896 | #900 | #901 |
 |---|---:|---:|---:|

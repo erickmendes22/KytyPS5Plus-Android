@@ -1241,8 +1241,8 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
 // Validate the current native version against the captured inputs to its writer.
 // This query never reads GPU output bytes, submits work, or waits on the writer.
 ExactSmallProducer::ReadRecord* BufferCache::CertifiedProducerDescriptor(uint64_t address,
-                                                                         const char** failure) {
-    constexpr uint64_t bytes=16;
+                                                                         const char** failure,
+                                                                         uint64_t bytes) {
     const auto refuse = [failure](const char* reason) -> ExactSmallProducer::ReadRecord* {
         if (failure) *failure = reason;
         return nullptr;
@@ -1250,7 +1250,7 @@ ExactSmallProducer::ReadRecord* BufferCache::CertifiedProducerDescriptor(uint64_
     if(!m_exact_producer_reads.Active() || !GuestGpu::IsGpuThread() ||
        GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
        m_scheduler.Current().IsInvalid() || (address&3u))return refuse("descriptor_scope");
-    auto* record=m_exact_producer_reads.FindSamplerMirror(address);
+    auto* record=m_exact_producer_reads.FindDescriptor(address, bytes);
     if(!record)return refuse("descriptor_no_record");
     ExactSmallProducer::MappingStamp mapping{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
@@ -1333,6 +1333,29 @@ bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDoma
         Common::PerfStats::CurrentTraceShader(),address,output.size(),record->writer,
         record->destination.bytes/4,n));
     return true;
+}
+
+bool BufferCache::GetLiveProducerTable(uint64_t address, uint64_t bytes,
+                                       ProducerSamplerDomain::LiveTable& table) {
+    const auto* record = m_exact_producer_reads.FindDescriptor(address, bytes);
+    if (!record || record->destination.bytes != ExactSmallProducer::MaxWords * sizeof(uint32_t))
+        return false;
+    if (CertifiedProducerDescriptor(record->destination.address, nullptr,
+                                    record->destination.bytes) != record) return false;
+    table = {record->destination.address, record->writer, ExactSmallProducer::MaxWords};
+    return true;
+}
+
+bool BufferCache::GetLiveProducerImages(uint64_t address,
+                                        const ProducerSamplerDomain::LiveTable& table,
+                                        ProducerSamplerDomain::RecordDomain<8>& output) {
+    ProducerSamplerDomain::LiveTable current;
+    if (!GetLiveProducerTable(address, sizeof(std::array<uint32_t, 8>), current) ||
+        current != table) return false;
+    auto* record = m_exact_producer_reads.FindDescriptor(address, sizeof(std::array<uint32_t, 8>));
+    if (!record) return false;
+    output = record->ImageMirror(address);
+    return !output.empty();
 }
 
 uint64_t BufferCache::GetProducerWritableCandidate(uint64_t address, std::array<uint32_t, 4>& expected) {

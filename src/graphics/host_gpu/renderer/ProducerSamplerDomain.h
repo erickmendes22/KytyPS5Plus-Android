@@ -2,11 +2,13 @@
 #include "ExactModuloCertificate.h"
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <mutex>
 #include <span>
 #include <tuple>
+#include <utility>
 #include <vector>
 namespace Libs::Graphics::ProducerSamplerDomain {
 using Descriptor=std::array<uint32_t,4>;
@@ -19,31 +21,89 @@ constexpr uint32_t SourceIndex(uint32_t i,uint32_t p,uint32_t q,uint32_t words){
  uint32_t x=i-p*q;if(x>=p)x-=p;if(x>=p)x-=p;
  const uint32_t word=(x*4u)/4u;return word<words?word:Zero;
 }
+template<std::size_t Width>
+using RecordDomain = std::vector<std::array<uint32_t, Width>>;
+
+struct LiveTable {
+    uint64_t address = 0;
+    uint64_t writer = 0;
+    uint32_t words = 0;
+
+    [[nodiscard]] bool Contains(uint64_t from, uint64_t bytes) const {
+        const uint64_t size = uint64_t{words} * sizeof(uint32_t);
+        return address && writer && bytes && from >= address && bytes <= size &&
+               from - address <= size - bytes;
+    }
+    bool operator==(const LiveTable&) const = default;
+};
+
 // Partition at 32 lanes, conservatively covering wave32 and wave64.
-// If a descriptor crosses that boundary, combine independent domains.
-inline Domain BuildIndexDomain(uint32_t p,uint32_t first,uint32_t words){
- using namespace ExactModuloCertificate;
- if(p<2||p>words||words>MaxWords||first>words||words-first<4)return {};
- const auto seeds=BoundSeeds(p);if(!seeds.valid)return {};
- std::vector<uint32_t> corrections;
- for(uint64_t s=seeds.low;s<=seeds.high;++s)corrections.push_back(High(uint32_t(0u-p)*uint32_t(s),uint32_t(s)));
- std::ranges::sort(corrections);corrections.erase(std::unique(corrections.begin(),corrections.end()),corrections.end());
- Domain combined(1);combined.front().fill(Zero);
- for(uint32_t start=0;start<4;){
-  const uint32_t end=std::min(4u,start+32u-(first+start)%32u);Domain group;
-  for(auto correction:corrections){
-   std::array<std::vector<uint32_t>,4> choices;
-   const uint64_t begin=uint64_t{seeds.low}+correction,finish=uint64_t{seeds.high}+correction;
-   const auto collect=[&](uint32_t lo,uint32_t hi){for(uint32_t w=start;w<end;++w){const auto qlo=High(lo,first+w),qhi=High(hi,first+w);for(uint64_t q=qlo;q<=qhi;++q)choices[w].push_back(SourceIndex(first+w,p,uint32_t(q),words));}};
-   if((begin>>32)==(finish>>32))collect(uint32_t(begin),uint32_t(finish));else{collect(uint32_t(begin),UINT32_MAX);collect(0,uint32_t(finish));}
-   Domain partial(1);partial.front().fill(Zero);
-   for(uint32_t w=start;w<end;++w){auto& c=choices[w];std::ranges::sort(c);c.erase(std::unique(c.begin(),c.end()),c.end());Domain next;for(auto t:partial)for(auto idx:c){t[w]=idx;next.push_back(t);}partial=std::move(next);}
-   group.insert(group.end(),partial.begin(),partial.end());
-  }
-  std::ranges::sort(group);group.erase(std::unique(group.begin(),group.end()),group.end());
-  Domain next;for(auto prefix:combined)for(const auto& suffix:group){for(uint32_t w=start;w<end;++w)prefix[w]=suffix[w];next.push_back(prefix);}combined=std::move(next);start=end;
- }
- std::ranges::sort(combined);combined.erase(std::unique(combined.begin(),combined.end()),combined.end());return combined;
+// Within a partition the correction is shared, while the reciprocal seeds
+// of individual lanes may differ. Keep each S# or T# as one joint record.
+template<std::size_t Width = 4>
+RecordDomain<Width> BuildIndexDomain(uint32_t period, uint32_t first, uint32_t words) {
+    static_assert(Width == 4 || Width == 8);
+    using namespace ExactModuloCertificate;
+    if (period < 2 || period > words || words > MaxWords || first > words ||
+        words - first < Width) return {};
+    const auto seeds = BoundSeeds(period);
+    if (!seeds.valid) return {};
+
+    std::vector<uint32_t> corrections;
+    for (uint64_t seed = seeds.low; seed <= seeds.high; ++seed) {
+        corrections.push_back(High(uint32_t(0u - period) * uint32_t(seed), uint32_t(seed)));
+    }
+    const auto unique = [](auto& values) {
+        std::ranges::sort(values);
+        values.erase(std::unique(values.begin(), values.end()), values.end());
+    };
+    unique(corrections);
+    RecordDomain<Width> combined(1);
+    combined.front().fill(Zero);
+    for (uint32_t start = 0; start < Width;) {
+        const auto end = std::min(uint32_t(Width), start + 32u - (first + start) % 32u);
+        RecordDomain<Width> group;
+        for (auto correction: corrections) {
+            std::array<std::vector<uint32_t>, Width> choices;
+            const uint64_t low = uint64_t{seeds.low} + correction;
+            const uint64_t high = uint64_t{seeds.high} + correction;
+            const auto collect = [&](uint32_t begin, uint32_t finish) {
+                for (uint32_t lane = start; lane < end; ++lane) {
+                    const auto last = High(finish, first + lane);
+                    for (uint64_t quotient = High(begin, first + lane); quotient <= last; ++quotient)
+                        choices[lane].push_back(SourceIndex(first + lane, period, uint32_t(quotient), words));
+                }
+            };
+            collect(uint32_t(low), (low >> 32) == (high >> 32) ? uint32_t(high) : UINT32_MAX);
+            if ((low >> 32) != (high >> 32)) collect(0, uint32_t(high));
+            RecordDomain<Width> partial(1);
+            partial.front().fill(Zero);
+            for (uint32_t lane = start; lane < end; ++lane) {
+                unique(choices[lane]);
+                RecordDomain<Width> next;
+                for (auto tuple: partial) {
+                    for (auto index: choices[lane]) {
+                        tuple[lane] = index;
+                        next.push_back(tuple);
+                    }
+                }
+                partial = std::move(next);
+            }
+            group.insert(group.end(), partial.begin(), partial.end());
+        }
+        unique(group);
+        RecordDomain<Width> next;
+        for (auto prefix: combined) {
+            for (const auto& suffix: group) {
+                std::copy(suffix.begin() + start, suffix.begin() + end, prefix.begin() + start);
+                next.push_back(prefix);
+            }
+        }
+        combined = std::move(next);
+        start = end;
+    }
+    unique(combined);
+    return combined;
 }
 // Lazily cache immutable index domains, not guest descriptor values.
 inline const Domain& Get(uint32_t p,uint32_t first,uint32_t words){
@@ -53,8 +113,22 @@ inline const Domain& Get(uint32_t p,uint32_t first,uint32_t words){
  if(const auto it=domains.find(key);it!=domains.end())return it->second;
  return domains.emplace(key,BuildIndexDomain(p,first,words)).first->second;
 }
-inline Samplers Mirror(std::span<const uint32_t> source,const Domain& domain){
- Samplers result;result.reserve(domain.size());for(const auto& t:domain){Descriptor raw{};for(uint32_t w=0;w<4;++w){if(t[w]==Zero)continue;if(t[w]>=source.size())return {};raw[w]=source[t[w]];}result.push_back(raw);}std::ranges::sort(result);result.erase(std::unique(result.begin(),result.end()),result.end());return result;
+template<std::size_t Width>
+RecordDomain<Width> Mirror(std::span<const uint32_t> source, const RecordDomain<Width>& domain) {
+    RecordDomain<Width> result;
+    result.reserve(domain.size());
+    for (const auto& tuple: domain) {
+        std::array<uint32_t, Width> raw {};
+        for (std::size_t word = 0; word < Width; ++word) {
+            if (tuple[word] == Zero) continue;
+            if (tuple[word] >= source.size()) return {};
+            raw[word] = source[tuple[word]];
+        }
+        result.push_back(raw);
+    }
+    std::ranges::sort(result);
+    result.erase(std::unique(result.begin(), result.end()), result.end());
+    return result;
 }
 
 inline bool NullOrUnique(std::span<const uint32_t> source, const Domain& domain, Descriptor& result) {

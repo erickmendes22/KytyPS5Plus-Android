@@ -2238,6 +2238,17 @@ bool SrtWalker::EvaluateDescriptor(uint32_t source, DescriptorValue& result) {
 	return true;
 }
 
+bool SelectLiveProducerTable(const SrtRuntime& runtime, uint64_t address, uint64_t bytes) {
+    auto& live = *runtime.live_srt;
+    if (live.table.Contains(address, bytes)) return true;
+    ProducerSamplerDomain::LiveTable table;
+    if (!runtime.get_live_producer_table(address, bytes, table) || !table.Contains(address, bytes))
+        return false;
+    if (live.table.writer && live.table != table) live.incompatible = true;
+    else live.table = table;
+    return true;
+}
+
 bool SrtWalker::ResolveDirectAddress(const ResourcePlan::DirectAddressRead& read, uint64_t& address) {
 	if (!read.inst) return false;
 	uint64_t base = 0, low = 0, high = 0;
@@ -2397,6 +2408,21 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 		auto& evaluator = clean ? *m_clean_evaluator : *this;
 		const ScopedSpecializationSite site(clean ? "srt-clean" : "srt");
 		if (read.flat_offset >= flat.size()) return false;
+        if (m_runtime.live_srt) {
+            const auto direct = slot < m_program.srt_direct_reads.size() &&
+                                 m_program.srt_direct_reads[slot].inst
+                ? m_program.srt_direct_reads[slot]
+                : DecodeDirectSrtRead(m_program, read.value.ResolveInstruction());
+            uint64_t address = 0;
+            if (evaluator.ResolveDirectAddress(direct, address) &&
+                SelectLiveProducerTable(m_runtime, address, sizeof(uint32_t))) {
+                auto& live = *m_runtime.live_srt;
+                if (live.incompatible || (address % sizeof(uint32_t))) return false;
+                live.slots[read.flat_offset] = static_cast<uint32_t>((address - live.table.address) / 4);
+                flat[read.flat_offset] = 0;
+                return true;
+            }
+        }
         if(!clean && is_producer_word(slot)) {
             const auto sampler=m_program.producer_sampler_slot_owner[slot];
             auto& use=m_runtime.producer_sampler_uses->at(sampler);

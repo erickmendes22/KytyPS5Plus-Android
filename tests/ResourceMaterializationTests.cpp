@@ -2820,7 +2820,133 @@ static void TestUnusedIndirectFillAndMemoPolicy() {
         direct.flattened_srt == indirect.flattened_srt, "unused fill changed shader resources or specialization");
 }
 
+static void TestWholeLiveProducerTable() {
+  using namespace Libs::Graphics;
+  using namespace Libs::Graphics::ShaderRecompiler;
+  using namespace Libs::Graphics::ShaderRecompiler::IR;
+  constexpr uint64_t table = 0x208880010;
+  constexpr uint32_t table_words = 796;
+  auto program = SrtProgram(table);
+  program.descriptor_sources.clear();
+  auto& entry = *program.blocks[0];
+  auto& first = *program.srt_reads[0].value.Instruction();
+  auto& handle = *first.Arg(0).Instruction();
+  first.SetArg(1, Value(196u * 4u));
+  const auto append_word = [&](Block& block, uint32_t word) {
+    auto& load = block.AppendNewInst(ValueOpcode::LoadAddressU32,
+        {Value(&handle), Value(word * 4u), Value(0u), Value(true)});
+    load.SetFlags(MemoryFlags{.index = 0});
+    program.srt_reads.push_back({Value(&load), uint32_t(program.srt_reads.size())});
+    return Value(&load);
+  };
+  auto& condition = entry.AppendNewInst(ValueOpcode::INotEqual32, {Value(&first), Value(0u)});
+  DescriptorSource sampler_descriptor;
+  sampler_descriptor.dword_count = 4;
+  for (uint32_t word = 0; word < 4; ++word)
+    sampler_descriptor.dwords[word] = append_word(entry, 160 + word);
+  program.descriptor_sources.push_back(sampler_descriptor);
+  program.info.samplers.push_back({.source = 0});
+  entry.condition = Value(&condition);
+  entry.terminator.kind = CFG::TerminatorKind::ConditionalBranch;
+  entry.terminator.true_block = &AddValueBlock(program);
+  entry.terminator.false_block = &AddValueBlock(program);
+  for (uint32_t image = 0; image < 2; ++image) {
+    auto& block = *program.blocks[image + 1];
+    block.terminator.kind = CFG::TerminatorKind::Return;
+    DescriptorSource source;
+    source.dword_count = 8;
+    for (uint32_t word = 0; word < 8; ++word)
+      source.dwords[word] = append_word(block, 760 + 8 * image + word);
+    program.descriptor_sources.push_back(source);
+    program.info.images.push_back({.source = image + 1, .resource_class = ImageResourceClass::Sampled,
+        .numeric_class = Prospero::TextureNumericClass::Float, .dimension = Decoder::ImageDimension::Dim3D});
+    auto& load = block.AppendNewInst(ValueOpcode::GetImageResource,
+        {source.dwords[0], source.dwords[1], source.dwords[2], source.dwords[3],
+         source.dwords[4], source.dwords[5], source.dwords[6], source.dwords[7]});
+    auto& sampler = block.AppendNewInst(ValueOpcode::GetSamplerResource,
+        {Value(0u), Value(0u), Value(0u), Value(0u)});
+    auto& address = block.AppendNewInst(ValueOpcode::MakeImageAddress,
+        {Value(0u), Value(0u), Value(0u), Value(0u), Value(0u), Value(0u), Value(0u),
+         Value(0u), Value(0u), Value(0u), Value(0u), Value(0u), Value(0u)});
+    MemoryInfo info{};
+    info.kind = ResourceKind::Image;
+    info.resource = image;
+    info.dmask = 0xf;
+    info.image_sample_flags = Decoder::ImageSampleFlagLod;
+    info.image_dimension = Decoder::ImageDimension::Dim3D;
+    info.image_address_components = 4;
+    block.AppendNewInst(ValueOpcode::ImageSampleRaw,
+        {Value(&load), Value(&sampler), Value(&address), Value(true)})
+        .SetFlags(MemoryFlags{.index = uint32_t(program.memory_info.size())});
+    program.memory_info.push_back(info);
+  }
+  auto plan = ExtractResourcePlan(program);
+  Check(!plan.control_flow.empty(), "fixture must have a significant resource branch");
+
+  struct State {
+    uint32_t host_reads = 0;
+    uint32_t mirror_reads = 0;
+    uint32_t proofs = 0;
+    bool stale = false;
+  } state;
+  static State* test;
+  test = &state;
+  const auto read = +[](void* data, uint64_t, std::span<uint32_t>) {
+    ++static_cast<State*>(data)->host_reads;
+    return false;
+  };
+  SrtRuntime runtime {.read_memory = read, .userdata = &state, .read_specialization_memory = read,
+                      .read_clean_memory = read};
+  runtime.mapped = +[](uint64_t address, uint64_t bytes) {
+    return ProducerSamplerDomain::LiveTable{table, 1, table_words}.Contains(address, bytes);
+  };
+  runtime.get_live_producer_table = +[](uint64_t address, uint64_t bytes, ProducerSamplerDomain::LiveTable& t) {
+    ++test->proofs;
+    t = {table, test->stale && test->proofs > 1 ? 2u : 1u, table_words};
+    return t.Contains(address, bytes);
+  };
+  runtime.get_live_producer_images = +[](uint64_t address, const ProducerSamplerDomain::LiveTable& t,
+             ProducerSamplerDomain::RecordDomain<8>& values) {
+    Check(t.writer == 1 && t.Contains(address, 32), "wrong texture version or bounds");
+    ++test->mirror_reads;
+    const auto format = uint32_t(Prospero::BufferFormat::k32Float) << 20;
+    const auto type = uint32_t(Prospero::ImageType::kColor3D) << 28;
+    const auto first = uint32_t(0x20 + (address - table) / 4);
+    values = {{first, format, 0, type, 0, 0, 0, 0},
+              {first + 1, format, 0, type, 0, 0, 0, 0}};
+    return true;
+  };
+  runtime.live_image_limit = 8;
+  runtime.producer_sampler_limit = 8;
+  runtime.get_producer_sampler_mirror = +[](uint64_t address, ProducerSamplerDomain::Samplers& values) {
+    Check(address == table + 160 * 4, "wrong sampler address");
+    values = {{1, 2, 3, 4}, {5, 6, 7, 8}};
+    return true;
+  };
+
+  ResourceSnapshot snapshot;
+  ResourceSpecialization spec;
+  Check(MaterializeLiveProducerTable(plan, runtime, snapshot, spec),
+        "whole live table did not materialize");
+  Check(state.host_reads == 0 && state.mirror_reads == 2 && spec.live_srt_buffer == 0 &&
+            spec.live_srt_words.size() == 21 && spec.live_srt_words.front() == 196,
+        "table passed to a CPU reader or branch failed to retain both resources");
+  Check(snapshot.buffers.size() == 1 && snapshot.buffers[0].dwords[2] == table_words &&
+            snapshot.images.size() == 4 && spec.images[0].live_srt_word == 760 &&
+            spec.images[1].live_srt_word == 768 && spec.samplers[0].producer_word == 160 &&
+            spec.samplers[0].producer_buffer == 0 && snapshot.samplers.size() == 2,
+        "live table, texture or sampler candidates lost");
+  state = {.stale = true};
+  Check(!MaterializeLiveProducerTable(plan, runtime, snapshot, spec) && state.host_reads == 0,
+        "changed writer version accepted");
+  state = {};
+  runtime.live_image_limit = 3;
+  Check(!MaterializeLiveProducerTable(plan, runtime, snapshot, spec) && state.host_reads == 0,
+        "partial texture domain accepted");
+}
+
 int main() {
+  TestWholeLiveProducerTable();
   TestUnusedIndirectFillAndMemoPolicy();
   TestMappedSrtUsesDirectReaderByDefault();
   TestNullPageSrtReadsZero();
