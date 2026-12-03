@@ -99,6 +99,7 @@ public:
         uint32_t adjustment);
     [[nodiscard]] bool TryReadExactProducer(uint64_t address, void* data, uint64_t bytes,uint64_t shader);
     [[nodiscard]] bool GetProducerSamplerMirror(uint64_t address, ProducerSamplerDomain::Samplers& output);
+    [[nodiscard]] uint64_t GetProducerWritableCandidate(uint64_t address, std::array<uint32_t, 4>& expected);
     [[nodiscard]] const char* PrepareNativeDsBufferClear(uint64_t address, uint64_t root, uint64_t counts,
                                                          DemonsNativeBufferClear::Bindings& bindings);
 	// Proof only: an additional conservative writable binding preserves every byte.

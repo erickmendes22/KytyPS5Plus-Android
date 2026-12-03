@@ -61,6 +61,12 @@ struct ResourceSnapshot {
 	std::shared_ptr<const NativeSrtSnapshot> native_srt;
 	std::vector<uint32_t>        user_data;
 	std::vector<std::pair<uint64_t, uint64_t>> specialization_reads;
+	// Only used by direct compute. The original shader runs if this GPU V# matches.
+	struct WriteDescriptorGate {
+		uint64_t address = 0;
+		std::array<uint32_t, 4> expected{};
+	};
+	WriteDescriptorGate write_descriptor_gate;
 	// F capture: values returned by the SRT walk, at their original addresses.
 	// This is observation of the consumed read, never a later CPU re-read.
 	struct ScalarRead {

@@ -35,7 +35,7 @@ layout(push_constant, std430) uniform Params {
     uint     max_count;
     uint     index_limit;  // INDEX_BUFFER_SIZE (indexed draws)
     uint     indexed;
-    uint     mode;         // 0: draws, 1: emulated mesh outputs, 2: dispatch clamp, 3: DS buffer clear
+    uint     mode;         // 0: draws, 1: mesh, 2: dispatch clamp, 3: DS clear, 4: descriptor gate
     uint     element_bytes;
     uint     primitive_size;
     uint     primitive_step;
@@ -133,14 +133,21 @@ void main() {
         EmitDispatchClamp();
         return;
     }
-    if (params.mode == 3u) {
+    if (params.mode == 3u || params.mode == 4u) {
         GuestWords live = GuestWords(params.source);
         // The host proved either this exact V# or the null descriptor.
-        if (live.words[0] != uint(params.count_source) ||
-            live.words[1] != uint(params.count_source >> 32u) ||
-            live.words[2] != uint(params.index_base) ||
-            live.words[3] != uint(params.index_base >> 32u)) return;
+        const bool matches = live.words[0] == uint(params.count_source) &&
+            live.words[1] == uint(params.count_source >> 32u) &&
+            live.words[2] == uint(params.index_base) &&
+            live.words[3] == uint(params.index_base >> 32u);
         HostWords target = HostWords(params.destination);
+        if (params.mode == 4u) {
+            target.words[0] = matches ? params.max_groups : 0u;
+            target.words[1] = params.max_instances;
+            target.words[2] = params.max_z;
+            return;
+        }
+        if (!matches) return;
         uint first_limit = params.stride_words;
         uint second_limit = params.indexed;
         if (params.feedback != 0ul) {

@@ -1081,6 +1081,19 @@ void CompileSrtArithmeticProgram(ResourcePlan& program) {
 	CompileSrtProgram(program, true);
 }
 
+ResourcePlan::DirectAddressRead DecodeDirectSrtRead(const ResourcePlan& program, const Inst* inst) {
+	if (!inst || inst->GetOpcode() != ValueOpcode::LoadAddressU32 ||
+	    inst->NumArgs() < 2 || !IsRawRead(program, *inst)) return {};
+	const auto* handle = inst->Arg(0).ResolveInstruction();
+	const auto offset = inst->Arg(1).Resolve();
+	if (!handle || handle->GetOpcode() != ValueOpcode::GetAddressResource ||
+	    handle->NumArgs() != 2 || !offset.IsImmediate() || offset.GetType() != Type::U32) return {};
+	const auto& mem = program.memory_info[inst->Flags<SrtReadFlags>().index];
+	const auto relative = (static_cast<int64_t>(static_cast<int32_t>(mem.offset)) & ~int64_t{3}) +
+	                      static_cast<int64_t>(offset.U32() & ~3u);
+	return {inst, handle->Arg(0), handle->Arg(1), relative};
+}
+
 void CompileSrtWalker(ResourcePlan& program) {
 	// Decode immutable operands once. Unlike the native host-only walk below,
 	// this also works with a coherent callback and preserves SRT slot order.
@@ -1088,19 +1101,12 @@ void CompileSrtWalker(ResourcePlan& program) {
 	program.srt_has_nested_address = false;
 	for (size_t slot = 0; slot < program.srt_reads.size(); ++slot) {
 		const auto* inst = program.srt_reads[slot].value.ResolveInstruction();
-		if (inst == nullptr || inst->GetOpcode() != ValueOpcode::LoadAddressU32 ||
-		    inst->NumArgs() < 2 || !IsRawRead(program, *inst) ||
-		    inst->Flags<SrtReadFlags>().clean != 0u) continue;
-		const auto* handle = inst->Arg(0).ResolveInstruction();
-		const auto offset = inst->Arg(1).Resolve();
-		if (handle == nullptr || handle->GetOpcode() != ValueOpcode::GetAddressResource ||
-		    handle->NumArgs() != 2 || !offset.IsImmediate() || offset.GetType() != Type::U32) continue;
-		const auto& mem = program.memory_info[inst->Flags<SrtReadFlags>().index];
-		const auto relative = (static_cast<int64_t>(static_cast<int32_t>(mem.offset)) & ~int64_t {3}) +
-		                      static_cast<int64_t>(offset.U32() & ~3u);
+		if (!inst || inst->Flags<SrtReadFlags>().clean != 0) continue;
+		const auto decoded = DecodeDirectSrtRead(program, inst);
+		if (!decoded.inst) continue;
 		if (program.srt_direct_reads.empty()) program.srt_direct_reads.resize(program.srt_reads.size());
 		auto& direct = program.srt_direct_reads[slot];
-		direct = {inst, handle->Arg(0), handle->Arg(1), relative};
+		direct = decoded;
 		const auto* lo = direct.low.Resolve().TryInstruction();
 		const auto* hi = direct.high.Resolve().TryInstruction();
 		program.srt_has_nested_address |= (lo && lo->GetOpcode() == ValueOpcode::LoadAddressU32) ||
@@ -2230,6 +2236,16 @@ bool SrtWalker::EvaluateDescriptor(uint32_t source, DescriptorValue& result) {
 		}
 	}
 	return true;
+}
+
+bool SrtWalker::ResolveDirectAddress(const ResourcePlan::DirectAddressRead& read, uint64_t& address) {
+	if (!read.inst) return false;
+	uint64_t base = 0, low = 0, high = 0;
+	if (!CurrentDirectBase(read, base)) {
+		if (!EvaluateWide(read.low, low) || !EvaluateWide(read.high, high)) return false;
+		base = ((high << 32) | static_cast<uint32_t>(low)) & AddressMask;
+	}
+	return base >= GUEST_MEMORY_MIN && AddSignedAddress(base & ~uint64_t{3}, read.relative, address);
 }
 
 

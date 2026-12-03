@@ -46,6 +46,7 @@ constexpr uint32_t ModeDraws          = 0;
 constexpr uint32_t ModeMesh           = 1;
 constexpr uint32_t ModeDispatchClamp  = 2;
 constexpr uint32_t ModeDsBufferClear = 3;
+constexpr uint32_t ModeWriteDescriptorGate = 4;
 
 // Mirrors the push constants of indirect_draw_fixup.comp.
 struct FixupParams {
@@ -216,10 +217,12 @@ IndirectDrawFixup::Sources IndirectDrawFixup::AcquireSources(const IndirectDrawA
 }
 
 IndirectDrawFixup::Output IndirectDrawFixup::Dispatch(CommandBuffer& buffer, uint64_t output_bytes,
-                                                      void* params, uint32_t groups) {
+                                                      void* params, uint32_t groups, Buffer* fixed_output) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::IndirectFixup);
-	auto&      ring      = m_context.GetBufferCache().GetIndirectDrawRing();
-	const auto output    = ring.Reserve(output_bytes);
+	const auto output = fixed_output
+	    ? MeshEmulationRing::Reservation{.buffer = fixed_output->Handle(), .offset = 0,
+	                                    .address = fixed_output->BufferDeviceAddress(), .reuses_current = true}
+	    : m_context.GetBufferCache().GetIndirectDrawRing().Reserve(output_bytes);
 	auto&      scheduler = m_context.GetCommandScheduler();
 	if (output.reuses_current || CommandBuffer::RenderPassMode(m_context.GetGraphics()) == 0) {
 		// Immediate passes record into the primary buffer; draws of this command buffer may
@@ -272,6 +275,30 @@ IndirectDrawFixup::Output IndirectDrawFixup::Dispatch(CommandBuffer& buffer, uin
 	                            vk::PipelineStageFlagBits::eComputeShader,
 	                        {}, 1, &after, 0, nullptr, 0, nullptr);
 	return {.buffer = output.buffer, .offset = output.offset, .address = output.address};
+}
+
+IndirectDrawFixup::DispatchRecord IndirectDrawFixup::RecordWriteDescriptorGate(CommandBuffer& buffer,
+    vk::DeviceAddress live, const std::array<uint32_t, 4>& expected, const std::array<uint32_t, 3>& groups) {
+	if (!m_write_descriptor_command) {
+		m_write_descriptor_command = std::make_unique<Buffer>(m_context.GetGraphics(),
+		    m_context.GetCommandScheduler(), MemoryUsage::DeviceLocal, 0,
+		    vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress |
+		    vk::BufferUsageFlagBits::eIndirectBuffer, sizeof(vk::DispatchIndirectCommand));
+	}
+	// On the shared recorder each guard is followed by its indirect dispatch.
+	// Dispatch's pre-barrier orders the next write after the previous indirect read.
+	FixupParams params {};
+	params.source = live;
+	params.count_source = uint64_t{expected[0]} | (uint64_t{expected[1]} << 32);
+	params.index_base = uint64_t{expected[2]} | (uint64_t{expected[3]} << 32);
+	params.max_count = 1;
+	params.mode = ModeWriteDescriptorGate;
+	params.max_groups = groups[0];
+	params.max_instances = groups[1];
+	params.max_z = groups[2];
+	const auto output = Dispatch(buffer, sizeof(vk::DispatchIndirectCommand), &params, 1,
+	                            m_write_descriptor_command.get());
+	return {.buffer = output.buffer, .offset = output.offset};
 }
 
 IndirectDrawFixup::Records IndirectDrawFixup::Record(CommandBuffer& buffer,

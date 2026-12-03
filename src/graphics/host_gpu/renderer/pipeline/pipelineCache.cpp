@@ -583,6 +583,15 @@ struct PipelineCache::ProgramCache {
 				    resource_plan, runtime, resources, specialization));
 			} else {
 				if(auto* deferred=TryDeferredCounter(runtime,push_data_cursor))return deferred;
+				if (runtime.allow_write_descriptor_gate && runtime.read_clean_memory &&
+				    resource_plan.sole_write_buffer != UINT32_MAX &&
+				    ShaderRecompiler::IR::MaterializeGatedWriteDescriptor(resource_plan, resource_plan.scratch, runtime,
+				        Libs::LibKernel::Memory::GetProducerWritableCandidate, gated_resources, gated_specialization)) {
+					memo.InvalidateOutput();
+					std::swap(resources, gated_resources);
+					std::swap(specialization, gated_specialization);
+					return MatchPermutation<HasCalls>(push_data_cursor);
+				}
 				auto execution=runtime;
                 // One authoritative walk for a GPU-owned S#. Preserve the proven
                 // legacy mixed path for plans where no direct sampler is eligible.
@@ -626,6 +635,8 @@ struct PipelineCache::ProgramCache {
 			}
 		};
 		std::deque<CounterWitness> counter_witnesses;
+		ShaderRecompiler::IR::ResourceSnapshot gated_resources;
+		ShaderRecompiler::IR::ResourceSpecialization gated_specialization;
 		ShaderRecompiler::IR::ResourcePlan::Scratch counter_scratch;
 		unsigned counter_admits=0,counter_refusals=0;
 		DemonsSrtRetry counter_retry;
@@ -1395,6 +1406,8 @@ struct PipelineCache::ProgramCache {
 		if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
 			runtime.workgroup_counts = input_info.workgroup_counts;
 			runtime.indirect_args_address = input_info.indirect_args_address;
+			runtime.allow_write_descriptor_gate = input_info.allow_write_descriptor_gate && runtime.read_clean_memory &&
+			    !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled();
 		}
 		bool source_changed = false;
 		// KYTY_GPU_FAN: the front's walk job for this request (the recorder takes one per request,

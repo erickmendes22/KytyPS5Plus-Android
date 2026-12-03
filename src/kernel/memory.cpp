@@ -1488,6 +1488,9 @@ bool GetProducerSamplerMirror(uint64_t guest, Graphics::ProducerSamplerDomain::S
         IsGpuAddressRange(address,16) && IsMappedRange(guest,16) &&
         GetGpuResources().GetBufferCache().GetProducerSamplerMirror(address,output);
 }
+bool GetProducerWritableCandidate(uint64_t address, std::array<uint32_t, 4>& expected) {
+    return g_gpu_resources && GetGpuResources().GetBufferCache().GetProducerWritableCandidate(address, expected) != 0;
+}
 std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderWords(
         std::span<const uint32_t> flat,std::span<const Graphics::NativeSrtWord> words) {
     for(const auto& w:words)if(!CanCaptureNativeShaderWord(w.address))return {};

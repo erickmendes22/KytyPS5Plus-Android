@@ -7093,6 +7093,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 
 	ShaderComputeInputInfo input_info {};
 	ShaderProgram          compute_program;
+	IndirectDrawFixup::DispatchRecord descriptor_dispatch;
     bool exact_small_producer=false;
 	const auto srt_reports_before = DemonsSrtHot::dispatch_read_reports;
 	if (auto* prepared = GpuPipeline::t_prepared_compute; prepared != nullptr) {
@@ -7109,9 +7110,44 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 			const auto params = PrepareProgram(cs_regs, sh_regs, input_info);
 			if (params.hash == DemonsNativeBufferClear::Shader &&
 			    !TryRecordDsNativeBufferClear(buffer, params, input_info, mode, thread_group_x)) return;
+			auto& scheduler = m_context.GetCommandScheduler();
+			const DispatchGroups groups{thread_group_x, thread_group_y, thread_group_z};
+			input_info.allow_write_descriptor_gate = mode == DISPATCH_INITIATOR_BASE_BITS &&
+			    Common::PerfStats::CurrentPm4Opcode() == 0x15u && scheduler.Active() &&
+			    &buffer == &scheduler.Current() && !LiveKnobs::SkipShader(params.hash) &&
+			    DispatchFits(groups, ComputeGroupLimits(m_context.GetGraphics()));
 			PipelineProbe::BeginItem();
 			compute_program = m_context.GetPipelineCache().GetComputeProgram(
 			    cs_regs, sh_regs, input_info, nullptr, &exact_small_producer, &params);
+			const auto gate = input_info.stage.resources->write_descriptor_gate;
+			if (gate.address) {
+				std::array<uint32_t, 4> expected{};
+				const auto live = m_context.GetBufferCache().GetProducerWritableCandidate(gate.address, expected);
+				const uint64_t target = (uint64_t{expected[1] & 0xffffu} << 32) | expected[0];
+				const auto target_bytes = uint64_t{expected[2]} * 4;
+				const auto disjoint = [&](const auto& read) {
+					uint64_t folded_target = 0, folded_read = 0;
+					return Kernel::AddressFold::FoldSpan(target, target_bytes, &folded_target) &&
+					    Kernel::AddressFold::FoldSpan(read.first, read.second, &folded_read) &&
+					    ExactSmallProducer::Disjoint({folded_target, target_bytes}, {folded_read, read.second});
+				};
+				if (live && expected == gate.expected && scheduler.Active() && &buffer == &scheduler.Current() &&
+				    std::ranges::all_of(input_info.stage.resources->specialization_reads, disjoint)) {
+					const auto pack = std::max(input_info.stage.program->info.group_pack, 1u);
+					descriptor_dispatch = GetIndirectDrawFixup().RecordWriteDescriptorGate(
+					    buffer, live, expected, {thread_group_x / pack, thread_group_y, thread_group_z});
+					static thread_local uint64_t admissions = 0;
+					const auto n = ++admissions;
+					if (n <= 4 || (n & (n - 1)) == 0)
+						Log::WriteToConsoleAndLog(fmt::format(
+						    "[DS_SRT_WRITE_DESCRIPTOR_GATE] count={} shader={:016x} addr=0x{:x} target=0x{:x}\n",
+						    n, params.hash, gate.address, target));
+				} else {
+					input_info.allow_write_descriptor_gate = false;
+					compute_program = m_context.GetPipelineCache().GetComputeProgram(
+					    cs_regs, sh_regs, input_info, nullptr, &exact_small_producer, &params);
+				}
+			}
 		} else {
 			PipelineProbe::BeginItem();
 			compute_program = m_context.GetPipelineCache().GetComputeProgram(
@@ -7138,7 +7174,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 		ResetBindings();
 		return;
 	}
-	if (resources.specialization_reads.empty()) {
+	if (!descriptor_dispatch.buffer && resources.specialization_reads.empty()) {
 		// Cached metadata addresses can be reused as ordinary buffers; preserve their guest writes.
 		const bool meta_cleared=UpdateComputeMetaClears(input_info, buffer);
 		static const bool keep_meta_dispatch=[] {const char* v=std::getenv("KYTY_COMPUTE_META_CLEAR_DISPATCH");return v&&*v&&std::strcmp(v,"0")!=0;}();
@@ -7336,8 +7372,12 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 		const ScopedDebugLabel label(vk_buffer, "cs", program.shader_hash);
 		// A packed program runs group_pack guest groups along X per host group (x is even).
 		const uint32_t host_x = thread_group_x / std::max(program.info.group_pack, 1u);
-		RecordGuestDispatch(vk_buffer, ComputeGroupLimits(m_context.GetGraphics()),
-		                    {host_x, thread_group_y, thread_group_z}, program, pipeline);
+		if (descriptor_dispatch.buffer) {
+			vk_buffer.dispatchIndirect(descriptor_dispatch.buffer, descriptor_dispatch.offset);
+		} else {
+			RecordGuestDispatch(vk_buffer, ComputeGroupLimits(m_context.GetGraphics()),
+			                    {host_x, thread_group_y, thread_group_z}, program, pipeline);
+		}
 	}
 	Common::PerfStats::Count(Common::PerfStats::Counter::Dispatches);
 	m_context.GetCommandScheduler().NoteWork();

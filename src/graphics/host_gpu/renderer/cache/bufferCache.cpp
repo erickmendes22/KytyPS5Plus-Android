@@ -1337,6 +1337,33 @@ bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDoma
     return true;
 }
 
+uint64_t BufferCache::GetProducerWritableCandidate(uint64_t address, std::array<uint32_t, 4>& expected) {
+    uint64_t live_address = 0;
+    if (!Kernel::AddressFold::FoldSpan(address, sizeof(expected), &live_address)) return 0;
+    auto* record = CertifiedProducerDescriptor(live_address, true);
+    if (!record) return 0;
+    const auto first = uint32_t((live_address - record->destination.address) / 4);
+    const auto words = uint32_t(record->destination.bytes / 4);
+    ProducerSamplerDomain::Descriptor raw{};
+    if (!ProducerSamplerDomain::NullOrUnique(std::span(record->source).first(words),
+        ProducerSamplerDomain::Get(record->proof.period, first, words), raw)) return 0;
+    if (raw[1] >> 16 != 4 || raw[2] == 0 || raw[2] >= (1u << 28) ||
+        raw[3] != 0x00014004 || (raw[0] & 3u)) return 0;
+
+    const uint64_t gpu_target = (uint64_t{raw[1] & 0xffffu} << 32) | raw[0];
+    const uint64_t bytes = uint64_t{raw[2]} * 4;
+    uint64_t target = 0;
+    if (!Kernel::AddressFold::FoldSpan(gpu_target, bytes, &target) ||
+        !ExactSmallProducer::Disjoint({target, bytes}, record->destination) ||
+        !CanPreserveDeferredBuffer(gpu_target, bytes) || !LibKernel::Memory::IsMappedRange(gpu_target, bytes) ||
+        m_scheduler.HasOutstandingPriorityBackingWrite(target, bytes) || m_texture_cache.IsMeta(target)) return 0;
+
+    const auto* live = PeekVertexProducerBuffer(live_address, sizeof(expected));
+    if (!live || !live->HasDeviceAddress()) return 0;
+    expected = raw;
+    return live->BufferDeviceAddress() + live->Offset(live_address);
+}
+
 bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* data, uint64_t size,
                                                         bool allow_wait, bool mixed_trial) {
 	static const bool enabled = [] {

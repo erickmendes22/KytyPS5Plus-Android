@@ -84,6 +84,8 @@ public:
 		vk::Buffer buffer = nullptr;
 		uint64_t   offset = 0;
 	};
+	[[nodiscard]] DispatchRecord RecordWriteDescriptorGate(CommandBuffer& buffer, vk::DeviceAddress live,
+	    const std::array<uint32_t, 4>& expected, const std::array<uint32_t, 3>& groups);
 	[[nodiscard]] DispatchRecord RecordDispatchClamp(CommandBuffer& buffer, vk::DeviceAddress args,
 	                                                 const std::array<uint32_t, 3>& limits,
 	                                                 uint64_t site, uint64_t shader_hash = 0);
@@ -131,7 +133,7 @@ private:
 	static constexpr uint32_t FeedbackSlots = 64;
 
 	[[nodiscard]] Output Dispatch(CommandBuffer& buffer, uint64_t output_bytes, void* params,
-	                              uint32_t groups);
+	                              uint32_t groups, Buffer* fixed_output = nullptr);
 	void PollFeedback();
 	// A zeroed host-visible word for the next fix-up's feedback, or 0 if none is free.
 	[[nodiscard]] vk::DeviceAddress AcquireFeedback(uint32_t& slot, bool lighting = false);
@@ -143,6 +145,7 @@ private:
 	vk::Pipeline                           m_pipeline   = nullptr;
 	bool                                   m_multi_draw = false;
 	std::unique_ptr<Buffer>                m_feedback_buffer;
+	std::unique_ptr<Buffer>                m_write_descriptor_command;
 	std::array<Feedback, FeedbackSlots>    m_feedback {};
 	uint32_t                               m_feedback_next = 0;
 	uint32_t                               m_lighting_feedback_next = 48;

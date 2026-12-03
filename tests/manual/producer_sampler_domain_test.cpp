@@ -24,6 +24,16 @@ int main(){uint64_t reads=0,domains=0,tuples=0;size_t max=0;
   std::vector<uint32_t> offsets{40,48,62,168};if(n==796)offsets.insert(offsets.end(),{170,180,792});
   for(auto first:offsets)for(uint32_t p=2;p<=n;++p){const auto& actual=Get(p,first,n);const auto expected=Oracle(p,first,n,reads);assert(actual==expected);assert(!actual.empty());const auto table=Mirror(source,actual);
    for(auto t:expected){Descriptor d{};for(auto w=0u;w<4;++w)if(t[w]!=Zero)d[w]=source[t[w]];const auto i=Find(table,d);assert(i!=UINT32_MAX&&table[i]==d);++tuples;}
+   Descriptor writable{};
+   const bool null_or_unique = table.size()==2 && table.front()==Descriptor{};
+   assert(NullOrUnique(source,actual,writable)==null_or_unique);
+   if(null_or_unique)assert(writable==table.back());
    for(uint32_t w=0;w<4;++w){auto miss=table.front();miss[w]^=0x01000000u;assert(Find(table,miss)==UINT32_MAX);}max=std::max(max,table.size());++domains;}}
+ const std::array<uint32_t,8> source{1,2,3,4,1,2,3,5};
+ const IndexTuple null{Zero,Zero,Zero,Zero};
+ Descriptor untouched{10,11,12,13};
+ const auto sentinel=untouched;
+ assert(!NullOrUnique(source,Domain{null,{0,1,2,3},{4,5,6,7}},untouched) && untouched==sentinel);
+ assert(!NullOrUnique(source,Domain{null,{0,1,2,8}},untouched) && untouched==sentinel);
  assert(Get(1,40,180).empty()&&Get(797,40,796).empty()&&Get(2,794,796).empty());std::printf("domains=%llu oracle_reads=%llu complete_tuples=%llu max_candidates=%zu\n",(unsigned long long)domains,(unsigned long long)reads,(unsigned long long)tuples,max);
 }

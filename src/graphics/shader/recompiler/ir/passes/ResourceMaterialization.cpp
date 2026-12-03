@@ -34,8 +34,10 @@ namespace {
 
 constexpr uint64_t AddressMask            = 0x0000ffffffffffffull;
 
+thread_local bool t_write_descriptor_trial = false;
+
 bool SpecializationFail(std::string_view message) {
-	if (SrtThreadReaderActive()) return false; // a worker walk: the caller falls back and counts it
+	if (t_write_descriptor_trial || SrtThreadReaderActive()) return false;
 	std::fprintf(stderr, "shader resource specialization failed: %.*s\n",
 	             static_cast<int>(message.size()), message.data());
 	return false;
@@ -1673,6 +1675,44 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 			for (const auto source: block.sources) plan.sources_outside_blocks.at(source) = 0u;
 	}
 	CompileSrtWalker(plan);
+	if (DemonsSrtHot::Enabled() && plan.stage == ShaderType::Compute &&
+	    plan.srt_plan_complete && plan.resource_tracking_complete && !program.has_address_writes &&
+	    !plan.info.uses_dma && !plan.info.bda_writes && plan.info.images.empty() &&
+	    plan.info.samplers.empty() && plan.source_reads.empty() &&
+	    std::ranges::none_of(plan.descriptor_sources, [](const auto& s) { return s.indirect_descriptor.has_value(); }) &&
+	    std::ranges::count_if(plan.info.buffers, &BufferResource::written) == 1) {
+		const auto output = std::ranges::find_if(plan.info.buffers, &BufferResource::written);
+		const auto writes_only_output = [&](const auto* block) {
+			return std::ranges::all_of(*block, [&](const auto& inst) {
+				const auto op = inst.GetOpcode();
+				if (!HasSideEffects(op)) return true;
+				// These IR anchors have no guest-visible effects.
+				if (op == ValueOpcode::Reference || op == ValueOpcode::ReferenceU32) return true;
+				const auto access = BufferAccessOf(op);
+				if (access != BufferAccess::Write && access != BufferAccess::Atomic) return false;
+				const auto flags = inst.template Flags<MemoryFlags>();
+				return flags.index < program.memory_info.size() &&
+				    program.memory_info[flags.index].kind == ResourceKind::Buffer &&
+				    program.memory_info[flags.index].resource == output - plan.info.buffers.begin();
+			});
+		};
+		if (output->source < plan.descriptor_sources.size() &&
+		    std::ranges::all_of(program.blocks, writes_only_output)) {
+			const auto& desc = plan.descriptor_sources[output->source];
+			const auto first = DecodeDirectSrtRead(plan, desc.dwords[0].Resolve().TryInstruction());
+			if (desc.dword_count == 4 && first.inst) {
+				const auto direct_words = [&](uint32_t word) {
+					const auto read = DecodeDirectSrtRead(plan, desc.dwords[word].Resolve().TryInstruction());
+					return read.inst && read.relative == first.relative + 4 * word &&
+					    EquivalentValue(plan, read.low, first.low) && EquivalentValue(plan, read.high, first.high);
+				};
+				if (direct_words(1) && direct_words(2) && direct_words(3)) {
+					plan.sole_write_buffer = output - plan.info.buffers.begin();
+					plan.sole_write_descriptor = first;
+				}
+			}
+		}
+	}
     // A direct S# can remain in its producer's native buffer when every
     // retained host use is the complete sampler root. Match the actual SSA
     // leaves and address operands, not a hash prefix or a guessed slot.
@@ -1826,10 +1866,66 @@ bool MaterializeResources(const ResourcePlan& program, const SrtRuntime& runtime
 	return MaterializeResources(program, program.scratch, runtime, snapshot, specialization);
 }
 
+bool MaterializeGatedWriteDescriptor(const ResourcePlan& program, ResourcePlan::Scratch& scratch,
+    const SrtRuntime& runtime, bool (*candidate)(uint64_t, std::array<uint32_t, 4>&),
+    ResourceSnapshot& snapshot, ResourceSpecialization& specialization) {
+	if (!program.sole_write_descriptor.inst || !runtime.read_clean_memory ||
+	    !runtime.mapped || !candidate) return false;
+	struct Trial {
+		const SrtRuntime& original;
+		ResourceSnapshot::WriteDescriptorGate gate;
+		bool failed = false;
+		static bool Read(void* data, uint64_t address, std::span<uint32_t> values) {
+			auto& trial = *static_cast<Trial*>(data);
+			if (trial.gate.address && address >= trial.gate.address) {
+				const auto offset = address - trial.gate.address;
+				if ((offset & 3u) == 0 && offset < sizeof(trial.gate.expected) &&
+				    values.size_bytes() <= sizeof(trial.gate.expected) - offset) {
+					std::ranges::copy(std::span(trial.gate.expected).subspan(offset / 4, values.size()), values.begin());
+					return true;
+				}
+			}
+			const bool ok = trial.original.read_clean_memory(trial.original.userdata, address, values);
+			trial.failed |= !ok;
+			return ok;
+		}
+	} trial{runtime, {}};
+	auto pure = runtime;
+	pure.userdata = &trial;
+	pure.read_memory = pure.read_specialization_memory = pure.read_clean_memory = pure.read_branch_memory = Trial::Read;
+	pure.read_clean_run = pure.read_scalar_run = pure.read_completed_ordinary = nullptr;
+	pure.compare_clean_batch = nullptr;
+	pure.capture_native_srt = nullptr;
+	pure.can_native_word = nullptr;
+	pure.capture_mixed_srt = nullptr;
+	pure.get_producer_sampler_mirror = nullptr;
+	pure.native_words = nullptr;
+	pure.elide_invariant_guards = false;
+	uint64_t address = 0;
+	{
+		SrtWalker walker(program, scratch, pure);
+		if (!walker.ResolveDirectAddress(program.sole_write_descriptor, address) || trial.failed ||
+		    !pure.mapped(address, sizeof(trial.gate.expected)) || !candidate(address, trial.gate.expected)) return false;
+	}
+	trial.gate.address = address;
+	struct ScopedTrial {
+		const bool previous = std::exchange(t_write_descriptor_trial, true);
+		~ScopedTrial() { t_write_descriptor_trial = previous; }
+	} scoped_trial;
+	if (!MaterializeResources(program, scratch, pure, snapshot, specialization) || trial.failed ||
+	    program.sole_write_buffer >= snapshot.buffers.size()) return false;
+	const auto& desc = snapshot.buffers[program.sole_write_buffer];
+	if (desc.dword_count != trial.gate.expected.size() ||
+	    !std::ranges::equal(trial.gate.expected, std::span(desc.dwords).first(desc.dword_count))) return false;
+	snapshot.write_descriptor_gate = trial.gate;
+	return true;
+}
+
 bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& scratch,
                           const SrtRuntime& incoming_runtime, ResourceSnapshot& snapshot,
                           ResourceSpecialization& specialization) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Materialize);
+	snapshot.write_descriptor_gate = {};
 	const bool diagnostic = DemonsCausalMatrix::Mode()==DemonsCausalMatrix::Trace;
 	SrtReadLog diagnostic_log;
 	std::optional<ScopedSrtReadLog> diagnostic_scope;
@@ -2036,6 +2132,8 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 		    base.formatted ? descriptor.Format() : Prospero::BufferFormat::kInvalid;
 		buffer.descriptor_swizzle = base.formatted ? descriptor.DstSelXYZW() : DstSel(4, 5, 6, 7);
 		buffer.zero_stride_oob    = descriptor.OutOfBounds() == 0u && stride == 0u;
+		buffer.null_write_target  = i == program.sole_write_buffer &&
+		    std::ranges::all_of(descriptor_value.dwords, [](uint32_t word) { return word == 0; });
 		buffer.scalar_empty       = base.scalar && descriptor.GetSize() == 0u;
 		buffer.uniform            = i < program.info.buffers.size() &&
 		                            UniformConstantBuffer(program, base, descriptor);
@@ -2405,6 +2503,14 @@ void ApplyResourceSpecialization(Program& program, const ResourceSpecialization&
 			if (inst.GetOpcode() == ValueOpcode::GetImageResource) {
 				inst.SetFlags(image_remap[inst.Flags<uint32_t>()]);
 				continue;
+			}
+			const auto access = BufferAccessOf(inst.GetOpcode());
+			if (access == BufferAccess::Write || access == BufferAccess::Atomic) {
+				const auto& memory = memory_info[inst.Flags<MemoryFlags>().index];
+				if (memory.kind == ResourceKind::Buffer && specialization.buffers[memory.resource].null_write_target) {
+					// The Vulkan placeholder is shared. A guest null V# cannot write to it.
+					inst.SetArg(inst.NumArgs() - 1, Value(false));
+				}
 			}
 			if (BufferAccessOf(inst.GetOpcode()) == BufferAccess::Read) {
 				const auto& memory = memory_info[inst.Flags<MemoryFlags>().index];

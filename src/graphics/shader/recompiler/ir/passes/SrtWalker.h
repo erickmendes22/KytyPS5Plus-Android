@@ -65,6 +65,7 @@ struct SrtRuntime {
 	// safe because the shader still branches at run time; it only widens the collected resources.
 	SrtMemoryReader           read_branch_memory         = nullptr;
 	uint64_t                  indirect_args_address = 0;
+	bool                      allow_write_descriptor_gate = false;
 	// Optional non-mutating proof/read for exact coherent memo replay only.
 	SrtMemoryReader           read_clean_memory = nullptr;
 	// Optional non-mutating proof plus coherent copy of mapped ordinary loads.
@@ -272,6 +273,8 @@ std::optional<std::array<uint64_t, Size>> AffineIndex(
 }
 
 // One memoized evaluation session shared by the entire shader resource refresh.
+ResourcePlan::DirectAddressRead DecodeDirectSrtRead(const ResourcePlan& plan, const Inst* inst);
+
 class SrtWalker {
 public:
 	SrtWalker(const ResourcePlan& program, const SrtRuntime& runtime,
@@ -285,6 +288,7 @@ public:
 
 	bool Evaluate(Value value, uint32_t& result);
 	bool EvaluateDescriptor(uint32_t source, DescriptorValue& result);
+	bool ResolveDirectAddress(const ResourcePlan::DirectAddressRead& read, uint64_t& address);
 	// Refreshes reachable scalar reads and active descriptor sources in one walk.
 	bool RefreshFlatBuffer(std::vector<uint32_t>& flat);
 	[[nodiscard]] std::shared_ptr<const NativeSrtSnapshot> CaptureNativeSrt() const;

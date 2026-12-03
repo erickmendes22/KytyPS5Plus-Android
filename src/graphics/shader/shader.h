@@ -189,6 +189,8 @@ struct ShaderVertexInputInfo {
 
 struct ShaderComputeInputInfo: ShaderWorkgroupInputInfo {
 	bool               async_compute              = false;
+	// The serial direct recorder can execute a GPU-selected indirect dispatch.
+	bool               allow_write_descriptor_gate = false;
 	uint8_t            float_mode                 = 0xc0;
 	uint32_t           dispatch_threads_num[3]    = {0, 0, 0};
 	uint32_t           workgroup_counts[3]        = {0, 0, 0};

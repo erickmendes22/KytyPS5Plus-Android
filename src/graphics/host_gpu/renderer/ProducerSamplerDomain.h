@@ -56,5 +56,28 @@ inline const Domain& Get(uint32_t p,uint32_t first,uint32_t words){
 inline Samplers Mirror(std::span<const uint32_t> source,const Domain& domain){
  Samplers result;result.reserve(domain.size());for(const auto& t:domain){Descriptor raw{};for(uint32_t w=0;w<4;++w){if(t[w]==Zero)continue;if(t[w]>=source.size())return {};raw[w]=source[t[w]];}result.push_back(raw);}std::ranges::sort(result);result.erase(std::unique(result.begin(),result.end()),result.end());return result;
 }
+
+inline bool NullOrUnique(std::span<const uint32_t> source, const Domain& domain, Descriptor& result) {
+ Descriptor non_null{};
+ bool has_null = false;
+ for (const auto& tuple: domain) {
+  Descriptor raw{};
+  for (size_t i = 0; i < raw.size(); ++i) {
+   if (tuple[i] == Zero) continue;
+   if (tuple[i] >= source.size()) return false;
+   raw[i] = source[tuple[i]];
+  }
+  if (raw == Descriptor{}) {
+   has_null = true;
+  } else if (non_null == Descriptor{} || non_null == raw) {
+   non_null = raw;
+  } else {
+   return false;
+  }
+ }
+ if (!has_null || non_null == Descriptor{}) return false;
+ result = non_null;
+ return true;
+}
 inline uint32_t Find(std::span<const Descriptor> table,const Descriptor& raw){const auto it=std::ranges::lower_bound(table,raw);return it!=table.end()&&*it==raw?static_cast<uint32_t>(it-table.begin()):UINT32_MAX;}
 }

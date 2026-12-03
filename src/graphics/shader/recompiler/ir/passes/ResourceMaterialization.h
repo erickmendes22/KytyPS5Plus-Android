@@ -15,6 +15,7 @@ struct ResourceSpecialization {
 		Prospero::BufferFormat descriptor_format               = Prospero::BufferFormat::kInvalid;
 		uint32_t               descriptor_swizzle              = DstSel(4, 5, 6, 7);
 		bool                   zero_stride_oob                 = false;
+		bool                   null_write_target               = false;
 		bool                   scalar_empty                    = false;
 		// Read-only scalar buffer small enough to bind as a uniform buffer (BufferResource::uniform).
 		bool                   uniform                         = false;
@@ -61,6 +62,12 @@ struct ResourceSpecialization {
 ResourcePlan ExtractResourcePlan(const Program& program);
 
 // Refreshes cached resources and specialization in place. A failed refresh must not be used.
+// Call only on a plan with a single guest-visible write destination. All
+// callbacks used for the trial must be non-publishing and must never wait.
+bool MaterializeGatedWriteDescriptor(const ResourcePlan& program, ResourcePlan::Scratch& scratch,
+    const SrtRuntime& runtime, bool (*candidate)(uint64_t, std::array<uint32_t, 4>&),
+    ResourceSnapshot& snapshot, ResourceSpecialization& specialization);
+
 bool MaterializeResources(const ResourcePlan& program, const SrtRuntime& runtime,
                           ResourceSnapshot& snapshot, ResourceSpecialization& specialization);
 // The same on caller-owned walk state: walks of one plan may run on several threads at once when
