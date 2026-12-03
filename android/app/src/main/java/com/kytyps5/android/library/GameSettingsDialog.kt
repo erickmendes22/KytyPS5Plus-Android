@@ -124,11 +124,11 @@ class GameSettingsDialog(
             setSelection(if (current.demonsSouls720p) 2 else if (current.demonsSouls1080p) 1 else 0)
         }
         val noSpotShadows = Switch(activity).apply {
-            text = "Desativar sombras de luzes locais (patch 1.07)"
+            text = "Desativar sombras locais, em cascata e de contato"
             isChecked = current.dsNoSpotShadows
         }
         val noParticles = Switch(activity).apply {
-            text = "Desativar passes de partículas (patch 1.07)"
+            text = "Desativar partículas, modelos de partículas e partículas de neblina"
             isChecked = current.dsNoParticles
         }
         val dsLitePostFx = Switch(activity).apply {

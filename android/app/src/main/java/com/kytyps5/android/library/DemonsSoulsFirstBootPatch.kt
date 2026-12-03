@@ -49,6 +49,10 @@ object DemonsSoulsFirstBootPatch {
         Site("Desativar sombras de luzes locais 3", 0xa10e46L, 16, "80b8f0000000010f85a00300004889bd", 0, hexBytes("803dd953ab0101")),
         Site("Desativar sombras de luzes locais 4", 0xaafb75L, 16, "80b8f0000000017538c4c17a10873002", 0, hexBytes("803daa66a10101")),
         Site("Desativar sombras de luzes locais 5", 0xaafe48L, 16, "80b8f0000000010f85a8000000c4c17a", 0, hexBytes("803dd763a10101")),
+        Site("Sombras em cascata a0b15f", 0xa0b15fL, 16, "80b8cd000000010f857d010000488b85", 0, hexBytes("803dc0b0ab0101")),
+        Site("Sombras em cascata a0bd6d", 0xa0bd6dL, 16, "80b8cd00000001759a488d358b865502", 0, hexBytes("803db2a4ab0101")),
+        Site("Sombras em cascata a11300", 0xa11300L, 16, "80b8cd000000017514488b85d8fdffff", 0, hexBytes("803d1f4fab0101")),
+        Site("Sombras em cascata ab1b1f", 0xab1b1fL, 16, "80b9cd000000010f8544fcffffc5fc10", 0, hexBytes("803d0047a10101")),
     )
 
     private val particulasSites = listOf(
@@ -56,6 +60,7 @@ object DemonsSoulsFirstBootPatch {
         Site("Desativar passes de partículas 2", 0xa98297L, 16, "80b870080000010f859c010000488d05", 0, hexBytes("803d3261990101")),
         Site("Desativar passes de partículas 3", 0xa9af85L, 16, "80bb70080000010f85820a00004489c0", 0, hexBytes("803d4434990101")),
         Site("Desativar passes de partículas 4", 0xa9c7f5L, 16, "80b870080000010f858501000080b882", 0, hexBytes("803dd41b990101")),
+        Site("Partículas na neblina 9949f6", 0x9949f6L, 16, "80b8e4080000010f85aa05000080b8e0", 0, hexBytes("803dd399a90101")),
     )
 
     private val resolutionData = listOf(

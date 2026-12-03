@@ -47,10 +47,22 @@ object DemonsSoulsDisplayMode {
         Control("r_tessellationFadeOutStart", 0x961da7, "488d059be1a601", 0x23cff49, 60.0),
         Control("r_tessellationFadeOutRange", 0x961e44, "488d055960aa01", 0x2407ea4, 60.0),
     )
-    private fun selectedControls(post: Boolean, light: Boolean, geo: Boolean): List<Control> =
+    private val shadowCuts = listOf(
+        Control("r_enableSpotShadows", 0x945cc3, "488d05d4a1a801", 0x23cfe9e),
+        Control("r_enableCascadeShadows", 0x9476eb, "488d05d842aa01", 0x23eb9ca),
+        Control("r_contactShadowsEnabled", 0x947101, "488d05a124b601", 0x24a95a9),
+    )
+    private val particleCuts = listOf(
+        Control("showParticle", 0x95d971, "488d051ebfa701", 0x23d9896),
+        Control("showParticleModels", 0x95d9f2, "488d05f8b4b701", 0x24d8ef1),
+        Control("fog_enableParticles", 0x95f731, "488d053ef3a901", 0x23fea76),
+    )
+    private fun selectedControls(post: Boolean, light: Boolean, geo: Boolean, shadows: Boolean, particles: Boolean): List<Control> =
         (if (post) postFx else emptyList()) +
         (if (light) lighting else emptyList()) +
-        (if (geo) geometry else emptyList())
+        (if (geo) geometry else emptyList()) +
+        (if (shadows) shadowCuts else emptyList()) +
+        (if (particles) particleCuts else emptyList())
 
     private fun verifyControls(gameDir: File, controls: List<Control>) {
         if (controls.isEmpty()) return
@@ -100,10 +112,10 @@ object DemonsSoulsDisplayMode {
 
     private fun knownConfig(original: String, actual: String): Boolean {
         // Recognize only deterministic managed variants; preserve unknown edits.
-        for (mask in 0 until 16) {
+        for (mask in 0 until 64) {
             if (runCatching {
                     profileConfig(original, mask and 1 != 0,
-                        selectedControls(mask and 2 != 0, mask and 4 != 0, mask and 8 != 0))
+                        selectedControls(mask and 2 != 0, mask and 4 != 0, mask and 8 != 0, mask and 16 != 0, mask and 32 != 0))
                 }.getOrNull() == actual) return true
         }
         return false
@@ -129,8 +141,8 @@ object DemonsSoulsDisplayMode {
 
     fun configure(gameDir: File, enabled: Boolean, litePostFx: Boolean = false,
                   liteLighting: Boolean = false, liteGeometry: Boolean = false,
-                  requirePerfFiles: Boolean = false): Result {
-        val controls = selectedControls(litePostFx, liteLighting, liteGeometry)
+                  requirePerfFiles: Boolean = false, shadows: Boolean = false, particles: Boolean = false): Result {
+        val controls = selectedControls(litePostFx, liteLighting, liteGeometry, shadows, particles)
         val active = enabled || controls.isNotEmpty()
         val misc = File(gameDir, "misc")
         val configs = misc.listFiles()
@@ -163,7 +175,7 @@ object DemonsSoulsDisplayMode {
             edits.forEach { writeAtomic(it.file, it.text) }
             return Result(true, changed = edits.isNotEmpty(),
                 message = "PS5 render config: " + (if (enabled) "WantsPerf" else "original mode") +
-                    ", postFxLite=$litePostFx lightingLite=$liteLighting geometryLite=$liteGeometry")
+                    ", postFxLite=$litePostFx lightingLite=$liteLighting geometryLite=$liteGeometry shadowsOff=$shadows particlesOff=$particles")
         } catch (error: Exception) {
             return Result(false, message = "Resolution config: " +
                 (error.message ?: error.javaClass.simpleName))

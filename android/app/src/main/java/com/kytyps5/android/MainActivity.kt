@@ -680,14 +680,15 @@ class MainActivity : Activity() {
             val display = DemonsSoulsDisplayMode.configure(File(game.path),
                 perGame.demonsSouls1080p || perGame.demonsSouls720p,
                 perGame.demonsSoulsLitePostFx, perGame.demonsSoulsLiteLighting,
-                perGame.demonsSoulsLiteGeometry, requirePerfFiles = perGame.demonsSouls720p)
+                perGame.demonsSoulsLiteGeometry, requirePerfFiles = perGame.demonsSouls720p,
+                shadows = perGame.dsNoSpotShadows, particles = perGame.dsNoParticles)
             if (!display.ok) {
                 // The original files must be left untouched if the backup was
                 // modified or filesystem access fails. Don't prevent game boot.
                 Log.w("KytyDSDisplay", display.message)
                 showMessage(display.message)
                 if (perGame.demonsSouls720p || perGame.demonsSoulsLitePostFx ||
-                    perGame.demonsSoulsLiteLighting || perGame.demonsSoulsLiteGeometry) return
+                    perGame.demonsSoulsLiteLighting || perGame.demonsSoulsLiteGeometry || effects) return
             } else {
                 Log.i("KytyDSDisplay", display.message)
             }
