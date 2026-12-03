@@ -18,9 +18,10 @@ coverage, timing or FPS. Source hashes and results are written to manifest.json.
 Preserving dirty ranges may increase ResourceMemo misses until ordinary page
 publication. The test does not measure this tradeoff or relax clean/strict reads.
 
-Six mutations must fail: accepting an incomplete writer, ignoring pending
+Seven mutations must fail: accepting an incomplete writer, ignoring pending
 publication, discarding unpublished dirty bytes, copying before the closed
-writer wait, ignoring another writer in a noncoherent atom, and ignoring a competing image owner.
+writer wait, ignoring another writer in a noncoherent atom, ignoring a competing
+image owner, and retaining a whole-table owner after partial publication.
 """
 
 import argparse
@@ -149,6 +150,8 @@ def run(args, output):
             "const auto wait_tick = writer;"),
         "ignore_native_image_owner": replace_once(
             extracted, "m_texture_cache.HasCachedImageOverlap(address, size)) return {};", "false) return {};"),
+        "retain_published_table": replace_once(
+            extracted, "m_live_scalar_tables.Invalidate(start, end - start);", ""),
     }
     results = {}
     controls = 0
@@ -186,6 +189,10 @@ def run(args, output):
                     log.write(completed.stdout + completed.stderr)
                 if (name == "production") != (completed.returncode == 0):
                     raise RuntimeError(f"Unexpected result for {name}, writer_ticks={exact_writer_ticks}: {completed.stdout}{completed.stderr}")
+                if name == "retain_published_table" and (
+                        completed.returncode != 1 or
+                        "partially published writer still triggers whole-table probes" not in completed.stderr):
+                    raise RuntimeError(f"Publication mutation failed for the wrong reason: {completed.stderr}")
                 if name == "production":
                     for line in completed.stdout.splitlines():
                         if not line.startswith('{"case":'):
@@ -197,12 +204,13 @@ def run(args, output):
         print(name + ": " + ("PASS" if name == "production" else "rejected as required"), flush=True)
     # Leave the exact production body available when an output directory is kept.
     (output / "production-extract.inc").write_text(extracted, encoding="utf-8")
-    if controls != 128:
-        raise RuntimeError(f"Expected 64 production controls per writer mode (128 total), observed {controls}")
+    if controls != 130:
+        raise RuntimeError(f"Expected 65 production controls per writer mode (130 total), observed {controls}")
     sources = [cpp, memory, memory_header, pipeline, fixture, Path(__file__).resolve(), *units, repo / "src/graphics/host_gpu/memoryTracker.h",
                repo / "src/graphics/host_gpu/pageManager.h", repo / "src/graphics/host_gpu/regionManager.h",
                repo / "src/graphics/host_gpu/rangeSet.h", repo / "src/kernel/addressFold.h",
                repo / "src/graphics/host_gpu/renderer/cache/multiLevelPageTable.h",
+               repo / "src/graphics/host_gpu/renderer/ExactSmallProducerRead.h",
                repo / "src/graphics/host_gpu/renderer/ExactWriterTickMap.h"]
     manifest = {
         "status": "pass", "command": command, "passed_controls": controls,
