@@ -99,20 +99,6 @@ public:
         uint32_t adjustment);
     [[nodiscard]] bool TryReadExactProducer(uint64_t address, void* data, uint64_t bytes,uint64_t shader);
     [[nodiscard]] bool GetProducerSamplerMirror(uint64_t address, ProducerSamplerDomain::Samplers& output);
-    [[nodiscard]] bool GetLiveProducerTable(uint64_t address, uint64_t bytes,
-                                            ProducerSamplerDomain::LiveTable& table);
-    [[nodiscard]] bool HasLiveProducerTable() const { return m_exact_producer_reads.HasWholeTable(); }
-    [[nodiscard]] bool GetLiveScalarTable(uint64_t address, uint64_t bytes, ProducerSamplerDomain::LiveTable& table);
-    [[nodiscard]] bool HasLiveScalarTable() const { return m_live_scalar_tables.Active(); }
-    [[nodiscard]] auto LiveScalarRanges(ExactSmallProducer::MappingStamp mapping) const {
-        return m_live_scalar_tables.Ranges(mapping);
-    }
-    [[nodiscard]] auto LiveProducerRanges(ExactSmallProducer::MappingStamp mapping) const {
-        return m_exact_producer_reads.WholeTableRanges(mapping);
-    }
-    [[nodiscard]] bool GetLiveProducerImages(uint64_t address,
-                                             const ProducerSamplerDomain::LiveTable& table,
-                                             ProducerSamplerDomain::RecordDomain<8>& output);
     [[nodiscard]] uint64_t GetProducerWritableCandidate(uint64_t address, std::array<uint32_t, 4>& expected);
     [[nodiscard]] const char* PrepareNativeDsBufferClear(uint64_t address, uint64_t root, uint64_t counts,
                                                          DemonsNativeBufferClear::Bindings& bindings);
@@ -362,7 +348,6 @@ private:
 	// changes take the lock exclusively, the front's queries shared (record-thread reads need none).
 	RangeSet                                          m_gpu_modified_ranges;
     ExactSmallProducer::ReadTable m_exact_producer_reads;
-    ExactSmallProducer::LiveScalarTableRegistry m_live_scalar_tables;
 	// Unique across BufferCache lifetimes and topology expansions. Guarded by
 	// m_gpu_modified_mutex; distinct from the existing write generation.
 	inline static std::atomic<uint64_t>                s_dirty_gap_epoch {1};
@@ -407,8 +392,7 @@ private:
 	std::unique_ptr<MeshEmulationRing>                m_indirect_draw_ring;
 	Buffer* NativeSrtWordSource(uint64_t guest,uint64_t& address);
     ExactSmallProducer::ReadRecord* CertifiedProducerDescriptor(uint64_t address,
-                                                                 const char** failure = nullptr,
-                                                                 uint64_t bytes = 16);
+                                                                const char** failure = nullptr);
 	std::shared_ptr<Buffer> m_native_srt_mixed_buffer;
 	std::vector<std::weak_ptr<const NativeSrtSnapshot>> m_native_srt_mixed_slots;
 	size_t m_next_native_srt_mixed_slot=0;

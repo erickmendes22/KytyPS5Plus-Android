@@ -192,7 +192,6 @@ struct BufferResource {
 	uint32_t               indirect_root              = NoIndirectBuffer;
 	uint32_t               indirect_mapping_offset    = 0;
 	uint32_t               indirect_search_iterations = 0;
-    uint32_t               live_srt_word = UINT32_MAX;
 	std::vector<uint32_t>  indirect_resources;
 
 	bool operator==(const BufferResource& other) const = default;
@@ -231,7 +230,6 @@ struct ImageResource {
 	uint32_t                      indirect_root     = NoIndirectImage;
 	uint32_t                      indirect_mapping_offset   = 0;
 	uint32_t                      indirect_search_iterations = 0;
-	uint32_t                      live_srt_word     = UINT32_MAX;
 	std::vector<uint32_t>         indirect_resources;
 
 	bool operator==(const ImageResource& other) const = default;
@@ -266,7 +264,6 @@ struct SamplerResource {
 	bool     bindless              = false;
 	uint32_t bindless_mapping_offset = 0;
     uint32_t producer_buffer = UINT32_MAX;
-    uint32_t producer_word = 0;
     std::array<uint32_t,4> producer_slots{UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX};
 
 	bool operator==(const SamplerResource& other) const = default;
@@ -707,8 +704,6 @@ struct ShaderInfo {
 	std::vector<BufferResource>      buffers;
 	std::vector<ImageResource>       images;
 	std::vector<SamplerResource>     samplers;
-	uint32_t                         live_srt_buffer = UINT32_MAX;
-	std::vector<uint32_t>            live_srt_words;
 	std::vector<SampledResourcePair> sampled_pairs;
 	std::vector<StageInput>          inputs;
 	std::vector<StageOutput>         outputs;
@@ -944,8 +939,6 @@ struct ResourcePlan {
 	};
 	// Indexed by SRT slot; populated only for exact scalar address reads.
 	std::vector<DirectAddressRead>       srt_direct_reads;
-	// First word of each complete direct guest resource descriptor.
-	std::vector<DirectAddressRead>       srt_live_descriptor_starts;
 	// A direct V# for the only guest-visible write target in a compute plan.
 	uint32_t                            sole_write_buffer = UINT32_MAX;
 	DirectAddressRead                   sole_write_descriptor;

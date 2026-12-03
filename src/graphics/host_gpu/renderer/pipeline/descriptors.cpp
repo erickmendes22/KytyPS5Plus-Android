@@ -763,33 +763,6 @@ static TextureDescEntry ComputeTextureDesc(const ShaderRecompiler::IR::ImageReso
 	        .pixel_format = pixel_format, .view_format = view_format};
 }
 
-bool LiveTableImageWriteDisjoint(const ShaderRecompiler::IR::ImageResource& resource,
-    const ShaderRecompiler::IR::DescriptorValue& value,
-    const ProducerSamplerDomain::LiveTable& table) {
-    if (value.dword_count != 8 || !table.writer) return false;
-    const auto d = DecodeNativeDescriptor<ShaderTextureResource>(value);
-    if (d.IsNull()) return true;
-    if (!resource.written || !IsSupportedStorageImageResource(resource) ||
-        !IsSupportedStorageTextureDescriptor(resource, d) ||
-        !IsCanonicalTextureEncoding(d, resource.r128)) return false;
-    // ComputeTextureDesc is the renderer's own mip/layer/tile-layout decoder.
-    // Restrict the preflight to actual, validated storage descriptors with a
-    // physical mip chain; malformed or aliasing cases stay authoritative.
-    if (!resource.r128 && d.LastLevel() > d.MaxMip()) return false;
-    const auto entry = ComputeTextureDesc(resource, d);
-    const auto& info = entry.desc.info;
-    uint64_t address = 0;
-    const uint64_t bytes = uint64_t(table.words) * sizeof(uint32_t);
-    if (!Kernel::AddressFold::FoldSpan(table.address, bytes, &address)) return false;
-    const auto disjoint = [&](const GuestRange& range) {
-        return range.Empty() || (range.address < address
-            ? range.size <= address - range.address
-            : range.address - address >= bytes);
-    };
-    return info.data.size != 0 && disjoint(info.data) && disjoint(info.stencil) &&
-        disjoint(info.metadata.range);
-}
-
 const char* DeferredDsCounterRefusal(RenderContext& context,
         const ShaderRecompiler::IR::CompiledShaderInfo& program,
         const ShaderRecompiler::IR::ResourceSnapshot& snapshot,uint64_t counter) {

@@ -138,19 +138,17 @@ void BufferCache::WriteDataBuffer(Buffer& buffer, uint64_t address, const void* 
 void BufferCache::Register(BufferId id) {
     // A new native owner invalidates only overlapping producer certificates.
     // No proof may outlive reuse of its actual destination range.
-    if(m_exact_producer_reads.Active() || m_live_scalar_tables.Active()) {
+    if(m_exact_producer_reads.Active()) {
         const auto& buffer=m_slot_buffers[id];
         m_exact_producer_reads.Invalidate(buffer.CpuAddress(),buffer.Size());
-        m_live_scalar_tables.Invalidate(buffer.CpuAddress(),buffer.Size());
     }
 	ChangeRegister<true>(id);
 }
 
 void BufferCache::Unregister(BufferId id) {
-    if(m_exact_producer_reads.Active() || m_live_scalar_tables.Active()) {
+    if(m_exact_producer_reads.Active()) {
         const auto& buffer=m_slot_buffers[id];
         m_exact_producer_reads.Invalidate(buffer.CpuAddress(),buffer.Size());
-        m_live_scalar_tables.Invalidate(buffer.CpuAddress(),buffer.Size());
     }
 	++m_unregister_epoch;
 	ChangeRegister<false>(id);
@@ -292,9 +290,6 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			    copies.emplace_back(start - buffer_address, total_size, end - start);
 			    // Keep packed ranges on separate cache lines, as in shadPS4.
 			    total_size += Common::AlignUp(end - start, 64);
-			    // The whole-table binding requires every byte to remain GPU-dirty.
-			    // Per-span descriptor proofs can still use bytes outside this copy.
-			    m_live_scalar_tables.Invalidate(start, end - start);
 		    });
 		    {
 			    const std::unique_lock lock(m_gpu_modified_mutex);
@@ -610,7 +605,6 @@ bool BufferCache::ConsumeReadbackLead() {
 
 void BufferCache::MarkWritten(uint64_t vaddr, uint64_t size) {
     if (m_exact_producer_reads.Active()) m_exact_producer_reads.Invalidate(vaddr,size);
-    if (m_live_scalar_tables.Active()) m_live_scalar_tables.Invalidate(vaddr,size);
 	PipelineProbe::OnGpuWrite(vaddr, size);
 	if (!m_targeted_readback && !Common::PerfStats::Enabled() &&
 	    !ShaderWriteRetickEnabled()) {
@@ -1193,10 +1187,6 @@ bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
     ExactSmallProducer::MappingStamp current{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(current.backing,current.virtual_mapping) ||
        !(current==mapping))return false;
-    // Raw shader leaves do not depend on a CPU reconstruction of the
-    // producer input. Publish native identity even if the exact mirror
-    // cannot be built. The descriptor certificate remains independent.
-    (void)m_live_scalar_tables.Arm(shape,mapping,tick);
     return m_exact_producer_reads.Arm(shape,source,params,mapping,tick,UnregisterEpoch());
 }
 
@@ -1251,8 +1241,8 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
 // Validate the current native version against the captured inputs to its writer.
 // This query never reads GPU output bytes, submits work, or waits on the writer.
 ExactSmallProducer::ReadRecord* BufferCache::CertifiedProducerDescriptor(uint64_t address,
-                                                                         const char** failure,
-                                                                         uint64_t bytes) {
+                                                                         const char** failure) {
+    constexpr uint64_t bytes=16;
     const auto refuse = [failure](const char* reason) -> ExactSmallProducer::ReadRecord* {
         if (failure) *failure = reason;
         return nullptr;
@@ -1260,7 +1250,7 @@ ExactSmallProducer::ReadRecord* BufferCache::CertifiedProducerDescriptor(uint64_
     if(!m_exact_producer_reads.Active() || !GuestGpu::IsGpuThread() ||
        GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
        m_scheduler.Current().IsInvalid() || (address&3u))return refuse("descriptor_scope");
-    auto* record=m_exact_producer_reads.FindDescriptor(address, bytes);
+    auto* record=m_exact_producer_reads.FindSamplerMirror(address);
     if(!record)return refuse("descriptor_no_record");
     ExactSmallProducer::MappingStamp mapping{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
@@ -1343,68 +1333,6 @@ bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDoma
         Common::PerfStats::CurrentTraceShader(),address,output.size(),record->writer,
         record->destination.bytes/4,n));
     return true;
-}
-
-bool BufferCache::GetLiveProducerTable(uint64_t address, uint64_t bytes,
-                                       ProducerSamplerDomain::LiveTable& table) {
-    const auto* record = m_exact_producer_reads.FindDescriptor(address, bytes);
-    if (!record) return false;
-    if (CertifiedProducerDescriptor(record->destination.address, nullptr,
-                                    record->destination.bytes) != record) return false;
-    table = {record->destination.address, record->writer, uint32_t(record->destination.bytes / sizeof(uint32_t))};
-    return true;
-}
-
-bool BufferCache::GetLiveScalarTable(uint64_t address, uint64_t bytes,
-                                      ProducerSamplerDomain::LiveTable& table) {
-    const auto* entry = m_live_scalar_tables.Find(address, bytes);
-    if (!entry || !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() ||
-        GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
-        m_scheduler.Current().IsInvalid() || ((address | bytes) & 3u)) return false;
-    const auto& candidate = entry->table;
-    const auto begin = candidate.address;
-    const auto size = uint64_t{candidate.words} * sizeof(uint32_t);
-    const auto refuse = [&](const char* reason) {
-        static thread_local uint64_t refused = 0;
-        const auto n = ++refused;
-        if (n <= 8 || (n & (n-1)) == 0)
-            Log::WriteToConsoleAndLog(fmt::format(
-                "[DS_LIVE_SCALAR] admitted=0 count={} address=0x{:x} writer={} reason={}\n",
-                n, begin, candidate.writer, reason));
-        return false;
-    };
-    ExactSmallProducer::MappingStamp mapping{};
-    if (!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
-        entry->mapping != mapping || !LibKernel::Memory::IsMappedRange(begin,size))
-        return refuse("mapping");
-    if (HasPendingBackingPublication(begin,size) ||
-        m_scheduler.HasOutstandingPriorityBackingWrite(begin,size)) return refuse("publication");
-    if (IsRegionCpuModified(begin,size) || !IsRegionGpuModified(begin,size) ||
-        m_texture_cache.HasCachedImageOverlap(begin,size)) return refuse("ownership");
-    const auto* id = m_page_table.Find(begin >> PageTable::kPageBits);
-    if (!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(begin,size))
-        return refuse("native_owner");
-    if (!HasExactProducerWriter(begin,size,candidate.writer)) return refuse("writer");
-    table = candidate;
-    static thread_local uint64_t admitted = 0;
-    const auto n = ++admitted;
-    if (n <= 8 || (n & (n-1)) == 0)
-        Log::WriteToConsoleAndLog(fmt::format(
-            "[DS_LIVE_SCALAR] admitted=1 count={} address=0x{:x} writer={} words={}\n",
-            n, begin, candidate.writer, candidate.words));
-    return true;
-}
-
-bool BufferCache::GetLiveProducerImages(uint64_t address,
-                                        const ProducerSamplerDomain::LiveTable& table,
-                                        ProducerSamplerDomain::RecordDomain<8>& output) {
-    ProducerSamplerDomain::LiveTable current;
-    if (!GetLiveProducerTable(address, sizeof(std::array<uint32_t, 8>), current) ||
-        current != table) return false;
-    auto* record = m_exact_producer_reads.FindDescriptor(address, sizeof(std::array<uint32_t, 8>));
-    if (!record) return false;
-    output = record->ImageMirror(address);
-    return !output.empty();
 }
 
 uint64_t BufferCache::GetProducerWritableCandidate(uint64_t address, std::array<uint32_t, 4>& expected) {

@@ -574,25 +574,6 @@ struct PipelineCache::ProgramCache {
 			return revision != call_source->revision;
 		}
 
-        bool TryLiveProducerTable(const ShaderRecompiler::IR::SrtRuntime& runtime) {
-            if (!runtime.get_live_producer_table) return false;
-            auto candidate = runtime;
-            candidate.get_producer_sampler_mirror = Libs::LibKernel::Memory::GetProducerSamplerMirror;
-            if (!ShaderRecompiler::IR::MaterializeLiveProducerTable(
-                    resource_plan, candidate, gated_resources, gated_specialization)) return false;
-            memo.InvalidateOutput();
-            std::swap(resources, gated_resources);
-            std::swap(specialization, gated_specialization);
-            return true;
-        }
-
-        bool MaterializeInitial(const ShaderRecompiler::IR::SrtRuntime& runtime) {
-            auto execution = runtime;
-            execution.live_leaves_single_pass = runtime.get_live_scalar_ranges != nullptr || runtime.get_live_producer_ranges != nullptr;
-            return TryLiveProducerTable(execution) ||
-                ShaderRecompiler::IR::MaterializeResources(resource_plan, execution, resources, specialization);
-        }
-
 		template <bool HasCalls>
 		Permutation* FindPermutation(const ShaderRecompiler::IR::SrtRuntime& runtime,
 		                             uint32_t push_data_cursor) {
@@ -612,7 +593,6 @@ struct PipelineCache::ProgramCache {
 					return MatchPermutation<HasCalls>(push_data_cursor);
 				}
 				auto execution=runtime;
-                execution.live_leaves_single_pass = runtime.get_live_scalar_ranges != nullptr || runtime.get_live_producer_ranges != nullptr;
                 // One authoritative walk for a GPU-owned S#. Preserve the proven
                 // legacy mixed path for plans where no direct sampler is eligible.
                 const bool producer_sampler_path=(DemonsMixedPixel::Consumer(resource_plan.shader_hash) || DemonsSrtHot::Enabled()) &&
@@ -642,10 +622,7 @@ struct PipelineCache::ProgramCache {
 				const bool retain = retain_output && runtime.read_clean_memory != nullptr &&
 				    resource_plan.shader_hash != DemonsMaterialScalarPolicy::Shader;
 				EXIT_IF(!memo.Materialize(resource_plan, execution, resources, specialization,
-				                          retain ? Output::Retain : Output::Copy, this,
-				                          +[](void* context, const ShaderRecompiler::IR::SrtRuntime& rt) {
-				                              return static_cast<SourceEntry*>(context)->TryLiveProducerTable(rt);
-				                          }));
+				                          retain ? Output::Retain : Output::Copy));
 				RememberCounterWitness();
 			}
 			return MatchPermutation<HasCalls>(push_data_cursor);
@@ -666,7 +643,7 @@ struct PipelineCache::ProgramCache {
 		unsigned counter_admits=0,counter_refusals=0;
 		DemonsSrtRetry counter_retry;
 		void RememberCounterWitness(){
-			if(!resource_plan.ds_counter_gate||resources.native_srt||specialization.live_srt_buffer!=UINT32_MAX||
+			if(!resource_plan.ds_counter_gate||resources.native_srt||
 			   std::ranges::any_of(counter_witnesses,[&](const auto& w){return w.Matches(resources,specialization);}))return;
 			if(counter_witnesses.size()==8)counter_witnesses.pop_front();
 			counter_witnesses.push_back({resources.buffers,resources.images,resources.samplers,specialization});
@@ -1302,7 +1279,7 @@ struct PipelineCache::ProgramCache {
 		// graphics hashes in F instead of the old sample-only allowlist.
 		const auto [label, stage_name] = StageLabels(stage);
 		if(DemonsSrtHot::Enabled()&&DemonsSrtHot::WantCode(params.hash)){
-			static thread_local std::array<uint64_t,21> dumped{};
+			static thread_local std::array<uint64_t,17> dumped{};
 			const auto quota = params.hash == DemonsSrtHot::DispatchReadShader
 			    ? std::span(dumped).first(1) : std::span(dumped).subspan(1);
 			if(std::ranges::find(quota,params.hash)==quota.end())
@@ -1422,21 +1399,6 @@ struct PipelineCache::ProgramCache {
                 const char* v=std::getenv("KYTY_DS_SRT_BATCH_COMPARE");return !v||std::strcmp(v,"1")==0;
             }();
             if(batch_replay&&!diagnostic)runtime.compare_clean_batch=Libs::LibKernel::Memory::CompareCleanShaderResourceBatch;
-            if (!diagnostic && DemonsSrtHot::Enabled() && Libs::LibKernel::Memory::HasLiveScalarTable()) {
-                runtime.live_image_write_disjoint = LiveTableImageWriteDisjoint;
-                runtime.get_live_scalar_table = Libs::LibKernel::Memory::GetLiveScalarTable;
-                runtime.get_live_scalar_ranges = Libs::LibKernel::Memory::GetLiveScalarRanges;
-            }
-            if (!diagnostic && DemonsSrtHot::Enabled() && Libs::LibKernel::Memory::HasLiveProducerTable()) {
-                runtime.live_image_write_disjoint = LiveTableImageWriteDisjoint;
-                runtime.get_live_producer_table = Libs::LibKernel::Memory::GetLiveProducerTable;
-                runtime.get_live_producer_ranges = Libs::LibKernel::Memory::GetLiveProducerRanges;
-                runtime.get_live_producer_images = Libs::LibKernel::Memory::GetLiveProducerImages;
-                runtime.live_image_limit = std::min({
-                    native_limits.maxPerStageDescriptorSampledImages,
-                    native_limits.maxDescriptorSetSampledImages,
-                    ShaderRecompiler::IR::ShaderInfo::MaxImages});
-            }
             runtime.read_clean_run = +[](void*, uint64_t addr, std::span<uint32_t> words) {
                 return !words.empty() && Libs::LibKernel::Memory::TryReadCleanShaderResourceRunBacking(
                     addr, words.data(), words.size_bytes());
@@ -1563,7 +1525,9 @@ struct PipelineCache::ProgramCache {
 				}
 				{
 					const Common::PerfStats::ScopedTranslatePhase phase(Common::PerfStats::TranslatePhase::Materialize);
-					EXIT_IF(!entry->second.MaterializeInitial(runtime));
+					EXIT_IF(!ShaderRecompiler::IR::MaterializeResources(
+					    entry->second.resource_plan, runtime, entry->second.resources,
+					    entry->second.specialization));
 				}
 				return install(CompilePermutation(graphics, stage_name, job->options,
 				                                  std::move(job->translated),
@@ -1601,7 +1565,9 @@ struct PipelineCache::ProgramCache {
 				entry = programs.try_emplace(lookup_key, std::move(plan), std::move(retained)).first;
 			}
 			const Common::PerfStats::ScopedTranslatePhase phase(Common::PerfStats::TranslatePhase::Materialize);
-			EXIT_IF(!entry->second.MaterializeInitial(runtime));
+			EXIT_IF(!ShaderRecompiler::IR::MaterializeResources(
+			    entry->second.resource_plan, runtime, entry->second.resources,
+			    entry->second.specialization));
 		} else if (source_changed) {
 			{
 				const Common::PerfStats::ScopedTranslatePhase phase(Common::PerfStats::TranslatePhase::Plan);

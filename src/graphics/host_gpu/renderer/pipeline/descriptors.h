@@ -29,10 +29,6 @@ const char* DeferredDsCounterRefusal(RenderContext& context,
 // Demon's Souls GPU radiance: port KytyPC's eager residency for shaders
 // that dereference guest memory through BDA/DMA user-data pointers.
 void PrefaultDmaPointers(BufferCache& cache, const ShaderStageRuntime& stage);
-// Pure proof using the normal renderer's exact storage-image layout.
-bool LiveTableImageWriteDisjoint(const ShaderRecompiler::IR::ImageResource& resource,
-    const ShaderRecompiler::IR::DescriptorValue& value,
-    const ProducerSamplerDomain::LiveTable& table);
 
 struct TextureBinding {
 	ImageId                    image_id;

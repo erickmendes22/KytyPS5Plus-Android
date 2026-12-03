@@ -22,7 +22,6 @@ struct ResourceSpecialization {
 		uint32_t               indirect_root                   = BufferResource::NoIndirectBuffer;
 		uint32_t               indirect_mapping_offset         = 0;
 		uint32_t               indirect_search_iterations      = 0;
-        uint32_t               live_srt_word = UINT32_MAX;
 		bool                   producer_sampler_words = false;
 		bool                   operator==(const Buffer&) const = default;
 	};
@@ -36,7 +35,6 @@ struct ResourceSpecialization {
 		uint32_t                      indirect_root              = ImageResource::NoIndirectImage;
 		uint32_t                      indirect_mapping_offset    = 0;
 		uint32_t                      indirect_search_iterations = 0;
-		uint32_t                      live_srt_word = UINT32_MAX;
 		bool                          cube                       = false;
 		bool                          bindless                   = false;
 		bool                          fmask                      = false;
@@ -48,7 +46,6 @@ struct ResourceSpecialization {
 		uint32_t indirect_mapping_offset = 0;
 		uint32_t indirect_search_iterations = 0;
 		uint32_t producer_buffer = UINT32_MAX;
-		uint32_t producer_word = 0;
 		std::array<uint32_t,4> producer_slots{UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX};
 		bool operator==(const Sampler&) const = default;
 	};
@@ -56,8 +53,6 @@ struct ResourceSpecialization {
 	std::vector<Buffer> buffers;
 	std::vector<Image>  images;
 	std::vector<Sampler> samplers;
-	uint32_t live_srt_buffer = UINT32_MAX;
-	std::vector<uint32_t> live_srt_words;
 
 	bool operator==(const ResourceSpecialization&) const = default;
 };
@@ -65,8 +60,6 @@ struct ResourceSpecialization {
 // Extracts the descriptor/SRT value graph before resource specialization. The returned plan owns
 // its values and is independent of the translated shader CFG.
 ResourcePlan ExtractResourcePlan(const Program& program);
-bool MaterializeLiveProducerTable(const ResourcePlan& program, const SrtRuntime& runtime,
-                                  ResourceSnapshot& snapshot, ResourceSpecialization& specialization);
 
 // Refreshes cached resources and specialization in place. A failed refresh must not be used.
 // Call only on a plan with a single guest-visible write destination. All

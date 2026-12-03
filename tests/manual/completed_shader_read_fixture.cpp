@@ -8,7 +8,6 @@
 #include "graphics/host_gpu/memoryTracker.h"
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
-#include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 #include "graphics/host_gpu/renderer/ExactWriterTickMap.h"
 namespace DemonsMixedPixel = Libs::Graphics::DemonsMixedPixel;
 namespace DemonsSrtHot = Libs::Graphics::DemonsSrtHot;
@@ -144,7 +143,6 @@ struct Harness {
  PageManager pages;
  MemoryTracker m_memory_tracker{pages};
  RangeSet m_gpu_modified_ranges;
- Libs::Graphics::ExactSmallProducer::LiveScalarTableRegistry m_live_scalar_tables;
  std::shared_mutex m_gpu_modified_mutex;
  struct WriteTick{uint64_t end,tick;};
  std::map<uint64_t,WriteTick> m_write_ticks;
@@ -228,59 +226,6 @@ void WriteBacking(uint64_t address,const void* data,uint64_t size) noexcept{
 }
 #include "production-extract.inc"
 static void Setup(Harness& h,uint32_t value=0x12345678,uint64_t exact_tick=40){h.Write(64,value,exact_tick);h.Write(192,0xabcdef12,42);}
-
-static void PublishedScalarTableCase() {
- using namespace Libs::Graphics::ExactSmallProducer;
- constexpr uint64_t page = Buffer::Base;
- const Shape first{{page+0x8000,720},{page+0xf00,720},{page+0xa000,16},180,3};
- const Shape second{{page+0x9000,720},{page+0x1300,720},{page+0xb000,16},180,3};
- auto third = second;
- third.destination.address = page+0x1600;
- auto fourth = second;
- fourth.destination.address = page+0x1900;
- auto fifth = second;
- fifth.destination.address = page+0x1c00;
- Harness h;
- h.m_memory_tracker.ForEachUploadRange(page+4096,4096,false,
-     [](uint64_t,uint64_t) noexcept {},[]() noexcept {});
- struct TrackedPage {
-  MemoryTracker& tracker;
-  uint64_t address;
-  ~TrackedPage() {
-   tracker.UnmarkRegionAsGpuModified(address,4096);
-   tracker.UntrackMemory(address,4096);
-  }
- } second_page{h.m_memory_tracker,page+4096};
- const auto mark = [&](const Shape& shape, uint64_t writer) {
-  const auto [address, bytes] = shape.destination;
-  h.m_memory_tracker.MarkRegionAsGpuModified(address,bytes);
-  h.m_gpu_modified_ranges.Add(address,bytes);
-  Check(h.m_live_scalar_tables.Arm(shape,{1,2},writer),"failed to register synthetic writer");
- };
- mark(first,40);
- mark(second,41);
- mark(third,42);
- mark(fourth,43);
- Check(!h.m_live_scalar_tables.Arm(fifth,{1,2},44),"full table displaced a live writer");
- const auto copies = h.CollectPage(first.destination.address,4);
- Check(copies.size()==1 && copies[0].srcOffset==0xf00 && copies[0].size==0x100,
-       "publication did not take exactly the dirty portion of the first page");
- Check(!h.m_live_scalar_tables.Find(first.destination.address+0x100,4),
-       "partially published writer still triggers whole-table probes");
- Check(h.m_gpu_modified_ranges.Contains(first.destination.address+0x100,720-0x100),
-       "publication removed bytes from the other page");
- const std::array neighbors{second,third,fourth};
- for (size_t i=0;i<neighbors.size();++i) {
-  const auto* neighbor = h.m_live_scalar_tables.Find(neighbors[i].destination.address,4);
-  Check(neighbor && neighbor->table.writer==41+i,"publication displaced a neighboring live writer");
- }
- mark(first,45);
- const auto* next = h.m_live_scalar_tables.Find(first.destination.address+0x100,4);
- Check(next && next->table.writer==45 && h.m_live_scalar_tables.active==4,
-       "a later complete producer could not restore native ownership");
- std::puts("{\"case\":\"partial_publication_retires_whole_table\",\"status\":\"pass\"}");
-}
-
 static void CoreCase(uint32_t value,bool cpu_overwrite,bool guest_fault){
  Harness base,candidate;Setup(base,value);Setup(candidate,value);
  base.OldRead(64,4);Check(base.Back(64)==value,"baseline value");
@@ -587,7 +532,6 @@ int main(int argc,char** argv){
    Check(h.Back(64)==0x12345678&&h.m_scheduler.waits==std::vector<uint64_t>{42},"replacement copy fallback lost its wait");
    std::puts("{\"case\":\"pending_buffer_migration\",\"status\":\"pass\"}");
   }
-  PublishedScalarTableCase();
   std::puts("readback dependency repro: default controls passed; modeled GPU, no device timing");
  }catch(const std::exception& e){std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}
 }

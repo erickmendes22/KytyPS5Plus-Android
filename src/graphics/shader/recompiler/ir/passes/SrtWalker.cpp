@@ -1,4 +1,3 @@
-#include "kernel/addressFold.h"
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
 #include "graphics/shader/recompiler/ir/passes/srtInvariantGuards.h"
@@ -2239,24 +2238,6 @@ bool SrtWalker::EvaluateDescriptor(uint32_t source, DescriptorValue& result) {
 	return true;
 }
 
-bool SelectLiveProducerTable(const SrtRuntime& runtime, uint64_t address, uint64_t bytes) {
-    auto& live = *runtime.live_srt;
-    if (live.table.Contains(address, bytes)) return true;
-    ProducerSamplerDomain::LiveTable table;
-    const auto lookup = live.authoritative_leaves && runtime.get_live_scalar_table
-        ? runtime.get_live_scalar_table : runtime.get_live_producer_table;
-    if (!live.probe.Lookup(address, bytes, table, Kernel::AddressFold::FoldSpan,
-                           lookup) || !table.Contains(address, bytes))
-        return false;
-    if (live.table.writer && live.table != table) {
-        // A second buffer cannot use offsets in the first. The ordinary
-        // leaf walk keeps its other reads authoritative instead of failing.
-        if (live.authoritative_leaves) return false;
-        live.incompatible = true;
-    } else live.table = table;
-    return true;
-}
-
 bool SrtWalker::ResolveDirectAddress(const ResourcePlan::DirectAddressRead& read, uint64_t& address) {
 	if (!read.inst) return false;
 	uint64_t base = 0, low = 0, high = 0;
@@ -2298,9 +2279,6 @@ size_t SrtWalker::RefreshCleanRun(std::vector<uint32_t>& flat, uint32_t slot,
 			if (batch >= 2) ::Libs::Graphics::UfcPerf::NoteFastPath(
 			    ::Libs::Graphics::UfcPerf::FastPath::SrtMissWideAttempts);
 			if (batch >= 2 && SrtReadCapture::CanBatchOrdinaryReads(m_runtime) &&
-                (!m_runtime.live_srt || !m_runtime.live_srt->authoritative_leaves ||
-                 !ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>::Intersects(
-                     m_runtime.live_srt->probe.ranges, address, bytes, Kernel::AddressFold::FoldSpan)) &&
 			    mapped && mapped(address, bytes) &&
 			    m_runtime.read_clean_run(m_runtime.userdata, address, {words.data(), bytes / 4u})) {
 				::Libs::Graphics::UfcPerf::NoteFastPath(::Libs::Graphics::UfcPerf::FastPath::SrtMissWideReads);
@@ -2419,26 +2397,6 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 		auto& evaluator = clean ? *m_clean_evaluator : *this;
 		const ScopedSpecializationSite site(clean ? "srt-clean" : "srt");
 		if (read.flat_offset >= flat.size()) return false;
-        if (m_runtime.live_srt &&
-            (!m_runtime.live_srt->authoritative_leaves ||
-             (slot < m_program.srt_native_leaf_slots.size() && m_program.srt_native_leaf_slots[slot]))) {
-            const auto direct = slot < m_program.srt_direct_reads.size() &&
-                                 m_program.srt_direct_reads[slot].inst
-                ? m_program.srt_direct_reads[slot]
-                : DecodeDirectSrtRead(m_program, read.value.ResolveInstruction());
-            uint64_t address = 0;
-            if (evaluator.ResolveDirectAddress(direct, address) &&
-                SelectLiveProducerTable(m_runtime, address, sizeof(uint32_t))) {
-                auto& live = *m_runtime.live_srt;
-                if (live.incompatible || (address % sizeof(uint32_t))) return false;
-                if (live.slots.empty()) live.slots.assign(m_program.srt_reads.size(), UINT32_MAX);
-                if (read.flat_offset >= live.slots.size()) return false;
-                if (t_read_log) t_read_log->complete = false;
-                live.slots[read.flat_offset] = static_cast<uint32_t>((address - live.table.address) / 4);
-                flat[read.flat_offset] = 0;
-                return true;
-            }
-        }
         if(!clean && is_producer_word(slot)) {
             const auto sampler=m_program.producer_sampler_slot_owner[slot];
             auto& use=m_runtime.producer_sampler_uses->at(sampler);
@@ -2577,9 +2535,6 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 						}
 						std::array<uint32_t, 16> words;
 						if (batch >= 2 && SrtReadCapture::CanBatchOrdinaryReads(m_runtime) &&
-                            (!m_runtime.live_srt || !m_runtime.live_srt->authoritative_leaves ||
-                             !ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4>::Intersects(
-                                 m_runtime.live_srt->probe.ranges, addr, batch * sizeof(uint32_t), Kernel::AddressFold::FoldSpan)) &&
 						    m_runtime.read_scalar_run(m_runtime.userdata, addr, {words.data(), batch})) {
 							m_context.values.resize(m_program.evaluation_value_count);
 							if (first.user_pair != UINT32_MAX) {

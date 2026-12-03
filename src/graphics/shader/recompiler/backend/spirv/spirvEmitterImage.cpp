@@ -679,33 +679,6 @@ uint32_t StoreTexel(ValueEmitContext& ctx, const IR::MemoryInfo& mem, uint32_t d
 	return texel;
 }
 
-uint32_t EmitLiveImageIndex(EmitterState& state, const IR::ImageResource& image) {
-    std::array<uint32_t, 8> actual {};
-    for (uint32_t word = 0; word < actual.size(); ++word) {
-        actual[word] = LoadProducerSamplerWord(state, state.program.info.live_srt_buffer,
-                                               image.live_srt_word + word);
-    }
-    // The final alternative is the complement within the complete domain
-    // certified against this native table's writer.
-    const auto count = static_cast<uint32_t>(image.indirect_resources.size());
-    auto selected = ConstantU32(state, count - 1);
-    for (uint32_t candidate = 0; candidate + 1 < count; ++candidate) {
-        auto equal = ConstantBool(state, true);
-        for (uint32_t word = 0; word < actual.size(); ++word) {
-            const auto pointer = state.builder.AllocateId();
-            state.builder.AddFunction(spv::OpAccessChain, TypeStorageBufferElementPointer(state),
-                pointer, state.flattened_srt_variable, ConstantU32(state, 0),
-                ConstantU32(state, image.indirect_mapping_offset + 8 * candidate + word));
-            const auto expected = state.builder.AllocateId();
-            state.builder.AddFunction(spv::OpLoad, TypeU32(state), expected, pointer);
-            equal = Binary(state, spv::OpLogicalAnd, TypeBool(state), equal,
-                           Binary(state, spv::OpIEqual, TypeBool(state), actual[word], expected));
-        }
-        selected = Select(state, TypeU32(state), equal, ConstantU32(state, candidate), selected);
-    }
-    return selected;
-}
-
 template <typename Emit>
 auto EmitImageAccess(ValueEmitContext& ctx, const IR::Inst& inst, uint32_t result_type,
                      const Emit& emit) {
@@ -715,24 +688,21 @@ auto EmitImageAccess(ValueEmitContext& ctx, const IR::Inst& inst, uint32_t resul
     // BindlessSlot already resolves the GPU key through the shared set-1 table.
     // Do not require/expand the old per-shader list of indirect descriptors.
     if (image.bindless || image.indirect_root != mem.resource) return emit(mem.resource, 0u);
+	const auto* handle = inst.Arg(0).ResolveInstruction();
+	const auto* source = image.source < state.program.descriptor_sources.size()
+	                         ? &state.program.descriptor_sources[image.source]
+	                         : nullptr;
+	if (handle == nullptr || source == nullptr || !source->indirect_descriptor.has_value() ||
+	    handle->NumArgs() == 0u) {
+		ctx.Fail(inst, "has invalid indirect image key provenance");
+	}
+	const auto key = ctx.Def(handle->Arg(0));
 	if (state.flattened_srt_variable == 0 ||
 	    image.indirect_resources.size() < 2u) {
 		ctx.Fail(inst, "has no indirect image runtime mapping");
 	}
-    if (image.live_srt_word != UINT32_MAX) {
-        const auto selected = EmitLiveImageIndex(state, image);
-        return EmitIndexSwitch(state, selected, static_cast<uint32_t>(image.indirect_resources.size()),
-                               result_type, [&](uint32_t ordinal) {
-                                   return emit(image.indirect_resources[ordinal], 0u);
-                               });
-    }
-    const auto* handle = inst.Arg(0).ResolveInstruction();
-    const auto* source = image.source < state.program.descriptor_sources.size()
-                             ? &state.program.descriptor_sources[image.source] : nullptr;
-    if (handle == nullptr || source == nullptr || !source->indirect_descriptor ||
-        handle->NumArgs() == 0u) ctx.Fail(inst, "has invalid indirect image key provenance");
-    const auto selected = EmitIndirectResourceIndex(state, ctx.Def(handle->Arg(0)),
-        image.indirect_mapping_offset, image.indirect_search_iterations, 0u);
+	const auto selected = EmitIndirectResourceIndex(
+	    state, key, image.indirect_mapping_offset, image.indirect_search_iterations, 0u);
 	const auto SameType = [&](uint32_t lhs, uint32_t rhs) {
 		const auto& first = state.program.info.images[lhs];
 		const auto& second = state.program.info.images[rhs];
@@ -858,8 +828,7 @@ std::array<ImageSampler, 2> LoadImageSamplers(ValueEmitContext& ctx, const IR::I
             // comparisons; it is not an approximate or default sampler.
             const auto& resource=samplers[index];
             std::array<uint32_t,4> actual{};
-            for(uint32_t w=0;w<4;++w)
-                actual[w]=LoadProducerSamplerWord(state,resource.producer_buffer,resource.producer_word + w);
+            for(uint32_t w=0;w<4;++w)actual[w]=LoadProducerSamplerWord(state,resource.producer_buffer,w);
             array_index=ConstantU32(state,candidates.back());
             for(uint32_t c=0;c+1<candidates.size();++c) {
                 auto equal=ConstantBool(state,true);

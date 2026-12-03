@@ -6914,14 +6914,10 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
     std::array<uint32_t,4> params{};
     if(!cache.CopyExactProducerInput(shape.source.address,shape.source.bytes,
         bindings.buffers[slots[0]],adjustments[0],std::span(source).first(shape.words))){
-        (void)cache.ArmExactProducer(shape, {}, {}, mapping,
-            bindings.buffers[slots[1]], adjustments[1]);
         report(false,"source_not_authoritative");return;
     }
     if(!cache.CopyExactProducerInput(shape.params.address,shape.params.bytes,
         bindings.buffers[slots[2]],adjustments[2],params)){
-        (void)cache.ArmExactProducer(shape, {}, {}, mapping,
-            bindings.buffers[slots[1]], adjustments[1]);
         report(false,"params_not_authoritative");return;
     }
     const bool admitted=cache.ArmExactProducer(shape,std::span(source).first(shape.words),params,

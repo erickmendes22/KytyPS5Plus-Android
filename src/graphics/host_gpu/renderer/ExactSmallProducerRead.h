@@ -82,61 +82,6 @@ struct MappingStamp {
     [[nodiscard]] bool Valid() const {return backing!=0 && virtual_mapping!=0;}
     bool operator==(const MappingStamp&) const = default;
 };
-// Native ownership of the destination is independent of the ability to
-// reconstruct its contents from host-visible producer inputs. Keep only
-// identity metadata here; no CPU table values or descriptor candidates.
-struct LiveScalarTableRegistry {
-    struct Entry {
-        ProducerSamplerDomain::LiveTable table{};
-        MappingStamp mapping{};
-    };
-    std::array<Entry, 4> entries{};
-    size_t active = 0;
-    [[nodiscard]] bool Active() const { return active != 0; }
-    void Invalidate(uint64_t address, uint64_t bytes) {
-        if (!Active()) return;
-        for (auto& entry : entries) {
-            const auto& t = entry.table;
-            const auto size = uint64_t{t.words} * sizeof(uint32_t);
-            if (!t.writer) continue;
-            if (!bytes || bytes > UINT64_MAX - address ||
-                (address < t.address + size && t.address < address + bytes)) {
-                entry = {};
-                --active;
-            }
-        }
-    }
-    bool Arm(const Shape& shape, MappingStamp mapping, uint64_t writer) {
-        if (!shape.Valid() || !mapping.Valid() || !writer)
-            return false;
-        Invalidate(shape.destination.address, shape.destination.bytes);
-        for (auto& entry : entries) {
-            if (entry.table.writer && entry.mapping != mapping) {
-                entry = {};
-                --active;
-            }
-        }
-        for (auto& entry : entries) {
-            if (entry.table.writer) continue;
-            entry = {{shape.destination.address, writer, shape.words}, mapping};
-            ++active;
-            return true;
-        }
-        return false;
-    }
-    [[nodiscard]] const Entry* Find(uint64_t address, uint64_t bytes) const {
-        if (!Active()) return nullptr;
-        for (const auto& entry : entries)
-            if (entry.table.Contains(address, bytes)) return &entry;
-        return nullptr;
-    }
-    [[nodiscard]] ProducerSamplerDomain::LiveTableRanges Ranges(MappingStamp mapping) const {
-        ProducerSamplerDomain::LiveTableRanges ranges{};
-        for (size_t i = 0; i < entries.size(); ++i)
-            if (entries[i].mapping == mapping) ranges[i] = entries[i].table;
-        return ranges;
-    }
-};
 struct ReadRecord {
     Range destination{};
     MappingStamp mapping{};
@@ -146,41 +91,18 @@ struct ReadRecord {
     uint32_t successful_reads=0;
     // Keyed by the descriptor's actual first DWORD. No fixed 180-word/offset restriction.
     std::map<uint32_t, ProducerSamplerDomain::Samplers> sampler_mirrors;
-    std::map<uint32_t, ProducerSamplerDomain::RecordDomain<8>> image_mirrors;
-    [[nodiscard]] bool CoversDescriptor(uint64_t address, uint64_t bytes) const {
-        return writer && proof.Valid() && bytes && !((address | bytes) & 3u) &&
-            destination.bytes >= bytes && address >= destination.address &&
-            address - destination.address <= destination.bytes - bytes;
-    }
-    template<std::size_t Width>
-    [[nodiscard]] ProducerSamplerDomain::RecordDomain<Width>
-    DescriptorMirror(uint64_t address) const {
-        if (!CoversDescriptor(address, Width * sizeof(uint32_t))) return {};
-        const auto first = uint32_t((address - destination.address) / sizeof(uint32_t));
-        const auto words = uint32_t(destination.bytes / sizeof(uint32_t));
-        const auto input = std::span(source).first(words);
-        if constexpr (Width == 4) {
-            return ProducerSamplerDomain::Mirror(input, ProducerSamplerDomain::Get(proof.period, first, words));
-        } else {
-            return ProducerSamplerDomain::Mirror(
-                input, ProducerSamplerDomain::BuildIndexDomain<Width>(proof.period, first, words));
-        }
-    }
     [[nodiscard]] bool CoversSampler(uint64_t address) const {
-        return CoversDescriptor(address, sizeof(ProducerSamplerDomain::Descriptor));
-    }
-    [[nodiscard]] const ProducerSamplerDomain::RecordDomain<8>& ImageMirror(uint64_t address) {
-        static const ProducerSamplerDomain::RecordDomain<8> empty;
-        if (!CoversDescriptor(address, 32)) return empty;
-        const auto first = static_cast<uint32_t>((address - destination.address) / 4);
-        if (auto it = image_mirrors.find(first); it != image_mirrors.end()) return it->second;
-        return image_mirrors.emplace(first, DescriptorMirror<8>(address)).first->second;
+        return writer && proof.Valid() && !(address & 3u) &&
+            destination.bytes >= 16 && address >= destination.address &&
+            address - destination.address <= destination.bytes - 16;
     }
     [[nodiscard]] std::span<const ProducerSamplerDomain::Descriptor> SamplerMirror(uint64_t address) {
         if(!CoversSampler(address))return {};
         const auto first=uint32_t((address-destination.address)/4);
         if(auto found=sampler_mirrors.find(first);found!=sampler_mirrors.end())return found->second;
-        auto values = DescriptorMirror<4>(address);
+        const auto words=uint32_t(destination.bytes/4);
+        auto values=ProducerSamplerDomain::Mirror(std::span(source).first(words),
+            ProducerSamplerDomain::Get(proof.period,first,words));
         return sampler_mirrors.emplace(first,std::move(values)).first->second;
     }
     [[nodiscard]] bool Covers(uint64_t address, uint64_t bytes) const {
@@ -250,7 +172,6 @@ public:
         std::copy(source.begin(),source.end(),r.source.begin());
         // Only materialize mirrors for actually consumed S# descriptors.
         r.sampler_mirrors.clear();
-        r.image_mirrors.clear();
         return true;
     }
     // Atomic result: a refused lane cannot leak a partial descriptor.
@@ -273,26 +194,9 @@ public:
         return true;
     }
     [[nodiscard]] ReadRecord* FindSamplerMirror(uint64_t address) {
-        return FindDescriptor(address, sizeof(ProducerSamplerDomain::Descriptor));
-    }
-    [[nodiscard]] ReadRecord* FindDescriptor(uint64_t address, uint64_t bytes) {
         if(!Active())return nullptr;
-        for (auto& record : m_entries) {
-            if (record.CoversDescriptor(address, bytes)) return &record;
-        }
+        for(auto& r:m_entries)if(r.CoversSampler(address))return &r;
         return nullptr;
-    }
-    [[nodiscard]] ProducerSamplerDomain::LiveTableRanges WholeTableRanges(MappingStamp mapping) const {
-        ProducerSamplerDomain::LiveTableRanges ranges{};
-        for (size_t i = 0; i < m_entries.size(); ++i) {
-            const auto& entry = m_entries[i];
-            if (entry.writer && entry.mapping == mapping)
-                ranges[i] = {entry.destination.address, entry.writer, uint32_t(entry.destination.bytes / sizeof(uint32_t))};
-        }
-        return ranges;
-    }
-    [[nodiscard]] bool HasWholeTable() const {
-        return Active();
     }
     [[nodiscard]] ReadRecord* Find(uint64_t address,uint64_t bytes) {
         if(!Active())return nullptr;
