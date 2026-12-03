@@ -576,7 +576,14 @@ struct PipelineCache::ProgramCache {
 
         bool TryLiveProducerTable(const ShaderRecompiler::IR::SrtRuntime& runtime) {
             if (!runtime.get_live_producer_table) return false;
+            // For a straight-line buffer-only plan the strict trial has
+            // no extra descriptor or control capability. Its raw leaves
+            // belong in the single authoritative walk below.
+            if (runtime.live_leaves_single_pass && !resource_plan.srt_native_leaf_slots.empty() &&
+                resource_plan.control_flow.empty() && resource_plan.info.images.empty() &&
+                resource_plan.info.samplers.empty()) return false;
             auto candidate = runtime;
+            candidate.live_leaves_single_pass = false;
             candidate.get_producer_sampler_mirror = Libs::LibKernel::Memory::GetProducerSamplerMirror;
             if (!ShaderRecompiler::IR::MaterializeLiveProducerTable(
                     resource_plan, candidate, gated_resources, gated_specialization)) return false;
@@ -587,8 +594,10 @@ struct PipelineCache::ProgramCache {
         }
 
         bool MaterializeInitial(const ShaderRecompiler::IR::SrtRuntime& runtime) {
-            return TryLiveProducerTable(runtime) ||
-                ShaderRecompiler::IR::MaterializeResources(resource_plan, runtime, resources, specialization);
+            auto execution = runtime;
+            execution.live_leaves_single_pass = runtime.get_live_producer_ranges != nullptr;
+            return TryLiveProducerTable(execution) ||
+                ShaderRecompiler::IR::MaterializeResources(resource_plan, execution, resources, specialization);
         }
 
 		template <bool HasCalls>
@@ -610,6 +619,7 @@ struct PipelineCache::ProgramCache {
 					return MatchPermutation<HasCalls>(push_data_cursor);
 				}
 				auto execution=runtime;
+                execution.live_leaves_single_pass = runtime.get_live_producer_ranges != nullptr;
                 // One authoritative walk for a GPU-owned S#. Preserve the proven
                 // legacy mixed path for plans where no direct sampler is eligible.
                 const bool producer_sampler_path=(DemonsMixedPixel::Consumer(resource_plan.shader_hash) || DemonsSrtHot::Enabled()) &&

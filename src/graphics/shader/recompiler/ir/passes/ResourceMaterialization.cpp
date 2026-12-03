@@ -2029,8 +2029,20 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 	auto runtime = diagnostic ? diagnostic_scope->Runtime() : incoming_runtime;
     specialization.live_srt_buffer = UINT32_MAX;
     specialization.live_srt_words.clear();
+    LiveSrtWalk authoritative_leaves;
+    if (!diagnostic && !runtime.live_srt && runtime.live_leaves_single_pass &&
+        runtime.get_live_producer_table && runtime.get_live_producer_ranges &&
+        runtime.read_memory && program.srt_plan_complete && program.resource_tracking_complete &&
+        program.source_reads.empty() && !program.srt_native_leaf_slots.empty() &&
+        std::ranges::none_of(program.info.images, [](const auto& i) { return i.written || i.atomic; })) {
+        authoritative_leaves.authoritative_leaves = true;
+        authoritative_leaves.probe.ranges = runtime.get_live_producer_ranges();
+        authoritative_leaves.probe.indexed = true;
+        if (std::ranges::any_of(authoritative_leaves.probe.ranges, [](const auto& r) { return r.writer != 0; }))
+            runtime.live_srt = &authoritative_leaves;
+    }
     std::vector<ProducerSamplerUse> producer_uses;
-    if(!diagnostic && !runtime.live_srt && runtime.get_producer_sampler_mirror && runtime.producer_sampler_limit && !program.producer_sampler_slots.empty()) {
+    if(!diagnostic && (!runtime.live_srt || runtime.live_srt->authoritative_leaves) && runtime.get_producer_sampler_mirror && runtime.producer_sampler_limit && !program.producer_sampler_slots.empty()) {
         producer_uses.resize(program.info.samplers.size());
         runtime.producer_sampler_uses=&producer_uses;
         // No CPU replay may consume placeholders. The four live words are
@@ -2236,11 +2248,11 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 	snapshot.bindless_heaps.clear();
 	snapshot.images.resize(program.info.images.size());
 	specialization.images.assign(program.info.images.size(), {});
-    if (runtime.live_srt && runtime.live_srt->table.writer) {
-        const auto& table = runtime.live_srt->table;
+    const auto bind_live_table = [&](const LiveSrtWalk& live) {
+        const auto& table = live.table;
         if (snapshot.buffers.size() >= ShaderInfo::MaxBufferRoots) return false;
         specialization.live_srt_buffer = static_cast<uint32_t>(snapshot.buffers.size());
-        specialization.live_srt_words = runtime.live_srt->slots;
+        specialization.live_srt_words = live.slots;
         DescriptorValue buffer{.dword_count = 4};
         buffer.dwords[0] = uint32_t(table.address);
         buffer.dwords[1] = uint32_t(table.address >> 32) | (4u << 16);
@@ -2252,9 +2264,12 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
         native.producer_sampler_words = true;
         specialization.buffers.push_back(native);
         snapshot.specialization_reads.emplace_back(table.address, table.words * 4ull);
-    }
+        return true;
+    };
+    if (runtime.live_srt && !runtime.live_srt->authoritative_leaves && runtime.live_srt->table.writer &&
+        !bind_live_table(*runtime.live_srt)) return false;
     const auto live_descriptor_address = [&](const DescriptorSource& source, uint64_t& address) {
-        if (!runtime.live_srt || specialization.live_srt_buffer == UINT32_MAX ||
+        if (!runtime.live_srt || runtime.live_srt->authoritative_leaves || specialization.live_srt_buffer == UINT32_MAX ||
             source.indirect_descriptor || !source.dword_count) return false;
         const auto& table = runtime.live_srt->table;
         for (size_t word = 0; word < source.dword_count; ++word) {
@@ -2529,6 +2544,46 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 			}
 		}
 	}
+    // The real CPU walk is complete. Unlike the strict whole-table trial,
+    // unrelated dirty inputs have already been consumed exactly once. A
+    // GPU-only leaf has no host observer of its deferred flat value.
+    if (authoritative_leaves.table.writer && !authoritative_leaves.slots.empty()) {
+        const auto& table = authoritative_leaves.table;
+        const auto bytes = uint64_t{table.words} * sizeof(uint32_t);
+        ProducerSamplerDomain::LiveTable verified;
+        uint64_t begin = 0;
+        bool usable = Kernel::AddressFold::FoldSpan(table.address, bytes, &begin) &&
+            runtime.get_live_producer_table(table.address, bytes, verified) && verified == table;
+        // Audit the actual writable V# candidates after all resource
+        // preparation, not a shader hash or a guess at a hot address.
+        for (size_t i = 0; usable && i < snapshot.buffers.size(); ++i) {
+            const auto root = i < program.info.buffers.size() ? i : specialization.buffers[i].indirect_root;
+            if (root >= program.info.buffers.size() || !program.info.buffers[root].written) continue;
+            ShaderBufferResource desc;
+            if (!DecodeBufferDescriptor(snapshot.buffers[i], desc)) { usable = false; break; }
+            const auto size = desc.GetSize();
+            if (!size) continue;
+            uint64_t address = 0;
+            if (!Kernel::AddressFold::FoldSpan(desc.Base48(), size, &address) ||
+                (address >= begin ? address - begin < bytes : begin - address < size))
+                usable = false;
+        }
+        if (!usable || !bind_live_table(authoritative_leaves)) {
+            // A genuine owner/capacity change restores only the affected
+            // leaves. Never repeat the resource graph, descriptor work or
+            // already-consumed external reads.
+            for (size_t slot = 0; slot < authoritative_leaves.slots.size(); ++slot) {
+                const auto word = authoritative_leaves.slots[slot];
+                if (word == UINT32_MAX) continue;
+                const auto address = table.address + uint64_t{word} * sizeof(uint32_t);
+                uint32_t value = 0;
+                if ((!runtime.mapped || runtime.mapped(address, sizeof(value))) &&
+                    !runtime.read_memory(runtime.userdata, address, std::span<uint32_t>{&value, 1}))
+                    return false;
+                snapshot.flattened_srt.at(slot) = value;
+            }
+        }
+    }
 	snapshot.user_data.assign(runtime.user_data.begin(), runtime.user_data.end());
 	if(!BuildResourceSpecialization(program, snapshot, specialization))return false;
     if(!deferred_leaves.empty()) {

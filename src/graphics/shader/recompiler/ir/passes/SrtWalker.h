@@ -54,6 +54,7 @@ struct LiveSrtWalk {
     ProducerSamplerDomain::LiveTable table;
     std::vector<uint32_t> slots;
     bool incompatible = false;
+    bool authoritative_leaves = false;
     ProducerSamplerDomain::LiveProducerProbe<ProducerSamplerDomain::LiveTable, 4> probe;
 };
 
@@ -117,6 +118,9 @@ struct SrtRuntime {
                                      ProducerSamplerDomain::RecordDomain<8>&) = nullptr;
     uint32_t live_image_limit = 0;
     LiveSrtWalk* live_srt = nullptr;
+    // The authoritative walk may bind proven GPU-only leaves directly.
+    // It must never retry the resource walk after a rejected native owner.
+    bool live_leaves_single_pass = false;
     // Finalize native leaves inside the authoritative walk, never in a second
     // speculative materialization. The callback records no GPU work on failure.
     std::shared_ptr<const NativeSrtSnapshot> (*capture_mixed_srt)(

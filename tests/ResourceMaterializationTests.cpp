@@ -2945,7 +2945,96 @@ static void TestWholeLiveProducerTable() {
         "partial texture domain accepted");
 }
 
+static void TestAuthoritativeLiveScalarTable() {
+  using namespace Libs::Graphics;
+  using namespace Libs::Graphics::ShaderRecompiler::IR;
+  constexpr uint64_t table = 0x208880010ull;
+  constexpr uint64_t outside = 0x220000000ull;
+  constexpr uint32_t words = 796;
+  auto program = SrtProgram(table);
+  program.descriptor_sources.clear();
+  auto& block = *program.blocks.front();
+  auto& first = *program.srt_reads.front().value.Instruction();
+  first.SetArg(1, Value(48u * 4u));
+  auto& external_handle = block.AppendNewInst(ValueOpcode::GetAddressResource,
+      {Value(uint32_t(outside)), Value(uint32_t(outside >> 32u))});
+  auto& external = block.AppendNewInst(ValueOpcode::LoadAddressU32,
+      {Value(&external_handle), Value(0u), Value(0u), Value(true)});
+  external.SetFlags(MemoryFlags{.index = 0});
+  program.srt_reads.push_back({Value(&external), 1u});
+  auto plan = ExtractResourcePlan(program);
+  // This fixture has no descriptor, predicate, pointer, or other CPU
+  // consumer of either flattened word. Use the same structural proof
+  // as the production plan, regardless of the DS environment flag.
+  Check(plan.srt_reads.size() == 2 && plan.srt_direct_reads.size() == 2 &&
+        plan.srt_direct_reads[0].inst && !plan.srt_direct_reads[0].inst->HasUses() &&
+        plan.descriptor_sources.empty() && plan.control_flow.empty(),
+        "scalar leaf fixture has a host consumer");
+  plan.srt_native_leaf_slots = {1, 1};
+
+  struct State {
+    unsigned table_reads = 0, external_reads = 0, proofs = 0;
+    bool reject = false, stale = false;
+  } state;
+  static State* test;
+  test = &state;
+  const auto read = +[](void* ptr, uint64_t address, std::span<uint32_t> output) {
+    auto& state = *static_cast<State*>(ptr);
+    if (output.size() != 1) return false;
+    if (address == outside) {
+      ++state.external_reads;
+      output[0] = 0xaabbccddu;
+      return true;
+    }
+    if (address == table + 48 * 4u) {
+      ++state.table_reads;
+      output[0] = 0x12345678u;
+      return true;
+    }
+    return false;
+  };
+  SrtRuntime runtime {.read_memory = read, .userdata = &state, .read_specialization_memory = read};
+  runtime.read_clean_memory = +[](void*, uint64_t, std::span<uint32_t>) { return false; };
+  runtime.mapped = +[](uint64_t address, uint64_t bytes) {
+    return (address == outside && bytes == 4) ||
+        ProducerSamplerDomain::LiveTable{table, 10, words}.Contains(address, bytes);
+  };
+  runtime.get_live_producer_ranges = +[] {
+    ProducerSamplerDomain::LiveTableRanges ranges{};
+    ranges[0] = {table, 10, words};
+    return ranges;
+  };
+  runtime.get_live_producer_table = +[](uint64_t address, uint64_t bytes, ProducerSamplerDomain::LiveTable& out) {
+    ++test->proofs;
+    out = {table, test->stale && test->proofs > 1 ? 11u : 10u, words};
+    return !test->reject && out.Contains(address, bytes);
+  };
+  runtime.live_leaves_single_pass = true;
+
+  ResourceSnapshot snapshot;
+  ResourceSpecialization spec;
+  Check(MaterializeResources(plan, runtime, snapshot, spec) &&
+        state.table_reads == 0 && state.external_reads == 1 && state.proofs == 2 &&
+        spec.live_srt_buffer == 0 && spec.live_srt_words == std::vector<uint32_t>{48, UINT32_MAX} &&
+        snapshot.flattened_srt == std::vector<uint32_t>{0, 0xaabbccddu} &&
+        snapshot.buffers.size() == 1 && snapshot.buffers[0].dwords[2] == words,
+        "single authoritative walk failed to bind the table with a dirty external input");
+  state = {.reject = true};
+  Check(MaterializeResources(plan, runtime, snapshot, spec) &&
+        state.table_reads == 1 && state.external_reads == 1 && state.proofs == 1 &&
+        spec.live_srt_buffer == UINT32_MAX &&
+        snapshot.flattened_srt == std::vector<uint32_t>{0x12345678u, 0xaabbccddu},
+        "refused owner retried the resource walk or exposed a placeholder");
+  state = {.stale = true};
+  Check(MaterializeResources(plan, runtime, snapshot, spec) &&
+        state.table_reads == 1 && state.external_reads == 1 && state.proofs == 2 &&
+        spec.live_srt_buffer == UINT32_MAX && snapshot.buffers.empty() &&
+        snapshot.flattened_srt == std::vector<uint32_t>{0x12345678u, 0xaabbccddu},
+        "changed owner did not restore only the deferred leaf");
+}
+
 int main() {
+  TestAuthoritativeLiveScalarTable();
   TestWholeLiveProducerTable();
   TestUnusedIndirectFillAndMemoPolicy();
   TestMappedSrtUsesDirectReaderByDefault();
