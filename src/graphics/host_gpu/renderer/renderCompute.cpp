@@ -7,6 +7,8 @@
 #include "graphics/host_gpu/renderer/demonsP8Reference.h"
 #include "graphics/host_gpu/renderer/demonsIndirectWitness.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
+#include "graphics/host_gpu/renderer/demonsNativeBufferClear.h"
+#include "graphics/shader/shaderCompiler.h"
 #include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
 #include "graphics/shader/demonsPcRenderParity.h"
@@ -6923,6 +6925,48 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
     report(admitted,admitted?"exact_snapshot":"output_or_params_guard",params[1]);
 }
 
+bool RenderExecutor::TryRecordDsNativeBufferClear(CommandBuffer& buffer, const ShaderParams& params,
+                                                   const ShaderComputeInputInfo& input, uint32_t mode) {
+	using namespace DemonsNativeBufferClear;
+	if (!MatchesCode(params.hash, params.code) || mode != 0x41 || params.user_data_count != 2 ||
+	    input.async_compute || input.dispatch_thread_dimensions || !input.group_id[0] ||
+	    input.threads_num[0] != 64 || input.threads_num[1] != 1 || input.threads_num[2] != 1 ||
+	    input.workgroup_counts[1] != 1 || input.workgroup_counts[2] != 1 ||
+	    LiveKnobs::SkipShader(params.hash) || DemonsCausalMatrix::Mode() != DemonsCausalMatrix::Control ||
+	    ShaderDump::DsLightingCapture() || DemonsPrelightTrace::Enabled()) return false;
+	const auto groups = input.workgroup_counts[0];
+	if (groups == 0 || groups > MaxInvocations / 64 ||
+	    groups > m_context.GetGraphics().GetPhysicalDeviceProperties().limits.maxComputeWorkGroupCount[0]) return false;
+	const auto root = ScalarAddress(params.user_data[0], params.user_data[1]);
+	std::array<uint32_t, 4> table{};
+	if (!LibKernel::Memory::TryReadCleanShaderResourceRunBacking(root, table.data(), sizeof(table))) return false;
+	const auto count_source = ScalarAddress(table[0], table[1]);
+	const auto descriptor_base = ScalarAddress(table[2], table[3]);
+	std::array<uint32_t, 2> limits{};
+	if (descriptor_base == 0 || descriptor_base > AddressMask - FirstWord * 4 ||
+	    !LibKernel::Memory::TryReadCleanShaderResourceRunBacking(count_source, limits.data(), sizeof(limits))) return false;
+
+	auto& scheduler = m_context.GetCommandScheduler();
+	auto& cache = m_context.GetBufferCache();
+	Bindings bindings;
+	const auto preparation_tick = scheduler.CurrentTick();
+	if (!cache.PrepareNativeDsBufferClear(descriptor_base + FirstWord * 4, root, count_source, bindings)) return false;
+	GetIndirectDrawFixup().RecordDsBufferClear(buffer, bindings.live, bindings.destination, bindings.expected, limits, groups);
+	cache.RetagShaderWrite(bindings.guest_destination, uint64_t{bindings.expected[2]} * 4, preparation_tick);
+	Common::PerfStats::Count(Common::PerfStats::Counter::Dispatches);
+	scheduler.NoteWork();
+	buffer.MarkGpu("cs", params.hash);
+	static thread_local uint64_t admissions = 0;
+	const auto count = ++admissions;
+	if (count <= 8 || (count & (count - 1)) == 0) {
+		Log::WriteToConsoleAndLog(fmt::format(
+		    "[DS_SRT_NATIVE_BUFFER_CLEAR] count={} dest=0x{:x} records={} groups={}\n",
+		    count, bindings.guest_destination, bindings.expected[2], groups));
+	}
+	ResetBindings();
+	return true;
+}
+
 void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
                                     uint32_t thread_group_x, uint32_t thread_group_y,
                                     uint32_t thread_group_z, uint32_t mode, bool async_compute) {
@@ -6988,9 +7032,19 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 		EXIT_IF(GpuPipeline::OnBack() && WalkFan::t_prewalk == nullptr); // walks there only with KYTY_GPU_FAN
 		input_info = DirectDispatchInputInfo(cs_regs, thread_group_x, thread_group_y,
 		                                     thread_group_z, mode, async_compute);
-		PipelineProbe::BeginItem();
-		compute_program =
-		    m_context.GetPipelineCache().GetComputeProgram(cs_regs, sh_regs, input_info,nullptr,&exact_small_producer);
+		if (DemonsSrtHot::Enabled() && GuestGpu::IsGpuThread() && !GpuPipeline::Enabled() &&
+		    GpuPipeline::BackIfCreated() == nullptr) {
+			input_info.host_subgroup_size = m_context.GetGraphics().SupportsComputeWave64() ? 64u : 32u;
+			const auto params = PrepareProgram(cs_regs, sh_regs, input_info);
+			if (TryRecordDsNativeBufferClear(buffer, params, input_info, mode)) return;
+			PipelineProbe::BeginItem();
+			compute_program = m_context.GetPipelineCache().GetComputeProgram(
+			    cs_regs, sh_regs, input_info, nullptr, &exact_small_producer, &params);
+		} else {
+			PipelineProbe::BeginItem();
+			compute_program = m_context.GetPipelineCache().GetComputeProgram(
+			    cs_regs, sh_regs, input_info, nullptr, &exact_small_producer);
+		}
 		NoteComputeItem(input_info);
 	}
 	const PipelineProbe::ScopedRecordPhase record_phase;

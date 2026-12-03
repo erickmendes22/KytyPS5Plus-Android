@@ -280,6 +280,8 @@ public:
 	                                   GpuPipeline::PreparedDrawShaders& out);
 
 	void PrepareBindings(const ShaderStageRuntime& runtime, PreparedBindings& prepared);
+	bool TryRecordDsNativeBufferClear(CommandBuffer& buffer, const ShaderParams& params,
+	                                 const ShaderComputeInputInfo& input, uint32_t mode);
     void PrepareBindlessHeaps(const ShaderStageRuntime& runtime, PreparedBindings& prepared);
     void ResolveBindlessRequests();
     uint32_t RevalidateBindlessKeys(uint32_t budget);

@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
+#include "graphics/host_gpu/renderer/demonsNativeBufferClear.h"
 #include <cassert>
 #include <initializer_list>
 using namespace Libs::Graphics::DemonsMixedPixel;
@@ -109,4 +110,33 @@ int main() {
         assert(!Hot::MatchesDispatchDescriptor(sample, operand));
     }
     assert(!Hot::BeginDispatchRead(witness, 0x15, address, 4));
+
+    namespace Clear = Libs::Graphics::DemonsNativeBufferClear;
+    namespace Producer = Libs::Graphics::ExactSmallProducer;
+    namespace Domain = Libs::Graphics::ProducerSamplerDomain;
+    assert(Clear::MatchesCode(witness, Clear::Code));
+    auto changed = Clear::Code;
+    changed[9] ^= 4;
+    assert(!Clear::MatchesCode(witness, changed));
+    assert(!Clear::MatchesCode(witness, std::span(Clear::Code).first(27)));
+    const auto tuples = Domain::BuildIndexDomain(180, 168, 180);
+    const Domain::Domain expected_tuples {{168, 169, 170, 171},
+                                          {Domain::Zero, Domain::Zero, Domain::Zero, Domain::Zero}};
+    assert(tuples == expected_tuples);
+    Producer::ReadRecord record {};
+    record.writer = 42;
+    record.destination = {0x208000100ull, 720};
+    record.proof = Libs::Graphics::ExactModuloCertificate::Lookup(180);
+    const Clear::Descriptor clear_descriptor {0x08001000, 0x00040002, 0x00002421, 0x00014004};
+    std::ranges::copy(clear_descriptor, record.source.begin() + Clear::FirstWord);
+    Clear::Descriptor bound{};
+    const auto descriptor_address = record.destination.address + Clear::FirstWord * 4;
+    assert(Clear::WritableCandidate(record, descriptor_address, bound) && bound == clear_descriptor);
+    assert(Clear::ScalarAddress(bound[0], bound[1]) == 0x208001000ull);
+    assert(!Clear::WritableCandidate(record, descriptor_address - 4, bound));
+    record.source[171] ^= 0x1000;
+    assert(!Clear::WritableCandidate(record, descriptor_address, bound));
+    record.source[171] = clear_descriptor[3];
+    record.proof = Libs::Graphics::ExactModuloCertificate::Lookup(179);
+    assert(!Clear::WritableCandidate(record, descriptor_address, bound));
 }

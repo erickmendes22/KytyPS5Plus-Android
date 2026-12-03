@@ -39,6 +39,7 @@ struct NativeSrtSnapshot;
 struct NativeSrtWord;
 class CommandScheduler;
 class TextureCache;
+namespace DemonsNativeBufferClear { struct Bindings; }
 
 using BufferId = Common::SlotId;
 inline constexpr BufferId NULL_BUFFER_ID {0};
@@ -98,6 +99,8 @@ public:
         uint32_t adjustment);
     [[nodiscard]] bool TryReadExactProducer(uint64_t address, void* data, uint64_t bytes,uint64_t shader);
     [[nodiscard]] bool GetProducerSamplerMirror(uint64_t address, ProducerSamplerDomain::Samplers& output);
+    [[nodiscard]] bool PrepareNativeDsBufferClear(uint64_t address, uint64_t root, uint64_t counts,
+                                                  DemonsNativeBufferClear::Bindings& bindings);
 	// Proof only: an additional conservative writable binding preserves every byte.
 	[[nodiscard]] bool CanPreserveDeferredBuffer(uint64_t address,uint64_t size);
 	[[nodiscard]] std::shared_ptr<const NativeSrtSnapshot> CaptureNativeShaderWords(
@@ -387,6 +390,7 @@ private:
 	std::unique_ptr<MeshEmulationRing>                m_mesh_emulation_ring;
 	std::unique_ptr<MeshEmulationRing>                m_indirect_draw_ring;
 	Buffer* NativeSrtWordSource(uint64_t guest,uint64_t& address);
+    ExactSmallProducer::ReadRecord* CertifiedProducerDescriptor(uint64_t address);
 	std::shared_ptr<Buffer> m_native_srt_mixed_buffer;
 	std::vector<std::weak_ptr<const NativeSrtSnapshot>> m_native_srt_mixed_slots;
 	size_t m_next_native_srt_mixed_slot=0;

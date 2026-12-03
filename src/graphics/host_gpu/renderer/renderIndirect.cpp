@@ -44,6 +44,7 @@ constexpr uint64_t MeshOutputBytes    = 21 * sizeof(uint32_t);
 constexpr uint32_t ModeDraws          = 0;
 constexpr uint32_t ModeMesh           = 1;
 constexpr uint32_t ModeDispatchClamp  = 2;
+constexpr uint32_t ModeDsBufferClear = 3;
 
 // Mirrors the push constants of indirect_draw_fixup.comp.
 struct FixupParams {
@@ -112,6 +113,40 @@ IndirectDrawFixup::~IndirectDrawFixup() {
 	const auto device = m_context.GetGraphics().device;
 	device.destroyPipeline(m_pipeline, nullptr);
 	device.destroyPipelineLayout(m_layout, nullptr);
+}
+
+void IndirectDrawFixup::RecordDsBufferClear(CommandBuffer& buffer, vk::DeviceAddress live,
+                                           vk::DeviceAddress destination,
+                                           const std::array<uint32_t, 4>& descriptor,
+                                           const std::array<uint32_t, 2>& limits, uint32_t groups) {
+	FixupParams params {};
+	params.source = live;
+	params.destination = destination;
+	// Reuse the unchanged push-constant layout, with the expected V# in
+	// count_source/index_base and the two guest masks in stride_words/indexed.
+	params.count_source = uint64_t{descriptor[0]} | (uint64_t{descriptor[1]} << 32);
+	params.index_base = uint64_t{descriptor[2]} | (uint64_t{descriptor[3]} << 32);
+	params.stride_words = limits[0];
+	params.indexed = limits[1];
+	params.max_count = groups * 64;
+	params.index_limit = descriptor[2];
+	params.mode = ModeDsBufferClear;
+	buffer.EndRendering(PassEnd::Compute);
+	const auto command = buffer.Handle();
+	vk::MemoryBarrier before {};
+	before.srcAccessMask = vk::AccessFlagBits::eMemoryWrite | vk::AccessFlagBits::eMemoryRead;
+	before.dstAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite;
+	command.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eComputeShader,
+	                        {}, 1, &before, 0, nullptr, 0, nullptr);
+	command.bindPipeline(vk::PipelineBindPoint::eCompute, m_pipeline);
+	command.pushConstants(m_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(params), &params);
+	buffer.MarkGpu("misc");
+	command.dispatch(groups, 1, 1);
+	vk::MemoryBarrier after {};
+	after.srcAccessMask = vk::AccessFlagBits::eShaderWrite;
+	after.dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite;
+	command.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eAllCommands,
+	                        {}, 1, &after, 0, nullptr, 0, nullptr);
 }
 
 uint64_t IndirectDrawFixup::GuestRecordsSize(const IndirectDrawArgs& args) {

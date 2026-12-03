@@ -1,4 +1,5 @@
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
+#include "graphics/host_gpu/renderer/demonsNativeBufferClear.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/shader/demonsV4LightTrace.h"
 #include "graphics/shader/demonsPcRenderParity.h"
@@ -1216,25 +1217,66 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
     return true;
 }
 
-// The host creates the possible Vulkan sampler objects from a mirror of the
-// producer's actual bound inputs, as the PC heap path does. This query never
-// reads guest/GPU output bytes, submits work, or waits for a writer.
-bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDomain::Samplers& output) {
+// Validate the current native version against the captured inputs to its writer.
+// This query never reads GPU output bytes, submits work, or waits on the writer.
+ExactSmallProducer::ReadRecord* BufferCache::CertifiedProducerDescriptor(uint64_t address) {
     constexpr uint64_t bytes=16;
     if(!m_exact_producer_reads.Active() || !GuestGpu::IsGpuThread() ||
        GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
-       m_scheduler.Current().IsInvalid() || (address&3u))return false;
+       m_scheduler.Current().IsInvalid() || (address&3u))return nullptr;
     auto* record=m_exact_producer_reads.FindSamplerMirror(address);
-    if(!record)return false;
+    if(!record)return nullptr;
     ExactSmallProducer::MappingStamp mapping{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
        !(record->mapping==mapping) || !LibKernel::Memory::IsMappedRange(address,bytes) ||
        m_scheduler.HasOutstandingPriorityOperations() || HasPendingBackingPublication(address,bytes) ||
        IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes) ||
-       m_texture_cache.HasCachedImageOverlap(address,bytes))return false;
+       m_texture_cache.HasCachedImageOverlap(address,bytes))return nullptr;
     const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
-    if(!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(address,bytes))return false;
-    if (!HasExactProducerWriter(address, bytes, record->writer)) return false;
+    if(!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(address,bytes))return nullptr;
+    return HasExactProducerWriter(address, bytes, record->writer) ? record : nullptr;
+}
+
+bool BufferCache::PrepareNativeDsBufferClear(uint64_t address, uint64_t root, uint64_t counts,
+                                            DemonsNativeBufferClear::Bindings& bindings) {
+    using namespace DemonsNativeBufferClear;
+    uint64_t folded = 0;
+    if (!Kernel::AddressFold::FoldSpan(address, 16, &folded)) return false;
+    const auto* record = CertifiedProducerDescriptor(folded);
+    Descriptor expected{};
+    if (!record || !WritableCandidate(*record, folded, expected)) return false;
+    const auto target = ScalarAddress(expected[0], expected[1]);
+    const auto bytes = uint64_t{expected[2]} * 4;
+    uint64_t destination_address = 0, root_address = 0, counts_address = 0;
+    if (!Kernel::AddressFold::FoldSpan(target, bytes, &destination_address) ||
+        !Kernel::AddressFold::FoldSpan(root, 16, &root_address) ||
+        !Kernel::AddressFold::FoldSpan(counts, 8, &counts_address)) return false;
+    const ExactSmallProducer::Range destination {destination_address, bytes};
+    if (!ExactSmallProducer::Disjoint(destination, record->destination) ||
+        !ExactSmallProducer::Disjoint(destination, {root_address, 16}) ||
+        !ExactSmallProducer::Disjoint(destination, {counts_address, 8}) ||
+        !CanPreserveDeferredBuffer(destination_address, bytes) ||
+        !LibKernel::Memory::IsMappedRange(destination_address, bytes) ||
+        m_texture_cache.IsMeta(destination_address)) return false;
+    const auto target_id = *m_page_table.Find(destination_address >> PageTable::kPageBits);
+    auto* live = PeekVertexProducerBuffer(folded, 16);
+    if (!live || !live->HasDeviceAddress() || !m_slot_buffers[target_id].HasDeviceAddress()) return false;
+
+    // The only possible non-null destination is already resident and all of
+    // its old bytes are current. Register the same range as a normal writable
+    // binding before recording stores, even if the GPU later sees a null V#.
+    TouchBuffer(*live);
+    const auto [target_buffer, offset] = ObtainBuffer(destination_address, bytes, true, false, target_id);
+    m_texture_cache.InvalidateMemoryFromGPU(destination_address, bytes);
+    bindings = {live->BufferDeviceAddress() + live->Offset(folded),
+                target_buffer->BufferDeviceAddress() + offset, destination_address, expected};
+    return true;
+}
+
+// Prepare the possible Vulkan samplers from the certified writer, as the PC heap path does.
+bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDomain::Samplers& output) {
+    auto* record = CertifiedProducerDescriptor(address);
+    if (!record) return false;
     const auto mirror=record->SamplerMirror(address);
     output.assign(mirror.begin(),mirror.end());
     if(output.empty())return false;
