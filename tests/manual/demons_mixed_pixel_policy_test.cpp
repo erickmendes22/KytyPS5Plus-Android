@@ -119,6 +119,19 @@ int main() {
     changed[9] ^= 4;
     assert(!Clear::MatchesCode(witness, changed));
     assert(!Clear::MatchesCode(witness, std::span(Clear::Code).first(27)));
+    for (auto flags : {0u, 8u, 16u, 24u, 0x2000u, 0x2008u, 0x2010u, 0x2018u}) {
+        for (uint32_t x = 1; x <= 256; ++x) {
+            const auto groups = (x + 63) / 64;
+            assert(Clear::DispatchInvocations(0x61 | flags, x, groups, 256) == x);
+            assert(Clear::DispatchInvocations(0x41 | flags, x, x, 256) == x * 64);
+            assert(Clear::DispatchInvocations(0x61 | flags, x, groups + 1, 256) == 0);
+        }
+    }
+    assert(Clear::DispatchInvocations(0x8041, 1, 1, 1) == 0);
+    assert(Clear::DispatchInvocations(0x40, 1, 1, 1) == 0);
+    assert(Clear::DispatchInvocations(0x61, 0, 1, 1) == 0);
+    assert(Clear::DispatchInvocations(0x61, 65, 2, 1) == 0);
+    assert(Clear::DispatchInvocations(0x41, UINT32_MAX, UINT32_MAX, UINT32_MAX) == 0);
     const auto tuples = Domain::BuildIndexDomain(180, 168, 180);
     const Domain::Domain expected_tuples {{168, 169, 170, 171},
                                           {Domain::Zero, Domain::Zero, Domain::Zero, Domain::Zero}};

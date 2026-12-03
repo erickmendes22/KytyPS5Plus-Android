@@ -141,12 +141,19 @@ void main() {
             live.words[2] != uint(params.index_base) ||
             live.words[3] != uint(params.index_base >> 32u)) return;
         HostWords target = HostWords(params.destination);
+        uint first_limit = params.stride_words;
+        uint second_limit = params.indexed;
+        if (params.feedback != 0ul) {
+            GuestWords limits = GuestWords(params.feedback);
+            first_limit = limits.words[0];
+            second_limit = limits.words[1];
+        }
         const uint first = draw + 8192u;
-        if (draw < params.stride_words && first < params.index_limit) target.words[first] = 0u;
+        if (draw < first_limit && first < params.index_limit) target.words[first] = 0u;
         const uint second = draw * 8u + 3u;
         const bool first_also_writes = second >= 8192u &&
-            second - 8192u < min(params.stride_words, params.max_count);
-        if (draw < params.indexed && second < params.index_limit && !first_also_writes)
+            second - 8192u < min(first_limit, params.max_count);
+        if (draw < second_limit && second < params.index_limit && !first_also_writes)
             target.words[second] = 0u;
         return;
     }

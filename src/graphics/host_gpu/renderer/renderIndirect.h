@@ -22,6 +22,7 @@ class Buffer;
 class CommandBuffer;
 class RenderContext;
 struct IndirectDrawArgs;
+namespace DemonsNativeBufferClear { struct Limits; }
 
 // Guest memory an indirect draw's fix-up pass reads, resolved while the draw's resources are
 // acquired.
@@ -33,7 +34,8 @@ struct IndirectDrawSources {
 class IndirectDrawFixup {
 public:
 	void RecordDsBufferClear(CommandBuffer& buffer, vk::DeviceAddress live, vk::DeviceAddress destination,
-	                         const std::array<uint32_t, 4>& descriptor, const std::array<uint32_t, 2>& limits,
+	                         const std::array<uint32_t, 4>& descriptor,
+	                         const DemonsNativeBufferClear::Limits& limits, uint32_t invocations,
 	                         uint32_t groups);
 	// Host records for the draw: VkDraw(Indexed)IndirectCommand, tightly packed.
 	struct Records {

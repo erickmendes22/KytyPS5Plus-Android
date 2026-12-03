@@ -1,6 +1,7 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/host_gpu/renderer/demonsDominantGeometry.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
+#include "graphics/host_gpu/renderer/demonsNativeBufferClear.h"
 #include "graphics/host_gpu/renderer/demonsPrelightTrace.h"
 #include "graphics/host_gpu/renderer/renderIndirect.h"
 #include "graphics/host_gpu/renderer/demonsRollingProbe.h"
@@ -118,7 +119,8 @@ IndirectDrawFixup::~IndirectDrawFixup() {
 void IndirectDrawFixup::RecordDsBufferClear(CommandBuffer& buffer, vk::DeviceAddress live,
                                            vk::DeviceAddress destination,
                                            const std::array<uint32_t, 4>& descriptor,
-                                           const std::array<uint32_t, 2>& limits, uint32_t groups) {
+                                           const DemonsNativeBufferClear::Limits& limits,
+                                           uint32_t invocations, uint32_t groups) {
 	FixupParams params {};
 	params.source = live;
 	params.destination = destination;
@@ -126,9 +128,10 @@ void IndirectDrawFixup::RecordDsBufferClear(CommandBuffer& buffer, vk::DeviceAdd
 	// count_source/index_base and the two guest masks in stride_words/indexed.
 	params.count_source = uint64_t{descriptor[0]} | (uint64_t{descriptor[1]} << 32);
 	params.index_base = uint64_t{descriptor[2]} | (uint64_t{descriptor[3]} << 32);
-	params.stride_words = limits[0];
-	params.indexed = limits[1];
-	params.max_count = groups * 64;
+	params.feedback = limits.native;
+	params.stride_words = limits.backing[0];
+	params.indexed = limits.backing[1];
+	params.max_count = invocations;
 	params.index_limit = descriptor[2];
 	params.mode = ModeDsBufferClear;
 	buffer.EndRendering(PassEnd::Compute);

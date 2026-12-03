@@ -46,10 +46,31 @@ inline bool WritableCandidate(const ExactSmallProducer::ReadRecord& record, uint
 
 // Maximum covered work must not overflow either guest index expression.
 inline constexpr uint32_t MaxInvocations = UINT32_MAX / 8;
+inline constexpr uint32_t LocalSize = 64;
+
+constexpr uint32_t DispatchInvocations(uint32_t mode, uint32_t x, uint32_t groups,
+                                       uint32_t max_groups) {
+    constexpr uint32_t base = 0x41;
+    constexpr uint32_t thread_dimensions = 1u << 5;
+    constexpr uint32_t scheduling_flags = 0x2018;
+    if ((mode & ~(thread_dimensions | scheduling_flags)) != base || x == 0 ||
+        groups == 0 || groups > max_groups || groups > MaxInvocations / LocalSize) return 0;
+    const auto threads = (mode & thread_dimensions) != 0;
+    const auto needed_groups = threads ? 1 + (x - 1) / LocalSize : x;
+    if (groups != needed_groups) return 0;
+    return threads ? x : groups * LocalSize;
+}
+
+struct Limits {
+    uint64_t native = 0;
+    std::array<uint32_t, 2> backing{};
+};
+
 struct Bindings {
     uint64_t live = 0;
     uint64_t destination = 0;
     uint64_t guest_destination = 0;
     Descriptor expected{};
+    Limits limits{};
 };
 } // namespace Libs::Graphics::DemonsNativeBufferClear

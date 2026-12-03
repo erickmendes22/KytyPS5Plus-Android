@@ -6925,33 +6925,35 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
     report(admitted,admitted?"exact_snapshot":"output_or_params_guard",params[1]);
 }
 
-bool RenderExecutor::TryRecordDsNativeBufferClear(CommandBuffer& buffer, const ShaderParams& params,
-                                                   const ShaderComputeInputInfo& input, uint32_t mode) {
+const char* RenderExecutor::TryRecordDsNativeBufferClear(CommandBuffer& buffer, const ShaderParams& params,
+                                                         const ShaderComputeInputInfo& input, uint32_t mode,
+                                                         uint32_t dispatch_x) {
 	using namespace DemonsNativeBufferClear;
-	if (!MatchesCode(params.hash, params.code) || mode != 0x41 || params.user_data_count != 2 ||
-	    input.async_compute || input.dispatch_thread_dimensions || !input.group_id[0] ||
-	    input.threads_num[0] != 64 || input.threads_num[1] != 1 || input.threads_num[2] != 1 ||
-	    input.workgroup_counts[1] != 1 || input.workgroup_counts[2] != 1 ||
-	    LiveKnobs::SkipShader(params.hash) || DemonsCausalMatrix::Mode() != DemonsCausalMatrix::Control ||
-	    ShaderDump::DsLightingCapture() || DemonsPrelightTrace::Enabled()) return false;
+	if (!MatchesCode(params.hash, params.code)) return "shader_code";
+	if (LiveKnobs::SkipShader(params.hash) || DemonsCausalMatrix::Mode() != DemonsCausalMatrix::Control ||
+	    ShaderDump::DsLightingCapture() || DemonsPrelightTrace::Enabled()) return "diagnostic_mode";
+	if (params.user_data_count != 2 || input.async_compute || !input.group_id[0] ||
+	    input.threads_num[0] != LocalSize || input.threads_num[1] != 1 || input.threads_num[2] != 1 ||
+	    input.workgroup_counts[1] != 1 || input.workgroup_counts[2] != 1) return "dispatch_shape";
 	const auto groups = input.workgroup_counts[0];
-	if (groups == 0 || groups > MaxInvocations / 64 ||
-	    groups > m_context.GetGraphics().GetPhysicalDeviceProperties().limits.maxComputeWorkGroupCount[0]) return false;
+	const auto invocations = DispatchInvocations(mode, dispatch_x, groups,
+	    m_context.GetGraphics().GetPhysicalDeviceProperties().limits.maxComputeWorkGroupCount[0]);
+	if (invocations == 0) return "dispatch_mode";
 	const auto root = ScalarAddress(params.user_data[0], params.user_data[1]);
 	std::array<uint32_t, 4> table{};
-	if (!LibKernel::Memory::TryReadCleanShaderResourceRunBacking(root, table.data(), sizeof(table))) return false;
+	if (!LibKernel::Memory::TryReadCleanShaderResourceBacking(root, table.data(), sizeof(table))) return "root_owner";
 	const auto count_source = ScalarAddress(table[0], table[1]);
 	const auto descriptor_base = ScalarAddress(table[2], table[3]);
-	std::array<uint32_t, 2> limits{};
-	if (descriptor_base == 0 || descriptor_base > AddressMask - FirstWord * 4 ||
-	    !LibKernel::Memory::TryReadCleanShaderResourceRunBacking(count_source, limits.data(), sizeof(limits))) return false;
+	if (descriptor_base == 0 || descriptor_base > AddressMask - FirstWord * 4) return "descriptor_address";
 
 	auto& scheduler = m_context.GetCommandScheduler();
 	auto& cache = m_context.GetBufferCache();
 	Bindings bindings;
 	const auto preparation_tick = scheduler.CurrentTick();
-	if (!cache.PrepareNativeDsBufferClear(descriptor_base + FirstWord * 4, root, count_source, bindings)) return false;
-	GetIndirectDrawFixup().RecordDsBufferClear(buffer, bindings.live, bindings.destination, bindings.expected, limits, groups);
+	if (const auto* failure = cache.PrepareNativeDsBufferClear(
+	        descriptor_base + FirstWord * 4, root, count_source, bindings)) return failure;
+	GetIndirectDrawFixup().RecordDsBufferClear(buffer, bindings.live, bindings.destination, bindings.expected,
+	                                          bindings.limits, invocations, groups);
 	cache.RetagShaderWrite(bindings.guest_destination, uint64_t{bindings.expected[2]} * 4, preparation_tick);
 	Common::PerfStats::Count(Common::PerfStats::Counter::Dispatches);
 	scheduler.NoteWork();
@@ -6960,11 +6962,11 @@ bool RenderExecutor::TryRecordDsNativeBufferClear(CommandBuffer& buffer, const S
 	const auto count = ++admissions;
 	if (count <= 8 || (count & (count - 1)) == 0) {
 		Log::WriteToConsoleAndLog(fmt::format(
-		    "[DS_SRT_NATIVE_BUFFER_CLEAR] count={} dest=0x{:x} records={} groups={}\n",
-		    count, bindings.guest_destination, bindings.expected[2], groups));
+		    "[DS_SRT_NATIVE_BUFFER_CLEAR] count={} dest=0x{:x} records={} groups={} invocations={} native_limits={}\n",
+		    count, bindings.guest_destination, bindings.expected[2], groups, invocations, bindings.limits.native != 0));
 	}
 	ResetBindings();
-	return true;
+	return nullptr;
 }
 
 void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
@@ -7023,6 +7025,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 	ShaderComputeInputInfo input_info {};
 	ShaderProgram          compute_program;
     bool exact_small_producer=false;
+	const char* native_clear_refusal = "serial_recorder";
 	const auto srt_reports_before = DemonsSrtHot::dispatch_read_reports;
 	if (auto* prepared = GpuPipeline::t_prepared_compute; prepared != nullptr) {
 		// KYTY_GPU_PIPELINE: the front walked this dispatch's SRT (PrefetchDispatchDirect).
@@ -7036,7 +7039,10 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 		    GpuPipeline::BackIfCreated() == nullptr) {
 			input_info.host_subgroup_size = m_context.GetGraphics().SupportsComputeWave64() ? 64u : 32u;
 			const auto params = PrepareProgram(cs_regs, sh_regs, input_info);
-			if (TryRecordDsNativeBufferClear(buffer, params, input_info, mode)) return;
+			if (params.hash == DemonsNativeBufferClear::Shader) {
+				native_clear_refusal = TryRecordDsNativeBufferClear(buffer, params, input_info, mode, thread_group_x);
+				if (!native_clear_refusal) return;
+			}
 			PipelineProbe::BeginItem();
 			compute_program = m_context.GetPipelineCache().GetComputeProgram(
 			    cs_regs, sh_regs, input_info, nullptr, &exact_small_producer, &params);
@@ -7071,11 +7077,14 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 				Log::WriteToConsoleAndLog(fmt::format(
 				    "[DS_SRT_DISPATCH_DESCRIPTOR] shader={:016x} submit={} writer_tick={} reader_tick={} "
 				    "covered={} candidate={:016x} candidate_tick={} ambiguous={} "
-				    "raw={:08x},{:08x},{:08x},{:08x} base=0x{:x} stride={} records={} format={} oob={}\n",
+				    "raw={:08x},{:08x},{:08x},{:08x} base=0x{:x} stride={} records={} format={} oob={} "
+				    "native_refusal={} mode=0x{:x} async={} local={}x{}x{} groups={}x{}x{}\n",
 				    program.shader_hash, submit_id, read.writer_tick, read.reader_tick, read.descriptor_covered,
 				    read.candidate.writer, read.candidate.tick, read.candidate.ambiguous,
 				    raw[0], raw[1], raw[2], raw[3], vsharp.Base48(), vsharp.Stride(), vsharp.NumRecords(),
-				    vsharp.RawFormat(), vsharp.OutOfBounds()));
+				    vsharp.RawFormat(), vsharp.OutOfBounds(), native_clear_refusal, mode, input_info.async_compute,
+				    input_info.threads_num[0], input_info.threads_num[1], input_info.threads_num[2],
+				    input_info.workgroup_counts[0], input_info.workgroup_counts[1], input_info.workgroup_counts[2]));
 				if (const auto* producer = DemonsSrtHot::FindDispatchProducer(read.writer_tick)) {
 					std::string inputs;
 					for (const auto word: producer->user_data) inputs += fmt::format("{:08x},", word);
