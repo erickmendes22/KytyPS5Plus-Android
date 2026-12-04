@@ -68,6 +68,9 @@ object DemonsSoulsDisplayMode {
     private val bloomControls = listOf(
         Control("r_bloomEnable", 0x92111c, "488d05e3adbc01", 0x24ebf06),
     )
+    private val decalsControls = listOf(Control("r_projectedDecalEnable", 0x97421d, "488d058312a801", 0x23f54a7))
+    private val windControls = listOf(Control("r_windSimEnable", 0x95d37d, "488d05615ab201", 0x2482de5))
+    private val waterControls = listOf(Control("r_waterEnableSim", 0x960536, "488d0566bcb801", 0x24ec1a3))
     private fun selectedControls(post: Boolean, light: Boolean, geo: Boolean, shadows: Boolean, particles: Boolean): List<Control> =
         (if (post) postFx else emptyList()) +
         (if (light) lighting else emptyList()) +
@@ -124,20 +127,19 @@ object DemonsSoulsDisplayMode {
     private fun knownConfig(original: String, actual: String): Boolean {
         // Recognize all deterministic old and new managed profiles, including the
         // removed atmospheric fog and fog-particle cuts. Never overwrite unknown edits.
-        val extras = listOf(fogControls, ambientControls, bloomControls).filter {
-            runCatching { profileConfig(actual, false, it) == actual }.getOrDefault(false)
-        }
+        val extras = listOf(fogControls, ambientControls, bloomControls, decalsControls, windControls, waterControls).filter {
+            // These groups own disjoint keys. A group that changes the original
+            // is required exactly when its complete output is present.
+            profileConfig(original, false, it) != original && profileConfig(actual, false, it) == actual
+        }.flatten()
         for (mask in 0 until 64) {
             val particles = mask and 32 != 0
             val controls = selectedControls(mask and 2 != 0, mask and 4 != 0,
                 mask and 8 != 0, mask and 16 != 0, particles)
             val variants = if (particles) listOf(controls, controls + legacyParticleFog)
                 else listOf(controls)
-            for (variant in variants) for (extraMask in 0 until (1 shl extras.size)) {
-                val extra = extras.flatMapIndexed { index, group ->
-                    if (extraMask and (1 shl index) != 0) group else emptyList()
-                }
-                if (runCatching { profileConfig(original, mask and 1 != 0, variant + extra) }
+            for (variant in variants) {
+                if (runCatching { profileConfig(original, mask and 1 != 0, variant + extras) }
                         .getOrNull() == actual) return true
             }
         }
@@ -165,11 +167,15 @@ object DemonsSoulsDisplayMode {
     fun configure(gameDir: File, enabled: Boolean, litePostFx: Boolean = false,
                   liteLighting: Boolean = false, liteGeometry: Boolean = false,
                   requirePerfFiles: Boolean = false, shadows: Boolean = false, particles: Boolean = false,
-                  fog: Boolean = false, ambient: Boolean = false, bloom: Boolean = false): Result {
+                  fog: Boolean = false, ambient: Boolean = false, bloom: Boolean = false,
+                  decals: Boolean = false, wind: Boolean = false, water: Boolean = false): Result {
         val controls = selectedControls(litePostFx, liteLighting, liteGeometry, shadows, particles) +
             (if (fog) fogControls else emptyList()) +
             (if (ambient) ambientControls else emptyList()) +
-            (if (bloom) bloomControls else emptyList())
+            (if (bloom) bloomControls else emptyList()) +
+            (if (decals) decalsControls else emptyList()) +
+            (if (wind) windControls else emptyList()) +
+            (if (water) waterControls else emptyList())
         val active = enabled || controls.isNotEmpty()
         val misc = File(gameDir, "misc")
         val configs = misc.listFiles()

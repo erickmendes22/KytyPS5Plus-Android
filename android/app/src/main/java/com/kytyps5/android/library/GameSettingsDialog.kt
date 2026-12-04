@@ -78,6 +78,9 @@ class GameSettingsDialog(
         var postChanged = false
         lighting.setOnCheckedChangeListener { _, _ -> lightingChanged = true }
         post.setOnCheckedChangeListener { _, _ -> postChanged = true }
+        val noDecals = patch("Desativar marcas projetadas", current.dsNoDecals)
+        val noWind = patch("Desativar simulação visual do vento", current.dsNoWind)
+        val noWater = patch("Desativar simulação da superfície da água", current.dsNoWater)
         val geometry = patch("Tesselação: reduzir distância de detalhe", current.demonsSoulsLiteGeometry)
         val env = EditText(activity).apply {
             setText(EnvVars.format(current.envVars))
@@ -128,6 +131,9 @@ class GameSettingsDialog(
                 addView(dsResolution)
                 addView(label("Patches gráficos (opcionais)", bold = true))
                 addView(shadows)
+                addView(noDecals)
+                addView(noWind)
+                addView(noWater)
                 addView(particles)
                 addView(lighting)
                 addView(post)
@@ -208,6 +214,9 @@ class GameSettingsDialog(
                     demonsSouls720p = isDs && dsResolution.selectedItemPosition == 2,
                     dsNoSpotShadows = isDs && shadows.isChecked,
                     dsNoParticles = isDs && particles.isChecked,
+                    dsNoDecals = isDs && noDecals.isChecked,
+                    dsNoWind = isDs && noWind.isChecked,
+                    dsNoWater = isDs && noWater.isChecked,
                     dsNoFog = false,
                     dsNoAmbient = if (isDs && lightingChanged) lighting.isChecked else current.dsNoAmbient,
                     demonsSoulsLiteLighting = if (isDs && lightingChanged) lighting.isChecked else current.demonsSoulsLiteLighting,

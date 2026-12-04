@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "id": "srtordered",
+  "name": "Otimizar tabelas de recursos em draws",
+  "description": "Reutiliza a avaliação de endereços dentro do mesmo draw em tabelas aninhadas. Preserva as leituras coerentes.",
+  "launch": {
+    "env": {
+      "KYTY_DS_SRT_ORDERED_FLAT": "1"
+    }
+  }
+}

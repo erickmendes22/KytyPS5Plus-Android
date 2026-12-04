@@ -207,6 +207,7 @@ class MainActivity : Activity() {
                     LinearLayout.LayoutParams(0, -2, 1f))
                 addView(dashboardButton("+ Pasta", true) { openFolderPicker() },
                     LinearLayout.LayoutParams(-2, 40.dp).apply { marginEnd = 6.dp })
+                addView(dashboardButton("Instalar PKG") { pickPs5Pkg() }, LinearLayout.LayoutParams(-2, 40.dp))
                 addView(dashboardButton("↻ Atualizar") { onScanRequested() },
                     LinearLayout.LayoutParams(-2, 40.dp).apply { marginEnd = 6.dp })
                 addView(dashboardButton("Exportar logs") { openLogExport() },
@@ -469,7 +470,76 @@ class MainActivity : Activity() {
         }
     }
 
-    /** System folder picker, opened at the current games folder (or its closest existing parent). */
+    private fun pickPs5Pkg() {
+        if (!Environment.isExternalStorageManager()) {
+            openAllFilesAccessSettings()
+            return
+        }
+        browsePkgFolder(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS))
+    }
+
+    private fun browsePkgFolder(folder: File) {
+        val children = folder.listFiles()?.filter {
+            !it.name.startsWith(".") && (it.isDirectory || it.isFile && it.extension.equals("pkg", true))
+        }?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() }).orEmpty()
+        val parent = folder.parentFile?.takeIf { it.canRead() }
+        val labels = listOfNotNull(parent?.let { "↑ Pasta acima" }) +
+            children.map { if (it.isDirectory) it.name + "/" else it.name }
+        AlertDialog.Builder(this).setTitle(folder.path)
+            .setItems(labels.toTypedArray()) { _, index ->
+                if (parent != null && index == 0) browsePkgFolder(parent)
+                else {
+                    val file = children[index - if (parent == null) 0 else 1]
+                    if (file.isDirectory) browsePkgFolder(file)
+                    else installPs5Pkg(android.net.Uri.fromFile(file))
+                }
+            }
+            .setNeutralButton("Arquivos do Android") { _, _ -> openPkgDocument() }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun openPkgDocument() {
+        val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        try {
+            startActivityForResult(picker, REQUEST_PICK_PKG)
+        } catch (e: android.content.ActivityNotFoundException) {
+            showMessage("Seletor de arquivos indisponível.")
+        }
+    }
+
+    private fun installPs5Pkg(uri: android.net.Uri) {
+        val root = File(settings.gamesRoot)
+        showMessage("Extraindo o PKG na pasta de jogos…")
+        worker.execute {
+            val result = runCatching {
+                require(root.isDirectory || root.mkdirs()) { "Pasta de jogos indisponível" }
+                contentResolver.openFileDescriptor(uri, "r")?.use { fd ->
+                    val staging = java.nio.file.Files.createTempDirectory(root.toPath(), ".pkg-").toFile()
+                    try {
+                        val error = com.example.pkgextractor.NativeBridge.extractPs5("/proc/self/fd/${fd.fd}", staging.path)
+                        require(error != null && error.isEmpty()) { error ?: "Falha no extrator PS5" }
+                        val app = File(staging, "app0")
+                        require(File(app, "eboot.bin").isFile) { "Pacote sem eboot.bin" }
+                        val id = GameLibrary.readEntry(app).titleId
+                        require(id != null && Regex("[A-Za-z0-9_-]{1,48}").matches(id)) { "Identificador de jogo inválido" }
+                        val target = File(root, id)
+                        require(!target.exists()) { "O jogo já está instalado: $id" }
+                        java.nio.file.Files.move(app.toPath(), target.toPath())
+                        id
+                    } finally {
+                        staging.deleteRecursively()
+                    }
+                } ?: error("Falha ao abrir o arquivo")
+            }
+            mainHandler.post {
+                if (!isFinishing && !isDestroyed) {
+                    showMessage(result.fold({ "PKG instalado: $it" }, { "Falha ao instalar PKG: ${it.message}" }))
+                    if (result.isSuccess) onScanRequested()
+                }
+            }
+        }
+    }
+
     private fun openFolderPicker() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
         StoragePaths.nearestExistingFolder(settings.gamesRoot)
@@ -499,6 +569,10 @@ class MainActivity : Activity() {
     @Deprecated("Platform Activity result API; this launcher has no AndroidX dependency.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_PICK_PKG) {
+            if (resultCode == RESULT_OK) data?.data?.let(::installPs5Pkg)
+            return
+        }
         if (requestCode == REQUEST_EXPORT_LOGS) {
             if (resultCode == RESULT_OK) {
                 data?.data?.let { destination ->
@@ -646,7 +720,8 @@ class MainActivity : Activity() {
                 perGame.demonsSoulsLitePostFx, perGame.demonsSoulsLiteLighting,
                 perGame.demonsSoulsLiteGeometry, requirePerfFiles = perGame.demonsSouls720p,
                 shadows = perGame.dsNoSpotShadows, particles = perGame.dsNoParticles,
-                fog = false, ambient = perGame.dsNoAmbient, bloom = perGame.dsNoBloom)
+                fog = false, ambient = perGame.dsNoAmbient, bloom = perGame.dsNoBloom,
+                decals = perGame.dsNoDecals, wind = perGame.dsNoWind, water = perGame.dsNoWater)
             if (!display.ok) {
                 // Never boot with an old managed fog cut when restoration
                 // cannot be verified; preserve unknown user edits and explain why.
@@ -746,6 +821,7 @@ class MainActivity : Activity() {
 
     private companion object {
         const val REQUEST_PICK_GAMES_FOLDER = 1
+        const val REQUEST_PICK_PKG = 973
         const val REQUEST_EXPORT_LOGS = 4
         const val COVER_DP = 256
     }

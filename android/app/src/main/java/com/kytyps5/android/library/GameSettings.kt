@@ -47,6 +47,9 @@ data class GameSettings(
     val dsNoSpotShadows: Boolean = false,
     val dsNoParticles: Boolean = false,
     val dsNoBloom: Boolean = false,
+    val dsNoDecals: Boolean = false,
+    val dsNoWind: Boolean = false,
+    val dsNoWater: Boolean = false,
     val dsNoAmbient: Boolean = false,
     val dsNoFog: Boolean = false,
     val demonsSouls720p: Boolean = false,
@@ -105,6 +108,9 @@ data class GameSettings(
         .put("dsNoSpotShadows", dsNoSpotShadows)
         .put("dsNoParticles", dsNoParticles)
         .put("dsNoBloom", dsNoBloom)
+        .put("dsNoDecals", dsNoDecals)
+        .put("dsNoWind", dsNoWind)
+        .put("dsNoWater", dsNoWater)
         .put("dsNoAmbient", dsNoAmbient)
         .put("dsNoFog", dsNoFog)
         .put("demonsSouls720p", demonsSouls720p)
@@ -218,6 +224,9 @@ data class GameSettings(
                     dsNoSpotShadows = obj.optBoolean("dsNoSpotShadows", false),
                     dsNoParticles = obj.optBoolean("dsNoParticles", false),
                     dsNoBloom = obj.optBoolean("dsNoBloom", false),
+                    dsNoDecals = obj.optBoolean("dsNoDecals", false),
+                    dsNoWind = obj.optBoolean("dsNoWind", false),
+                    dsNoWater = obj.optBoolean("dsNoWater", false),
                     dsNoAmbient = obj.optBoolean("dsNoAmbient", false),
                     dsNoFog = obj.optBoolean("dsNoFog", false),
                     demonsSouls720p = obj.optBoolean("demonsSouls720p", false),

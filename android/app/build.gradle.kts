@@ -36,7 +36,20 @@ val validationLayer: File? = providers.gradleProperty("kytyValidationLayer").orN
 val p8LayerName = "libVkLayer_gfxreconstruct.so"
 val p8Layer: File? = providers.gradleProperty("kytyP8CaptureLayer").orNull?.let { file(it) }
 
+// Build the pinned PS5 extractor for both local builds and the signed APK.
+val buildPs5Extractor = tasks.register<Exec>("buildPs5Extractor") {
+    val script = rootProject.file("../scripts/android/build-ps5-extractor.sh")
+    inputs.file(script)
+    outputs.file(kytyJniLibsDir.resolve("libps5extract.so"))
+    workingDir(rootProject.file(".."))
+    val ndk = System.getenv("ANDROID_NDK") ?: System.getenv("ANDROID_NDK_HOME")
+        ?: android.sdkDirectory.resolve("ndk/28.2.13676358").absolutePath
+    environment("ANDROID_NDK", ndk)
+    commandLine("bash", script.absolutePath)
+}
+
 val syncKytyNativeLibs = tasks.register("syncKytyNativeLibs") {
+    dependsOn(buildPs5Extractor)
     description = "Copies the emulator's native libraries into src/main/jniLibs/arm64-v8a (if present)."
     kytyNativeLibs.forEach { (name, source) ->
         inputs.files(source).optional().withPropertyName("kytyNative_$name")

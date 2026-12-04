@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "id": "exterior64",
+  "name": "Agrupar envios de áreas abertas",
+  "description": "Testa um mínimo de 64 trabalhos nos envios opcionais. O perfil padrão usa 32.",
+  "launch": {
+    "env": {
+      "KYTY_DS_IDLE_MIN": "64"
+    }
+  }
+}

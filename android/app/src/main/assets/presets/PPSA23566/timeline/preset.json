@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "id": "timeline",
+  "name": "Agrupar conclusões da GPU",
+  "description": "Consulta o contador Vulkan quando há vários envios pendentes. Um contador confirmado permite ao rastreador pular esperas individuais já concluídas.",
+  "launch": {
+    "env": {
+      "KYTY_DS_TIMELINE_CATCHUP": "1"
+    }
+  }
+}

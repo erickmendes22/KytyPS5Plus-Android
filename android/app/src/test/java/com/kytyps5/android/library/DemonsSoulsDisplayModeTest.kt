@@ -14,6 +14,9 @@ class DemonsSoulsDisplayModeTest {
             image.putLong(0x20, 64L)
             image.putShort(0x36, 56)
             val sites = listOf(
+                Triple(0x97421d, "488d058312a801", "r_projectedDecalEnable"),
+                Triple(0x95d37d, "488d05615ab201", "r_windSimEnable"),
+                Triple(0x960536, "488d0566bcb801", "r_waterEnableSim"),
                 Triple(0x95f52d, "488d05f35ea901", "fog_enable"),
                 Triple(0x95f7b2, "488d05136ab301", "fog_apply"),
                 Triple(0x945e62, "488d05c0b2af01", "r_enableAmbientShadowing"),
@@ -24,9 +27,9 @@ class DemonsSoulsDisplayModeTest {
             val codeVa = 0x920000
             val dataVa = 0x23c0000
             val codeOffset = 0x1000
-            val dataOffset = 0x50000
-            val data = ByteArray(0x190000)
-            for ((index, segment) in listOf(Triple(codeVa, codeOffset, 0x40000), Triple(dataVa, dataOffset, 0x140000)).withIndex()) {
+            val dataOffset = 0x70000
+            val data = ByteArray(0x1b0000)
+            for ((index, segment) in listOf(Triple(codeVa, codeOffset, 0x60000), Triple(dataVa, dataOffset, 0x140000)).withIndex()) {
                 val header = 64 + index * 56
                 image.putInt(header, 1)
                 image.putInt(header + 4, if (index == 0) 5 else 4)
@@ -46,12 +49,13 @@ class DemonsSoulsDisplayModeTest {
             val profile = File(misc, "renderconfig_ps5_perf.txt")
             val original = "+fog_enable = true\n+keep=1\n"
             profile.writeText(original)
-            for (mask in listOf(1, 7, 2, 4, 0)) {
+            for (mask in listOf(1, 7, 8, 16, 32, 63, 2, 4, 0)) {
                 val result = DemonsSoulsDisplayMode.configure(root, false,
-                    fog = mask and 1 != 0, ambient = mask and 2 != 0, bloom = mask and 4 != 0)
+                    fog = mask and 1 != 0, ambient = mask and 2 != 0, bloom = mask and 4 != 0,
+                    decals = mask and 8 != 0, wind = mask and 16 != 0, water = mask and 32 != 0)
                 assertTrue(result.message, result.ok)
                 for ((index, site) in sites.withIndex()) {
-                    val bit = listOf(1, 1, 2, 4)[index]
+                    val bit = listOf(8, 16, 32, 1, 1, 2, 4)[index]
                     assertEquals(mask and bit != 0, profile.readText().contains("+" + site.third + " = false"))
                 }
             }
