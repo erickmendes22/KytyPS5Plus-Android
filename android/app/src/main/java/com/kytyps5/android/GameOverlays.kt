@@ -13,6 +13,9 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.view.ViewConfiguration
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import com.kytyps5.android.hud.PerformanceHud
 import com.kytyps5.android.hud.HudMode
 import com.kytyps5.android.hud.HudPlacement
@@ -52,6 +55,32 @@ class GameOverlays(
     private var mode = hudMode
     private val menuGesture = EdgeMenuGesture(density)
     private var menuDialog: AlertDialog? = null
+    private val hudPrefs = activity.getSharedPreferences("hud_positions_v1", Activity.MODE_PRIVATE)
+    private val hudKey = gamePath?.let { OverlayProfileStore.keyFor(it) } ?: "global"
+    private var hudAnchor = readHudAnchor()
+    private var hudGesture = false
+    private var dragStart: HudPlacement.Position? = null
+    private var dragAnchor: HudPlacement.Anchor? = null
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private var dragged = false
+    private var dragPointerId = -1
+    private val dragSlop = ViewConfiguration.get(activity).scaledTouchSlop
+    private val hudGap: Int get() = 2.dp.coerceAtLeast(1)
+    private fun readHudAnchor(): HudPlacement.Anchor? {
+        if (!hudPrefs.contains("${hudKey}.x") || !hudPrefs.contains("${hudKey}.y")) return null
+        val x = hudPrefs.getFloat("${hudKey}.x", 0.5f)
+        val y = hudPrefs.getFloat("${hudKey}.y", 0f)
+        return if (x.isFinite() && y.isFinite()) HudPlacement.Anchor(x,y) else null
+    }
+
+    private fun saveHudAnchor() {
+        val anchor = hudAnchor
+        hudPrefs.edit().apply {
+            if (anchor == null) remove("${hudKey}.x").remove("${hudKey}.y")
+            else putFloat("${hudKey}.x", anchor.x).putFloat("${hudKey}.y", anchor.y)
+        }.apply()
+    }
     private val menuButton = TextView(activity).apply {
         text = "⋯"
         textSize = 22f
@@ -69,6 +98,8 @@ class GameOverlays(
         addView(controller, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         addView(performanceHud.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.LEFT))
+        // Draw above the gameplay controller layer; never put the HUD behind it.
+        performanceHud.view.elevation = 2.dp.toFloat()
         addView(editor.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
             topMargin = 8.dp
         })
@@ -85,29 +116,88 @@ class GameOverlays(
         performanceHud.view.visibility = if (hudWanted) View.INVISIBLE else View.GONE
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateHudPosition() }
         performanceHud.view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateHudPosition() }
+        performanceHud.view.setOnTouchListener { v, event -> handleHudDrag(v, event) }
         root.post { updateHudPosition() }
     }
 
-    private fun updateHudPosition() {
+    private fun obstacles(): List<ControlBox> {
+        val boxes = if (controller.visibility == View.VISIBLE)
+            OverlayGeometry.boxes(controller.layout, root.width.toFloat(), root.height.toFloat())
+                .values.map { box ->
+                    val scale = 1f + 2f * OverlayGeometry.HIT_SLOP
+                    ControlBox(box.centerX, box.centerY, box.width * scale, box.height * scale)
+                }.toMutableList()
+        else mutableListOf()
+        if (menuButton.visibility == View.VISIBLE) boxes += ControlBox(
+            root.width / 2f, root.height - 26.dp.toFloat(), 40.dp.toFloat(), 40.dp.toFloat())
+        return boxes
+    }
+
+    private fun updateHudPosition(preferred: HudPlacement.Position? = null) {
         val hudView = performanceHud.view
         if (!hudWanted) { hudView.visibility = View.GONE; return }
         if (editor.isOpen || root.width <= 0 || root.height <= 0) {
             hudView.visibility = View.INVISIBLE
             return
         }
-        val obstacles = if (controller.visibility == View.VISIBLE)
-            OverlayGeometry.boxes(controller.layout, root.width.toFloat(), root.height.toFloat()).values.toMutableList()
-        else mutableListOf<ControlBox>()
-        if (menuButton.visibility == View.VISIBLE) obstacles += ControlBox(
-            root.width / 2f, root.height - 26.dp.toFloat(), 40.dp.toFloat(), 40.dp.toFloat())
+        val target = preferred ?: hudAnchor?.position(root.width, root.height,
+            hudView.measuredWidth, hudView.measuredHeight, hudGap)
         val position = HudPlacement.find(root.width, root.height, hudView.measuredWidth,
-            hudView.measuredHeight, obstacles, 5.dp)
+            hudView.measuredHeight, obstacles(), hudGap, target)
         if (position == null) { hudView.visibility = View.INVISIBLE; return }
         // Translation leaves the wrap-content measurement independent of the chosen
         // position. Updating margins would shrink the HUD and trigger layout churn.
         hudView.translationX = position.x.toFloat()
         hudView.translationY = position.y.toFloat()
         hudView.visibility = View.VISIBLE
+    }
+
+    private fun handleHudDrag(view: View, event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dragPointerId = event.getPointerId(event.actionIndex)
+                dragStart = HudPlacement.Position(view.translationX.roundToInt(), view.translationY.roundToInt())
+                dragAnchor = hudAnchor
+                downRawX = event.rawX
+                downRawY = event.rawY
+                dragged = false
+                view.parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val start = dragStart ?: return false
+                val index = event.findPointerIndex(dragPointerId)
+                if (index < 0) return true
+                val dx = event.getRawX(index) - downRawX
+                val dy = event.getRawY(index) - downRawY
+                if (dragged || abs(dx) > dragSlop || abs(dy) > dragSlop) {
+                    dragged = true
+                    updateHudPosition(HudPlacement.Position(start.x + dx.roundToInt(), start.y + dy.roundToInt()))
+                    // Record the accepted safe position, not an obstructed destination.
+                    hudAnchor = HudPlacement.Anchor.from(
+                        HudPlacement.Position(view.translationX.roundToInt(), view.translationY.roundToInt()),
+                        root.width, root.height, view.measuredWidth, view.measuredHeight, hudGap)
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                if (event.getPointerId(event.actionIndex) != dragPointerId) return true
+                if (dragged) saveHudAnchor() else view.performClick()
+                dragPointerId = -1
+                dragStart = null
+                view.parent?.requestDisallowInterceptTouchEvent(false)
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                hudAnchor = dragAnchor
+                dragPointerId = -1
+                dragStart = null
+                view.parent?.requestDisallowInterceptTouchEvent(false)
+                updateHudPosition()
+                return true
+            }
+        }
+        return dragStart != null
     }
 
     fun onResume() {
@@ -138,6 +228,20 @@ class GameOverlays(
 
     /** Right-side in-game panel matching the landscape launcher's aesthetic. */
     fun consumeMenuSwipe(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val hudView = performanceHud.view
+            val location = IntArray(2)
+            hudView.getLocationOnScreen(location)
+            hudGesture = hudView.visibility == View.VISIBLE &&
+                event.rawX >= location[0] && event.rawX < location[0] + hudView.width &&
+                event.rawY >= location[1] && event.rawY < location[1] + hudView.height
+            if (hudGesture) menuGesture.cancel()
+        }
+        if (hudGesture) {
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL)
+                hudGesture = false
+            return false
+        }
         if (event.pointerCount > 1) { menuGesture.cancel(); return false }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> menuGesture.begin(event.x, event.y, root.width)
@@ -209,7 +313,13 @@ class GameOverlays(
             setHudVisible(!hudWanted)
             dialog.dismiss()
         }
-        action("HUD style: " + mode.label) {
+        action("Restaurar posição da HUD") {
+            hudAnchor = null
+            saveHudAnchor()
+            updateHudPosition()
+            dialog.dismiss()
+        }
+        action("Estilo da HUD: " + mode.label) {
             dialog.dismiss()
             AlertDialog.Builder(activity)
                 .setTitle("Performance HUD")
@@ -218,6 +328,7 @@ class GameOverlays(
                     mode = HudMode.entries[which]
                     performanceHud.setMode(mode)
                     LauncherSettings(activity).hudMode = mode
+                    root.post { updateHudPosition() }
                     chooser.dismiss()
                 }
                 .setNegativeButton("Cancel", null)

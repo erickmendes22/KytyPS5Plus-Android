@@ -43,6 +43,15 @@ object HudFormatter {
         HudMode.FULL -> fullLines(sample)
     }
 
+    /** Fixed-width compact cards, no repeated labels or padding in the values. */
+    fun compactValues(sample: HudSample): List<String> = listOf(
+        sample.frames?.let { String.format(Locale.US, "%.0f", it.fps) } ?: "--",
+        sample.gpuLoadPercent?.let { "$it%" } ?: "--",
+        sample.batteryTempC?.let { deg(it) } ?: "--",
+        sample.memory?.let { "${gib(it.usedKb)}/${gib(it.totalKb)}" }
+            ?: sample.appRssMiB?.let { "${it}M" } ?: "--",
+    )
+
     private fun fps(sample: HudSample): String =
         sample.frames?.let { String.format(Locale.US, "FPS  %.0f", it.fps) } ?: "FPS  --"
 

@@ -61,12 +61,15 @@ data class GameSettings(
     /** Fixed production profile for PPSA01341, independent of legacy saved switches. */
     fun forTitle(titleId: String?): GameSettings {
         if (!titleId.equals("PPSA01341", ignoreCase = true)) return this
-        val lighting = demonsSoulsLiteLighting || dsNoAmbient
-        val post = demonsSoulsLitePostFx || dsNoBloom
         return copy(
-            resolution = null, renderScale = null, shadowScale = null,
-            demonsSoulsDemoFlow = false, demonsSoulsNexusRoute = false,
+            resolution = Resolution.HD_720, renderScale = null, shadowScale = null,
+            gpuTurbo = gpuTurbo ?: false,
+            // Screenshot 1320452: FullGame/Skip Journey ON; the two
+            // incompatible boot alternatives OFF.
+            demonsSoulsDemoFlow = false, demonsSoulsNexusRoute = true,
             demonsSoulsSkipPrompts = false, demonsSoulsPcFrameSync = false,
+            // The old UI switch was OFF and FullGame suppressed its override.
+            // The ARM64 core installs the adaptive default when no env is set.
             demonsSoulsIdleBackoff = false, reservePm4 = true, projectSrt = true,
             scalarReadback = false, readbackLead = true, deferCounterGate = true,
             omitEmptyCompute = true, srtBatchCompare = true,
@@ -74,9 +77,9 @@ data class GameSettings(
             demonsSoulsPcDpp = false, demonsSoulsPcMrt = false,
             demonsSoulsIsolateDepthOccluders = false, demonsSoulsMatrix = 0,
             demonsSoulsDepthEqualRelax = 0, dsNoFog = false,
-            dsNoAmbient = lighting, demonsSoulsLiteLighting = lighting,
-            dsNoBloom = post, demonsSoulsLitePostFx = post,
-            envVars = envVars.filterNot { it.key.startsWith("KYTY_DS_", ignoreCase = true) },
+            // Only replace keys whose values are actually owned by this fixed
+            // profile. Never erase unrelated per-game environment settings.
+            envVars = envVars.filterNot { it.key.uppercase() in FIXED_DS_KEYS },
         )
     }
 
@@ -123,6 +126,69 @@ data class GameSettings(
 
     companion object {
         val DEFAULT = GameSettings()
+        // Exact environment keys from the six matching last-launch captures.
+        // Do not erase arbitrary unrelated custom driver variables.
+        private val FIXED_DS_KEYS = setOf(
+            "KYTY_DS_GPU_ZERO_INDIRECT",
+            "KYTY_DS_PC_RENDER_PARITY",
+            "KYTY_DS_LDS64_STORAGE",
+            "KYTY_DS_NATIVE_TSC",
+            "KYTY_REBIND_AFTER_JOIN",
+            "KYTY_PRESENT_COMPACT",
+            "KYTY_DS_GPU_LAYER_KEEP",
+            "KYTY_DS_GUEST_COLOR_TARGETS",
+            "KYTY_DS_START_INSTANCE_SGPR",
+            "KYTY_STAGING_MIB",
+            "KYTY_DS_PERF",
+            "KYTY_SRT_MEMO",
+            "KYTY_DS_RESERVE_PM4",
+            "KYTY_DS_SRT_PROJECT_USER_DATA",
+            "KYTY_DS_SCALAR_READBACK",
+            "KYTY_DS_READBACK_LEAD",
+            "KYTY_DS_DEFER_COUNTER",
+            "KYTY_DS_OMIT_EMPTY_COMPUTE",
+            "KYTY_DS_SRT_BATCH_COMPARE",
+            "KYTY_DS_SRT_EXACT",
+            "KYTY_DS_NATIVE_SRT_SNAPSHOT",
+            "KYTY_DS_PIPE_STATE",
+            "KYTY_GPU_FAN",
+            "KYTY_GPU_PIPELINE",
+            "KYTY_DS_MEMORY_PRESSURE",
+            "KYTY_DS_LOOKUP_FAST",
+            "KYTY_BIND_MEMO",
+            "KYTY_DS_IDLE_MIN32",
+            "KYTY_DS_SUBMIT_BATCH",
+            "KYTY_DS_INLINE_WAIT_SUBMIT",
+            "KYTY_CPU_PLACE",
+            "KYTY_DS_CB_MASK_PREPARE",
+            "KYTY_DS_STABLE_IMAGE_BINDINGS",
+            "KYTY_DS_VIEW_PLACEMENT",
+            "KYTY_DS_SHADER_BUFFER_IMAGE_ALIAS",
+            "KYTY_DS_GPU_WRITE_PRESERVE",
+            "KYTY_DS_BVH_SRT_COHERENCE",
+            "KYTY_DS_SRT_COHERENT",
+            "KYTY_DS_NULL_SHADOW_LIT",
+            "KYTY_DS_MAP_INVALIDATE",
+            "KYTY_SRT_VARIANT_READS",
+            "KYTY_DS_DPP_SKIP_INACTIVE",
+            "KYTY_DS_DMA_PREFAULT_KB",
+            "KYTY_DS_SHADER_WRITE_RETICK",
+            "KYTY_GPU_CLEAN_BUFFER_FIRST",
+            "KYTY_DS_GPU_DRAW_ARGS",
+            "KYTY_DS_GPU_LDS_GROUPS",
+            "KYTY_DS_PER_FACE_BIAS",
+            "KYTY_DS_FRAME_TRACE",
+            "KYTY_DS_COLOR_PROBE_TARGETED",
+            "KYTY_DS_COLOR_PROBE",
+            "KYTY_RECENT_HLE_RING",
+            "KYTY_DS_MATRIX",
+            "KYTY_DS_DEPTH_EQUAL_RELAX",
+            "KYTY_DS_PC_DPP",
+            "KYTY_DS_ISOLATE_DEPTH_OCCLUDERS",
+            "KYTY_DS_HTILE_FILL_SEMANTICS",
+            "KYTY_DS_RAY_SOURCE_HISTORY",
+            "KYTY_DS_IDLE_BACKOFF",
+        )
 
         fun fromJson(json: String?): GameSettings {
             if (json.isNullOrBlank()) return DEFAULT

@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "id": "nocrowdprep",
-  "name": "Plateia — corte ampliado de preparação (CPU, experimental)",
-  "description": "Inclui o patch de plateia anterior e omite dois trabalhos adicionais: resolução de instâncias de shader e culling de terreno da plateia. Preserva o caminho de saída e a liberação de recursos. Selecione apenas um modo de plateia; o ganho e a estabilidade em luta precisam de validação.",
+  "name": "UFC 6 — complemento de CPU da plateia (experimental)",
+  "description": "Adiciona dois trabalhos de preparação ao patch original sem plateia: resolução de instâncias de shader e culling de terreno. Ao ativar, mantém o patch original ligado. Desative apenas este complemento para voltar aos quatro cortes originais. Ganho e estabilidade em luta ainda precisam de validação.",
   "launch": {
     "gamePatch": "ufc6_crowd_prep_off.json"
   }

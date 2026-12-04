@@ -9,7 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class Ufc6CrowdPatchTest {
-    @Test fun extendedCrowdPreparationHasExactAdditionalBranchesAndExclusiveModes() {
+    @Test fun extendedCrowdPreparationRetainsTheOriginalSwitchAndExactBranches() {
         val presets = GamePresets.activePerformancePresets("PPSA23566", catalog.forTitle("PPSA23566"))
         val old = presets.single { it.id == "nocrowd" }
         val extended = presets.single { it.id == "nocrowdprep" }
@@ -29,9 +29,14 @@ class Ufc6CrowdPatchTest {
         assertEquals("0fb7496a668548507409488b7828e901774900c3", writes.getJSONObject(5).getString("off"))
         assertEquals("0fb7496a66854850eb09488b7828e901774900c3", writes.getJSONObject(5).getString("on"))
         val both = setOf("nocrowd", "nocrowdprep")
-        assertEquals(setOf("nocrowdprep"), GamePresets.normalizedShadowChoice("PPSA23566", both, setOf("nocrowd")))
-        assertEquals(setOf("nocrowd"), GamePresets.normalizedShadowChoice("PPSA23566", both, setOf("nocrowdprep")))
-        assertEquals(setOf("nocrowd"), GamePresets.normalizedShadowChoice("PPSA23566", both))
+        assertEquals(both, GamePresets.selectedUfcCrowd(both))
+        assertEquals(both, GamePresets.selectedUfcCrowd(setOf("nocrowdprep")))
+        assertEquals(setOf("nocrowd"), GamePresets.selectedUfcCrowd(setOf("nocrowd")))
+        assertEquals(emptySet<String>(), GamePresets.selectedUfcCrowd(emptySet()))
+        assertEquals(setOf("nocrowdprep"), GamePresets.effectivePresetIds("PPSA23566", both))
+        assertEquals(setOf("nocrowd"), GamePresets.effectivePresetIds("PPSA23566", setOf("nocrowd")))
+        assertEquals(emptySet<String>(), GamePresets.effectivePresetIds("PPSA23566", emptySet()))
+        assertEquals("UFC 6 — sem plateia (mais FPS)", old.name)
     }
 
     private val root = File("src/main/assets/presets")

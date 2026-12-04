@@ -47,7 +47,7 @@ object GameEnvironment {
         "KYTY_DS_OMIT_EMPTY_COMPUTE",
         "KYTY_DS_OMIT_PIXEL",
         "KYTY_DS_SRT_BATCH_COMPARE",
-        "KYTY_DS_NATIVE_SRT_SNAPSHOT",
+        "KYTY_DS_NATIVE_SRT_SNAPSHOT", "KYTY_DS_IDLE_BACKOFF",
     )
 
     fun apply(lines: Array<String>?) {

@@ -15,6 +15,8 @@ import android.util.Log
 import android.widget.TextView
 import android.widget.LinearLayout
 import android.view.Gravity
+import android.view.View
+import android.text.TextUtils
 import java.io.File
 
 /**
@@ -39,42 +41,93 @@ class PerformanceHud(context: Context) {
     @Volatile
     private var framesAtMs = 0L
 
+    private val d = context.resources.displayMetrics.density
+    private fun dp(value: Int) = (value * d).toInt().coerceAtLeast(1)
+    private val compactValues = mutableListOf<TextView>()
+    private val compactRow = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        listOf("FPS" to 26, "GPU" to 30, "TEMP" to 31, "RAM GB" to 52).forEachIndexed { index, (name, width) ->
+            if (index > 0) addView(View(context).apply {
+                setBackgroundColor(Color.argb(85, 123, 158, 184))
+            }, LinearLayout.LayoutParams(dp(1), dp(17)))
+            val value = TextView(context).apply {
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                textSize = if (index == 0) 14f else 11f
+                setTextColor(if (index == 0) Color.rgb(102, 222, 241) else Color.rgb(235, 243, 251))
+                setSingleLine(true)
+                ellipsize = TextUtils.TruncateAt.END
+                text = "--"
+            }
+            compactValues += value
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                addView(TextView(context).apply {
+                    text = name
+                    textSize = 8f
+                    includeFontPadding = false
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.rgb(160, 185, 205))
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    letterSpacing = 0.04f
+                    setSingleLine(true)
+                }, LinearLayout.LayoutParams(-1,-2))
+                addView(value, LinearLayout.LayoutParams(-1,-2))
+            }, LinearLayout.LayoutParams(dp(width),-2))
+        }
+    }
     private val measurements = TextView(context).apply {
-        typeface = Typeface.MONOSPACE
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         textSize = 10f
-        setTextColor(Color.WHITE)
+        setTextColor(Color.rgb(235,243,251))
         includeFontPadding = false
         setLineSpacing(0f, 1f)
-        maxWidth = (resources.displayMetrics.widthPixels * 0.52f).toInt()
-        text = displayLines(HudSample(), mode)
+        maxWidth = dp(235)
+        text = "FPS --"
+        visibility = View.GONE
     }
     val view: LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        gravity = Gravity.START
-        val d = resources.displayMetrics.density
-        val horizontal = (6 * d).toInt()
-        val vertical = (3 * d).toInt()
-        setPadding(horizontal, vertical, horizontal, vertical)
+        gravity = Gravity.CENTER
+        setPadding(dp(4), dp(3), dp(4), dp(3))
         background = GradientDrawable().apply {
-            setColor(Color.argb(165, 8, 16, 26))
-            cornerRadius = 6f * d
+            setColor(Color.argb(210, 12, 22, 34))
+            cornerRadius = dp(7).toFloat()
+            setStroke(dp(1), Color.argb(140, 81, 136, 166))
         }
+        addView(compactRow)
         addView(measurements)
-        isClickable = false
-        isFocusable = false
+        contentDescription = "HUD de desempenho. Arraste para mover."
+        isClickable = true
+        isFocusable = true
     }
 
-    private fun displayLines(sample: HudSample, activeMode: HudMode): String {
-        val lines = HudFormatter.lines(sample, activeMode)
-        return if (activeMode == HudMode.FULL) lines.chunked(4).joinToString("\n") { it.joinToString(" · ") }
-            else lines.joinToString(" · ")
+    private fun render(sample: HudSample, activeMode: HudMode) {
+        val compact = activeMode == HudMode.COMPACT
+        compactRow.visibility = if (compact) View.VISIBLE else View.GONE
+        measurements.visibility = if (compact) View.GONE else View.VISIBLE
+        if (compact) {
+            HudFormatter.compactValues(sample).forEachIndexed { i, value ->
+                if (compactValues[i].text.toString() != value) compactValues[i].text = value
+            }
+        } else {
+            val lines = HudFormatter.lines(sample, activeMode)
+            val formatted = if (activeMode == HudMode.FULL)
+                lines.chunked(3).joinToString("\n") { it.joinToString("  ·  ") }
+                else lines.single()
+            if (measurements.text.toString() != formatted) measurements.text = formatted
+        }
     }
 
     /** Changes the visual density without restarting the GPU or the emulator. */
     fun setMode(next: HudMode) {
         mode = next
         main.post {
-            measurements.textSize = if (next == HudMode.MINIMAL) 12f else 10f
+            measurements.textSize = if (next == HudMode.MINIMAL) 14f else 10f
+            render(HudSample(frames = frames), next)
         }
     }
 
@@ -96,8 +149,8 @@ class PerformanceHud(context: Context) {
             handler.post(object : Runnable {
                 override fun run() {
                     val activeMode = mode
-                    val lines = displayLines(sample(activeMode), activeMode)
-                    main.post { if (mode == activeMode) measurements.text = lines }
+                    val snapshot = sample(activeMode)
+                    main.post { if (mode == activeMode) render(snapshot, activeMode) }
                     handler.postDelayed(this, INTERVAL_MS)
                 }
             })

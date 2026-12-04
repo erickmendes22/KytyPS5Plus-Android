@@ -677,42 +677,8 @@ class MainActivity : Activity() {
             globalHudMode = settings.hudMode,
             titleId = game.titleId,
         )
-        var args = LaunchArgs.forGame(
-            game.path, options.resolution, drivers.driverDirFor(game.path), options.renderScale, options.gpuTurbo,
-            titleId = game.titleId,
-            shadowScale = options.shadowScale,
-            inlineWaitSubmit = options.env.find { it.key == "KYTY_DS_INLINE_WAIT_SUBMIT" }
-                ?.let { it.value == "1" } ?: true,
-            reservePm4 = perGame.reservePm4,
-            projectSrt = perGame.projectSrt,
-            scalarReadback = perGame.scalarReadback,
-            readbackLead = perGame.readbackLead,
-            deferCounterGate = perGame.deferCounterGate,
-            omitEmptyCompute = perGame.omitEmptyCompute,
-            srtBatchCompare = perGame.srtBatchCompare,
-            nativeSrtSnapshot = options.env.find { it.key == "KYTY_DS_NATIVE_SRT_SNAPSHOT" }
-                ?.let { it.value == "1" } ?: true,
-        )
-        if (game.titleId.equals("PPSA01341", ignoreCase = true)) {
-            // Normal gameplay no longer inherits the old heavy capture setting.
-            // Evidence capture is an explicit, newly selected diagnostic mode.
-            val matrix = perGame.demonsSoulsMatrix.coerceIn(0, 8)
-            args = DemonsSoulsDiagnosticArgs.append(args, matrix >= 7, false, false)
-            args += arrayOf("--env", "KYTY_DS_MATRIX=$matrix", "--env", "KYTY_DS_DEPTH_EQUAL_RELAX=0",
-                "--env", "KYTY_DS_PC_DPP=0", "--env", "KYTY_DS_ISOLATE_DEPTH_OCCLUDERS=0",
-                "--env", "KYTY_DS_HTILE_FILL_SEMANTICS=1",
-                "--env", "KYTY_DS_RAY_SOURCE_HISTORY=" + if (matrix == 7) "1" else "0")
-            // The approved profile leaves Bluepoint idle sleep disabled.
-            args += arrayOf("--env", "KYTY_DS_IDLE_BACKOFF=0")
-            if (matrix == 5) {
-                // Match the tested PC fork's synchronous guest-frame boundary:
-                // drain all queues before the boundary, without the Android
-                // ahead-of-GPU semaphore (which can wait forever on an unretired
-                // end-of-pipe completion after a cutscene).
-                args += arrayOf("--env", "KYTY_DS_STRICT_FRAME=1",
-                                "--gpu-frames-in-flight", "0")
-            }
-        }
+        var args = LaunchArgs.forSettings(game.path, game.titleId, options, perGame,
+            drivers.driverDirFor(game.path))
         dsPatchFile?.let { args += arrayOf("--game-patch", it.absolutePath) }
         if (game.titleId.equals("PPSA01341", ignoreCase = true)) {
             // Before starting the guest; only the checksum-valid, exact bad saved

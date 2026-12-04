@@ -38,18 +38,23 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
             selected: Set<String>,
             previous: Set<String> = emptySet(),
         ): Set<String> {
-            if (titleId.equals("PPSA23566", ignoreCase = true)) {
-                val variants = selected.intersect(setOf("nocrowd", "nocrowdprep"))
-                if (variants.size <= 1) return selected
-                val keep = (variants - previous).singleOrNull() ?: "nocrowd"
-                return selected - (variants - keep)
-            }
             if (!titleId.equals("PPSA02721", ignoreCase = true)) return selected
             val variants = selected.intersect(setOf("shadow50", "shadow25"))
             if (variants.size <= 1) return selected
             val newlyEnabled = variants - previous
             val keep = newlyEnabled.singleOrNull() ?: "shadow50"
             return selected - (variants - keep)
+        }
+
+        /** Normalize saved selections including the old extended-only preference. */
+        internal fun selectedUfcCrowd(ids: Set<String>): Set<String> =
+            if ("nocrowdprep" in ids) ids + "nocrowd" else ids
+
+        /** The extended file already contains the four original sites. */
+        internal fun effectivePresetIds(titleId: String, ids: Set<String>): Set<String> {
+            if (!titleId.equals("PPSA23566", ignoreCase = true)) return normalizedShadowChoice(titleId, ids)
+            val selected = selectedUfcCrowd(ids)
+            return if ("nocrowdprep" in selected) selected - "nocrowd" else selected
         }
 
         internal fun activePerformancePresets(titleId: String, shipped: List<GamePreset>): List<GamePreset> =
@@ -70,12 +75,16 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
 
     /** Keep the two alternative shadow sizes exclusive, including old saved choices. */
     fun isEnabled(preset: GamePreset): Boolean =
-        preset.id in normalizedShadowChoice(preset.titleId, settings.enabledPresets(preset.titleId))
+        preset.id in if (preset.titleId.equals("PPSA23566", ignoreCase = true))
+            selectedUfcCrowd(settings.enabledPresets(preset.titleId))
+        else normalizedShadowChoice(preset.titleId, settings.enabledPresets(preset.titleId))
 
     /** Stores the choice for [titleId] and brings its folders in line right away. */
     fun setEnabled(titleId: String, enabledIds: Set<String>) {
         val previous = settings.enabledPresets(titleId)
-        settings.setEnabledPresets(titleId, normalizedShadowChoice(titleId, enabledIds, previous))
+        val stored = if (titleId.equals("PPSA23566", ignoreCase = true))
+            selectedUfcCrowd(enabledIds) else normalizedShadowChoice(titleId, enabledIds, previous)
+        settings.setEnabledPresets(titleId, stored)
         reconcile(titleId)
     }
 
@@ -129,7 +138,7 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
             installer.reconcile(
                 titleId,
                 available,
-                normalizedShadowChoice(titleId, settings.enabledPresets(titleId)),
+                effectivePresetIds(titleId, settings.enabledPresets(titleId)),
                 bytes = { preset, path -> catalog.fileBytes(preset, path) },
                 launchBytes = { preset, path -> catalog.launchFileBytes(preset, path) },
             ).also { report ->

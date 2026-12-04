@@ -70,8 +70,14 @@ class GameSettingsDialog(
         }
         val shadows = patch("Sombras: locais, cascata e contato", current.dsNoSpotShadows)
         val particles = patch("Partículas: reduzir passes e modelos", current.dsNoParticles)
-        val lighting = patch("Iluminação secundária: AO, SSR e distância das sombras", current.demonsSoulsLiteLighting)
-        val post = patch("Pós-processamento: bloom, motion blur, DOF e granulação", current.demonsSoulsLitePostFx)
+        val lighting = patch("Iluminação secundária: AO, SSR e distância das sombras",
+            current.demonsSoulsLiteLighting || current.dsNoAmbient)
+        val post = patch("Pós-processamento: bloom, motion blur, DOF e granulação",
+            current.demonsSoulsLitePostFx || current.dsNoBloom)
+        var lightingChanged = false
+        var postChanged = false
+        lighting.setOnCheckedChangeListener { _, _ -> lightingChanged = true }
+        post.setOnCheckedChangeListener { _, _ -> postChanged = true }
         val geometry = patch("Tesselação: reduzir distância de detalhe", current.demonsSoulsLiteGeometry)
         val env = EditText(activity).apply {
             setText(EnvVars.format(current.envVars))
@@ -82,13 +88,27 @@ class GameSettingsDialog(
         }
         val errors = label("", secondary = true)
         val presetSwitches = titleId?.let { presets.available(it) }.orEmpty().map { it to presetSwitch(it) }
-        // The full crowd patch includes the original four writes. The two
-        // modes are alternatives, never two overlapping memory patches.
+        // Preserve the original switch and make preparation an explicit
+        // add-on. The installer applies the single six-write file when both
+        // are selected, without writing any of the old sites twice.
         if (titleId.equals("PPSA23566", ignoreCase = true)) {
-            val crowdModes = presetSwitches.filter { it.first.id in setOf("nocrowd", "nocrowdprep") }
-            crowdModes.forEach { (_, toggle) ->
+            val original = presetSwitches.firstOrNull { it.first.id == "nocrowd" }?.second
+            val extra = presetSwitches.firstOrNull { it.first.id == "nocrowdprep" }?.second
+            if (original != null && extra != null) {
+                original.setOnCheckedChangeListener { _, enabled ->
+                    if (!enabled) extra.isChecked = false
+                }
+                extra.setOnCheckedChangeListener { _, enabled ->
+                    if (enabled) original.isChecked = true
+                }
+            }
+        }
+        // Preserve the original independent CSM selection for GT.
+        if (titleId.equals("PPSA02721", ignoreCase = true)) {
+            val alternatives = presetSwitches.filter { it.first.id in setOf("shadow50", "shadow25") }
+            alternatives.forEach { (_, toggle) ->
                 toggle.setOnCheckedChangeListener { _, enabled ->
-                    if (enabled) crowdModes.forEach { (_, other) ->
+                    if (enabled) alternatives.forEach { (_, other) ->
                         if (other !== toggle) other.isChecked = false
                     }
                 }
@@ -176,7 +196,7 @@ class GameSettingsDialog(
                     return@setOnClickListener
                 }
                 val updated = current.copy(
-                    resolution = if (nativeResolution) null else resolution.selectedItemPosition.takeIf { it > 0 }?.let { Resolution.entries[it - 1] },
+                    resolution = if (nativeResolution) current.resolution else resolution.selectedItemPosition.takeIf { it > 0 }?.let { Resolution.entries[it - 1] },
                     renderScale = if (nativeResolution) null else renderScale.selectedItemPosition.takeIf { it > 0 }?.let { RenderScale.entries[it - 1] },
                     shadowScale = if (isDs) null else shadowScale.selectedItemPosition.takeIf { it > 0 }?.let { ShadowScale.entries[it - 1] },
                     envVars = parsed.vars,
@@ -189,10 +209,10 @@ class GameSettingsDialog(
                     dsNoSpotShadows = isDs && shadows.isChecked,
                     dsNoParticles = isDs && particles.isChecked,
                     dsNoFog = false,
-                    dsNoAmbient = isDs && lighting.isChecked,
-                    demonsSoulsLiteLighting = isDs && lighting.isChecked,
-                    dsNoBloom = isDs && post.isChecked,
-                    demonsSoulsLitePostFx = isDs && post.isChecked,
+                    dsNoAmbient = if (isDs && lightingChanged) lighting.isChecked else current.dsNoAmbient,
+                    demonsSoulsLiteLighting = if (isDs && lightingChanged) lighting.isChecked else current.demonsSoulsLiteLighting,
+                    dsNoBloom = if (isDs && postChanged) post.isChecked else current.dsNoBloom,
+                    demonsSoulsLitePostFx = if (isDs && postChanged) post.isChecked else current.demonsSoulsLitePostFx,
                     demonsSoulsLiteGeometry = isDs && geometry.isChecked,
                 ).forTitle(game.titleId)
                 settings.setGameSettings(game.path, updated)
