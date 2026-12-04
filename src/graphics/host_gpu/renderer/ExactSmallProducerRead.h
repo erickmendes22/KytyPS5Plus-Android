@@ -92,17 +92,12 @@ struct ReadRecord {
     std::array<uint32_t,MaxWords> source{};
     SourceAvailability source_availability{};
     uint32_t successful_reads=0;
-    // A later GPU write invalidates only the DWORDs it can touch. Other
-    // words still require the original live exact-writer/mapping proof.
-    std::bitset<MaxWords> overwritten{};
     // Keyed by the descriptor's actual first DWORD. No fixed 180-word/offset restriction.
     std::map<uint32_t, ProducerSamplerDomain::Samplers> sampler_mirrors;
     [[nodiscard]] bool CoversSampler(uint64_t address) const {
-        if (!proof.Valid() || !Covers(address,4) || destination.bytes < 16 ||
-            address-destination.address > destination.bytes-16) return false;
-        for (unsigned i=1;i<4;++i)
-            if (!Covers(address+4ull*i,4)) return false;
-        return true;
+        return writer && proof.Valid() && !(address & 3u) &&
+            destination.bytes >= 16 && address >= destination.address &&
+            address - destination.address <= destination.bytes - 16;
     }
     [[nodiscard]] std::span<const ProducerSamplerDomain::Descriptor> SamplerMirror(uint64_t address) {
         if(!CoversSampler(address))return {};
@@ -116,8 +111,7 @@ struct ReadRecord {
     }
     [[nodiscard]] bool Covers(uint64_t address, uint64_t bytes) const {
         return writer && bytes==4 && !(address&3u) && address>=destination.address &&
-            destination.bytes>=4 && address-destination.address<=destination.bytes-4 &&
-            !overwritten[(address-destination.address)/4];
+            destination.bytes>=4 && address-destination.address<=destination.bytes-4;
     }
     [[nodiscard]] bool Word(uint64_t address,uint32_t& value) const {
         if(!Covers(address,4))return false;
@@ -161,22 +155,6 @@ public:
             r.writer=0;--m_active;
         }
     }
-    // Called only for an exact GPU write range, never for buffer lifetime,
-    // CPU faults, or mapping invalidations. Byte writes poison whole DWORDs.
-    void InvalidateWritten(uint64_t address,uint64_t bytes) {
-        if(!Active())return;
-        if(!bytes || bytes>UINT64_MAX-address){Invalidate(address,bytes);return;}
-        const auto end=address+bytes;
-        for(auto& r:m_entries) {
-            if(!r.writer || address>=r.destination.address+r.destination.bytes ||
-               end<=r.destination.address)continue;
-            const auto first=(std::max(address,r.destination.address)-r.destination.address)/4;
-            const auto last=(std::min(end,r.destination.address+r.destination.bytes)-r.destination.address+3)/4;
-            if(first==0 && last==r.destination.bytes/4){r.writer=0;--m_active;continue;}
-            for(auto i=first;i<last;++i)r.overwritten.set(i);
-            if(r.overwritten.count()==r.destination.bytes/4){r.writer=0;--m_active;}
-        }
-    }
     bool Arm(const Shape& shape,std::span<const uint32_t> source,
              std::span<const uint32_t> params,MappingStamp mapping,uint64_t writer,uint64_t unregister_epoch,
              const SourceAvailability& availability = {}) {
@@ -197,7 +175,7 @@ public:
         auto& r = *slot;
         ++m_active;
         r.destination=shape.destination;r.mapping=mapping;r.writer=writer;r.unregister_epoch=unregister_epoch;
-        r.proof=proof;r.successful_reads=0;r.source_availability=availability;r.overwritten.reset();
+        r.proof=proof;r.successful_reads=0;r.source_availability=availability;
         std::copy(source.begin(),source.end(),r.source.begin());
         // Only materialize mirrors for actually consumed S# descriptors.
         r.sampler_mirrors.clear();

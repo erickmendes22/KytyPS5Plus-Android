@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "id": "noslc",
+  "name": "Ocultar operadores de câmera e seguranças (experimental)",
+  "description": "Aplica a regra original de ocultação de cameraman e security durante a luta, sem desativar a lógica dos lutadores.",
+  "launch": {
+    "env": {
+      "KYTY_UFC_HIDE_SLC": "1"
+    }
+  }
+}

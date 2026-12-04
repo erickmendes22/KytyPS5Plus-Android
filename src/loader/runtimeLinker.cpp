@@ -1,3 +1,4 @@
+#include "common/ufcVisualOverlay.h"
 #include "loader/runtimeLinker.h"
 
 #include "common/assert.h"
@@ -1715,6 +1716,19 @@ static void InstallUfc6HostAddressWindowFix(Program* program) {
 
 void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	KYTY_PROFILER_THREAD("Thread_Main");
+    // No disk writes: both ordinary guest reads and AMPR streaming use Common::File.
+    {
+        namespace VisualOverlay = Common::UfcVisualOverlay;
+        VisualOverlay::Clear();
+        std::string title;
+        const unsigned mask=(VisualOverlay::Enabled("KYTY_UFC_HIDE_SLC")?1u:0u) |
+                            (VisualOverlay::Enabled("KYTY_UFC_HIDE_REFEREE")?2u:0u) |
+                            (VisualOverlay::Enabled("KYTY_UFC_PLANAR_LOD")?4u:0u);
+        if(mask && SystemContentParamSfoGetString("TITLE_ID",&title) && title=="PPSA23566"){
+            if(m_programs.empty() || !VisualOverlay::Install(m_programs.front()->file_name.parent_path(),title,mask))
+                std::printf("[UFC_VISUAL] preflight failed; original assets retained\n");
+        }
+    }
 
 	Libs::LibKernel::PthreadInitSelfForMainThread();
 	auto* main_stack_top = Libs::LibKernel::PthreadCreateMainGuestStack();
@@ -1781,6 +1795,7 @@ void RuntimeLinker::Clear() {
 
 	Common::LockGuard lock(m_mutex);
 	GamePatch::Clear();
+    Common::UfcVisualOverlay::Clear();
 	DemonsSoulsIdle::Clear();
 #if KYTY_HOST_ARM64
 	if (g_mfgt_transform_page) {

@@ -41,7 +41,7 @@ class Ufc6CrowdPatchTest {
 
     @Test fun rejectedEffectsAreRetiredAndIdleThresholdIsIndependent() {
         val presets = GamePresets.activePerformancePresets("PPSA23566", catalog.forTitle("PPSA23566"))
-        assertEquals(setOf("nocrowd", "nocrowdprep", "idle64", "noshadowmaps"), presets.map { it.id }.toSet())
+        assertEquals(setOf("nocrowd", "nocrowdprep", "idle64", "noshadowmaps", "noslc", "noreferee", "noplanarlod"), presets.map { it.id }.toSet())
         val oldIds = setOf("nocrowdanim", "nofgflare")
         assertEquals(setOf("nocrowd","nocrowdprep"), GamePresets.selectedUfcCrowd(oldIds))
         assertEquals(setOf("nocrowdprep"), GamePresets.effectivePresetIds("PPSA23566",oldIds))
@@ -103,6 +103,28 @@ class Ufc6CrowdPatchTest {
         }
     }
 
+    @Test fun visualDataPatchesAreIndependentAndOptIn() {
+        val title="PPSA23566"
+        val active=GamePresets.activePerformancePresets(title,catalog.forTitle(title))
+        val controls=mapOf("noslc" to "KYTY_UFC_HIDE_SLC","noreferee" to "KYTY_UFC_HIDE_REFEREE","noplanarlod" to "KYTY_UFC_PLANAR_LOD")
+        for (mask in 0..7) {
+            val ids=controls.keys.filterIndexed { i,_ -> mask and (1 shl i) != 0 }.toSet()
+            val selected=GamePresets.effectivePresetIds(title,ids+"nocrowdprep")
+            assertEquals(ids+"nocrowdprep",selected)
+            for((id,key) in controls){
+                val preset=active.single { it.id==id }
+                assertEquals(mapOf(key to "1"),preset.launch.env)
+                assertNull(preset.launch.gamePatch)
+                assertNull(preset.launch.renderScale)
+            }
+            val plan=PresetLaunchArgs.plan(active.filter { it.id in ids }.map {
+                PresetLaunchArgs.Resolved(it.id,it.launch,null)
+            })
+            assertTrue(plan.conflicts.isEmpty())
+            assertEquals(ids.map { controls.getValue(it)+"=1" }.toSet(),
+                plan.args.filter { it!="--env" }.toSet())
+        }
+    }
     private val root = File("src/main/assets/presets")
     private val catalog = PresetCatalog(DirectoryPresetSource(root))
 

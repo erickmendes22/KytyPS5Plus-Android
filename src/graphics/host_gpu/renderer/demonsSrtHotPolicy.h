@@ -7,9 +7,9 @@
 #include <span>
 #include <unordered_set>
 namespace Libs::Graphics::DemonsSrtHot {
-inline constexpr std::array<uint64_t,6> Consumers {
+inline constexpr std::array<uint64_t,5> Consumers {
     0xdbdf1d552109bd9dull,0xd9a54cb7b549b1b9ull,0x1114dd977f3d0adbull,
-    0xaff9c7ef505c6253ull,0x3265b01ed00a5c01ull,0xced3513fca739c65ull
+    0xaff9c7ef505c6253ull,0x3265b01ed00a5c01ull
 };
 // Full hash recovered from the measured shader, not a prefix match.
 inline constexpr bool LateScalarConsumer(uint64_t h){return h==0x87f8e2aba008556dull;}
@@ -216,11 +216,10 @@ inline bool MatchesDispatchDescriptor(unsigned before, std::span<const uint32_t>
            raw.size_bytes() == DispatchDescriptorBytes && raw.front() == dispatch_read.observed_word;
 }
 // Seed observed addresses only for diagnostic provenance, never correctness.
-inline thread_local std::array<Reader,7> readers=[]{
-    std::array<Reader,7> a{};
+inline thread_local std::array<Reader,6> readers=[]{
+    std::array<Reader,6> a{};
     a[0].address=0x20ec7ff44ull;a[1].address=0x20ed7fd70ull;
     a[2].address=a[3].address=0x2088800d0ull;a[4].address=0x20ed7fd50ull;
-    a[5].address=0x20ed7fdf0ull;
     return a;
 }();
 inline Reader* Lookup(uint64_t h){for(size_t i=0;i<Consumers.size();++i)if(Consumers[i]==h)return &readers[i];return LateScalarConsumer(h)?&readers.back():nullptr;}

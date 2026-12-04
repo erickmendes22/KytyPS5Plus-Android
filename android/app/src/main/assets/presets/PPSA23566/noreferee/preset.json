@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "id": "noreferee",
+  "name": "Ocultar árbitro durante a luta (experimental)",
+  "description": "Ativa a configuração original de visibilidade do árbitro durante o combate. Não altera regras de interrupção ou separação.",
+  "launch": {
+    "env": {
+      "KYTY_UFC_HIDE_REFEREE": "1"
+    }
+  }
+}

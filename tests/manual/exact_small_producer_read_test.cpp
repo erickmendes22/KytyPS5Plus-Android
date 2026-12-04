@@ -1,3 +1,4 @@
+#include "graphics/host_gpu/renderer/demonsSamplerWitness.h"
 #include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 #include <cassert>
 #include <cstdio>
@@ -73,46 +74,47 @@ static void CheckSparseSource() {
     assert(!mask.Has(796));
 }
 
-static void CheckOutputWrites() {
-    for(uint32_t words:{180u,796u}) {
-        Shape shape{{0x200300000ull,words*4ull},{0x208880010ull,words*4ull},
-                    {0x2174ff4f8ull,16},words,(words+63)/64};
-        const auto dest=shape.destination.address;
-        std::array<uint32_t,MaxWords> input{};
-        input.fill(7);
-        ReadTable table;
-        for(uint32_t lane=0;lane<words;++lane) {
-            assert(table.Arm(shape,std::span(input).first(words),
-                             std::array{words,2u,0u,0u},{1,2},10,1));
-            auto* rec=table.Find(dest,4);assert(rec);
-            // Populate the cached sampler before the exact partial write.
-            (void)rec->SamplerMirror(dest+320);
-            table.InvalidateWritten(dest+4ull*lane+1,1);
-            for(uint32_t i=0;i<words;++i)
-                assert((table.Find(dest+4ull*i,4)!=nullptr)==(i!=lane));
-            assert((table.FindSamplerMirror(dest+320)!=nullptr)==(lane<80||lane>=84));
-            if(lane>=80&&lane<84)assert(rec->SamplerMirror(dest+320).empty());
-            if(lane>0) {
-                std::array<uint32_t,2> pair{0xdeadbeefu,0xcafebabeu};
-                const auto before=pair;
-                assert(!table.ReadRange(*rec,dest+4ull*(lane-1),pair)&&pair==before);
-            }
-        }
-        table.InvalidateWritten(dest-2,3);
-        assert(!table.Find(dest,4));
-        table.InvalidateWritten(dest+4,words*4ull-4);
-        assert(!table.Active());
-        assert(table.Arm(shape,std::span(input).first(words),
-                         std::array{words,2u,0u,0u},{1,2},11,1));
-        assert(table.Find(dest,4));
-        table.Invalidate(dest+4,1); // owner and CPU write invalidation stays conservative
-        assert(!table.Active());
+static void CheckHotSamplerWitness() {
+    using namespace Libs::Graphics::DemonsSamplerWitness;
+
+    unsigned n=0;
+    for(uint64_t i=1;i<=10000;++i){
+        Tracker t;
+        auto v=t.Begin(i);assert(v);assert(t.SetSnapshot(v));assert(t.Arm(v,"source_not_authoritative"));
+        std::array<uint32_t,CapturedWords> words{};
+        Raw ref{};
+        for(unsigned j=0;j<4;++j)words[80+j]=words[Words+4+j]=ref[j]=(i%13)?uint32_t(i*179+j):0;
+        words[Words]=words[Words+1]=Words;
+        t.Mutate(Address+16,4,"adjacent");
+        assert(t.Observe(i,i,true,true)==v);
+        assert(!t.Observe(i,i,true,true));
+        assert(t.BeginPublication(i,i,true,true));
+        std::array<uint8_t,24> bytes{};
+        for(unsigned j=0;j<4;++j)for(unsigned b=0;b<4;++b)bytes[4+j*4+b]=uint8_t(ref[j]>>(8*b));
+        Raw got{};auto p=t.Publish(Address-4,bytes,got);assert(p==v&&got==ref);
+        assert(Compare(words,v,p,true,got)==Result::Match);++n;
+        got[i%4]^=1;assert(Compare(words,v,p,true,got)==Result::Divergence);++n;
+        got=ref;words[Words+4+i%4]^=1;assert(Compare(words,v,p,true,got)==Result::Divergence);++n;
+        words[Words+4+i%4]^=1;assert(Compare(words,v,p,false,got)==Result::Incomplete);++n;
+        auto next=t.Begin(i);assert(next&&next!=v);
+        assert(Compare(words,next,v,true,got)==Result::Incomplete);++n;
+        assert(t.SetSnapshot(next));assert(t.Observe(i,i,true,true)==next);
+        t.Mutate(Address+15,1,"same_tick_partial_write");
+        assert(!t.BeginPublication(i,i,true,true));assert(!t.Publish(Address-4,bytes,got));++n;
+        words[Words+1]=179;assert(Compare(words,v,v,true,ref)==Result::Incomplete);++n;
+        words[Words+1]=180;assert(Compare(std::span(words).first(187),v,v,true,ref)==Result::Incomplete);++n;
     }
-    std::puts("exact output-write coverage: 666016 word checks, cached sampler and atomic run guards");
+    Tracker t;for(unsigned i=0;i<Budget;++i)assert(t.Begin(i+1));assert(!t.Begin(Budget+1));
+    Tracker no;auto v=no.Begin(5);assert(v);assert(!no.Observe(5,5,true,true));assert(no.SetSnapshot(v));
+    assert(!no.Observe(5,4,true,true));assert(!no.Observe(6,6,true,true));assert(!no.Observe(5,5,false,true));
+    assert(no.Observe(5,5,true,true));assert(!no.BeginPublication(5,5,false,true));
+    assert(Touches(Address-1,2)&&!Touches(Address-1,1)&&Touches(0,0));
+    printf("%u differential and identity cases; %u capture budget; 7056 seed/lane cases certified\n",n,Budget);
+
 }
 
 int main() {
-    CheckOutputWrites();
+    CheckHotSamplerWitness();
     CheckSparseSource();
     // Replay the 796-word producer shape with diverse input values and
     // reciprocal periods. Each accepted batch must equal the independent

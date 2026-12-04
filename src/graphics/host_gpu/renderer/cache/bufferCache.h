@@ -98,6 +98,7 @@ public:
     void ReportHotSamplerArm(DemonsSamplerWitness::Ticket ticket,const char* reason);
     void NoteHotSamplerRead(uint64_t address,const char* refusal,const ProducerSamplerDomain::Samplers& raw);
     void NoteHotSamplerPublication(uint64_t address,const void* data,uint64_t bytes);
+    void InvalidateHotSamplerWitness(uint64_t address,uint64_t bytes,const char* reason);
     [[nodiscard]] bool CopyExactProducerInput(uint64_t address, uint64_t bytes,
         const vk::DescriptorBufferInfo& bound, uint32_t adjustment, std::span<uint32_t> output);
     [[nodiscard]] bool ArmExactProducer(const ExactSmallProducer::Shape& shape,

@@ -1,4 +1,5 @@
 #include "common/file.h"
+#include "common/ufcVisualOverlay.h"
 
 #include "common/archive.h"
 #include "common/assert.h"
@@ -65,6 +66,7 @@ SysFileTimeStruct DateTimeToFileTimeUtc(const DateTime& date_time) {
 struct File::FilePrivate {
 	sys_file_t*                  f;
 	std::unique_ptr<ArchiveFile> archive;
+    std::shared_ptr<const UfcVisualOverlay::FileView> visual_overlay;
 };
 
 File::File(): m_p(std::make_unique<FilePrivate>()) {
@@ -134,6 +136,7 @@ bool File::Open(const std::filesystem::path& name, Mode mode) {
 		return false;
 	}
 
+    if(mode==Mode::Read)m_p->visual_overlay=UfcVisualOverlay::Find(name);
 	return true;
 }
 
@@ -164,6 +167,7 @@ bool File::CreateInMem() {
 }
 
 void File::Close() {
+    m_p->visual_overlay.reset();
 	m_p->archive.reset();
 	if (m_p->f != nullptr) {
 		SysFileClose(m_p->f);
@@ -260,7 +264,13 @@ void File::Read(void* data, uint32_t size, uint32_t* bytes_read) {
 	}
 
 	if (m_p->f != nullptr) {
-		SysFileRead(data, size, *m_p->f, bytes_read);
+        if(m_p->visual_overlay){
+            const auto pos=SysFileTell(*m_p->f);
+            uint32_t actual=0;
+            SysFileRead(data,size,*m_p->f,&actual);
+            if(actual<=size && data)m_p->visual_overlay->Read(pos,std::span(static_cast<uint8_t*>(data),actual));
+            if(bytes_read)*bytes_read=actual;
+        }else SysFileRead(data, size, *m_p->f, bytes_read);
 	}
 }
 
