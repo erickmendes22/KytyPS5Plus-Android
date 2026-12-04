@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "nofgflare",
+  "name": "Desativar reflexos de lente em primeiro plano (experimental)",
+  "description": "Evita criar e executar os trabalhos de lens flare foreground (LensFlaresForegroundEnable). Independente da plateia; não altera relógio, física ou regras. Pode reduzir efeitos de luz das câmeras.",
+  "launch": {
+    "gamePatch": "ufc6_foreground_lensflare_off.json"
+  }
+}

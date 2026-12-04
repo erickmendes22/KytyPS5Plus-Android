@@ -1,4 +1,5 @@
 #include "loader/gamePatch.h"
+#include "loader/ufc6EffectPatch.h"
 
 #include "common/assert.h"
 #include "common/stringUtils.h"
@@ -98,50 +99,9 @@ bool LoadPlan(const std::filesystem::path& path, Plan* plan, std::string* error)
 	return true;
 }
 
-// Only the two exact, pre-validated UFC6 crowd profiles may use a sentinel.
-// Matches() still verifies every complete original signature at a common
-// relocation slide before applying any writes. No general version bypass.
+// Never treat a signature sentinel as a general version bypass.
 bool IsSignatureCheckedUfc6CrowdPatch(const Plan& plan) {
-	const bool extended = plan.version == "@ufc6-crowd-signatures-v2";
-	if ((!extended && plan.version != "@ufc6-crowd-signatures-v1") ||
-	    plan.title_id != "PPSA23566" || plan.process != "eboot.bin" ||
-	    plan.writes.size() != (extended ? 6u : 4u) || plan.mod_names.size() != 1) return false;
-	constexpr std::array<uint64_t, 4> addresses {
-	    0x04a634ceull, 0x04a63e94ull, 0x04a642a5ull, 0x04a65da5ull,
-	};
-	constexpr std::array<uint32_t, 4> displacement {
-	    0x347u, 0x153u, 0x1abu, 0x1a0u,
-	};
-	for (size_t i = 0; i < addresses.size(); ++i) {
-		const auto& w = plan.writes[i];
-		if (w.source_address != addresses[i] || w.off.size() != 13 ||
-		    w.on.size() != 13) return false;
-		constexpr std::array<uint8_t, 7> cmp {0x83, 0xbf, 0x18, 0x0e, 0, 0, 0};
-		if (!std::equal(cmp.begin(), cmp.end(), w.off.begin()) ||
-		    w.off[7] != 0x0f || w.off[8] != 0x84 ||
-		    w.off[9] != uint8_t(displacement[i]) ||
-		    w.off[10] != uint8_t(displacement[i] >> 8) ||
-		    w.off[11] != uint8_t(displacement[i] >> 16) ||
-		    w.off[12] != uint8_t(displacement[i] >> 24)) return false;
-		for (size_t j = 0; j < 13; ++j) {
-			const auto expected = j == 7 ? uint8_t {0x90} :
-			                      j == 8 ? uint8_t {0xe9} : w.off[j];
-			if (w.on[j] != expected) return false;
-		}
-	}
-	if (extended) {
-		// crowdEsResolveShaderInstances: retain its normal unlock and epilogue.
-		const auto& resolve = plan.writes[4];
-		if (resolve.source_address != 0x04a65fdeull ||
-		    resolve.off != std::vector<uint8_t>{0x8b,0x83,0x84,0x62,0,0,0x85,0xc0,0x0f,0x84,0x91,0x06,0,0} ||
-		    resolve.on != std::vector<uint8_t>{0x8b,0x83,0x84,0x62,0,0,0x85,0xc0,0x90,0xe9,0x91,0x06,0,0}) return false;
-		// crowdTerrainCull: take its original no-work return, not a mid-function RET.
-		const auto& terrain = plan.writes[5];
-		if (terrain.source_address != 0x04a6d4ecull ||
-		    terrain.off != std::vector<uint8_t>{0x0f,0xb7,0x49,0x6a,0x66,0x85,0x48,0x50,0x74,0x09,0x48,0x8b,0x78,0x28,0xe9,0x01,0x77,0x49,0,0xc3} ||
-		    terrain.on != std::vector<uint8_t>{0x0f,0xb7,0x49,0x6a,0x66,0x85,0x48,0x50,0xeb,0x09,0x48,0x8b,0x78,0x28,0xe9,0x01,0x77,0x49,0,0xc3}) return false;
-	}
-	return true;
+    return Ufc6Effects::Validate(plan.title_id, plan.process, plan.version, plan.mod_names.size(), plan.writes);
 }
 
 bool ValidateGame(const Plan& plan, const Program* main_program, std::string* error) {

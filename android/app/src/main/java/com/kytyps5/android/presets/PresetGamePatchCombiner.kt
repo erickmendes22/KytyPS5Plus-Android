@@ -16,6 +16,8 @@ internal class PresetGamePatchCombiner(private val filesDir: File) {
         val ranges = mutableListOf<Pair<Long, Long>>()
         var version: String? = null
         var process: String? = null
+        val ufcVersions = setOf("@ufc6-crowd-signatures-v1", "@ufc6-crowd-signatures-v2",
+            "@ufc6-crowd-signatures-v3", "@ufc6-lensflare-signatures-v1")
         sources.forEach { (presetId, sourceFile) ->
             val source = JSONObject(sourceFile.readText())
             val id = source.getString("id")
@@ -31,8 +33,17 @@ internal class PresetGamePatchCombiner(private val filesDir: File) {
                 version = sourceVersion
                 process = sourceProcess
             } else {
-                require(version == sourceVersion && process.equals(sourceProcess, true)) {
-                    "$presetId: patch version or executable differs from another preset"
+                require(process.equals(sourceProcess, true)) { "$presetId: executable differs" }
+                if (version != sourceVersion) {
+                    // Only one crowd profile plus the independent foreground lens-flare patch.
+                    // Native validation still requires exact complete, non-overlapping groups.
+                    require(titleId.equals("PPSA23566", true) && sources.size == 2 &&
+                        version in ufcVersions && sourceVersion in ufcVersions &&
+                        (version == "@ufc6-lensflare-signatures-v1" ||
+                            sourceVersion == "@ufc6-lensflare-signatures-v1")) {
+                        "$presetId: patch version differs from another preset"
+                    }
+                    version = "@ufc6-effects-combined-v1"
                 }
             }
             val mods = source.getJSONArray("mods")

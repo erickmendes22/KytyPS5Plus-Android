@@ -171,11 +171,11 @@ class MainActivity : Activity() {
             addView(label("✦", sizeSp = 25f, bold = true).apply {
                 setTextColor(Color.rgb(64, 188, 255))
             })
-            addView(label("KytyPS5 Plus", sizeSp = 16f, bold = true).apply {
+            addView(label("KytyPS5 Plus", sizeSp = 18f, bold = true).apply {
                 setPadding(6.dp, 0, 0, 0)
             }, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(libraryNav, LinearLayout.LayoutParams(-2, 36.dp).apply { marginEnd = 6.dp })
-            addView(settingsNav, LinearLayout.LayoutParams(-2, 36.dp).apply { marginEnd = 8.dp })
+            addView(libraryNav, LinearLayout.LayoutParams(-2, 40.dp).apply { marginEnd = 6.dp })
+            addView(settingsNav, LinearLayout.LayoutParams(-2, 40.dp).apply { marginEnd = 8.dp })
             addView(nativeStatus)
         }
 
@@ -184,8 +184,11 @@ class MainActivity : Activity() {
             numColumns = GridView.AUTO_FIT
             columnWidth = 220.dp
             stretchMode = GridView.STRETCH_COLUMN_WIDTH
-            verticalSpacing = 6.dp
-            horizontalSpacing = 6.dp
+            verticalSpacing = 8.dp
+            horizontalSpacing = 8.dp
+            addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+                if (bottom - top != oldBottom - oldTop) grid.setAvailableHeight(bottom - top)
+            }
             clipToPadding = true
             selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
         }
@@ -200,14 +203,14 @@ class MainActivity : Activity() {
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                addView(label("Meus jogos", sizeSp = 15f, bold = true),
+                addView(label("Meus jogos", sizeSp = 18f, bold = true),
                     LinearLayout.LayoutParams(0, -2, 1f))
                 addView(dashboardButton("+ Pasta", true) { openFolderPicker() },
-                    LinearLayout.LayoutParams(-2, 36.dp).apply { marginEnd = 6.dp })
+                    LinearLayout.LayoutParams(-2, 40.dp).apply { marginEnd = 6.dp })
                 addView(dashboardButton("↻ Atualizar") { onScanRequested() },
-                    LinearLayout.LayoutParams(-2, 36.dp).apply { marginEnd = 6.dp })
+                    LinearLayout.LayoutParams(-2, 40.dp).apply { marginEnd = 6.dp })
                 addView(dashboardButton("Exportar logs") { openLogExport() },
-                    LinearLayout.LayoutParams(-2, 36.dp))
+                    LinearLayout.LayoutParams(-2, 40.dp))
             }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 5.dp })
             addView(FrameLayout(context).apply {
                 addView(gameGrid, FrameLayout.LayoutParams(-1, -1))
@@ -387,11 +390,11 @@ class MainActivity : Activity() {
     private fun dashboardButton(title: String, highlight: Boolean = false, action: () -> Unit): Button =
         Button(this).apply {
             text = title
-            textSize = 12f
+            textSize = 13f
             minWidth = 0
             minimumWidth = 0
-            minHeight = 36.dp
-            minimumHeight = 36.dp
+            minHeight = 40.dp
+            minimumHeight = 40.dp
             setPadding(8.dp, 0, 8.dp, 0)
             decorateButton(this, highlight)
             setOnClickListener { action() }
@@ -744,7 +747,7 @@ class MainActivity : Activity() {
     private companion object {
         const val REQUEST_PICK_GAMES_FOLDER = 1
         const val REQUEST_EXPORT_LOGS = 4
-        const val COVER_DP = 110
+        const val COVER_DP = 192
     }
 
     private fun label(

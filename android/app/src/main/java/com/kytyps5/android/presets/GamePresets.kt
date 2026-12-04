@@ -48,13 +48,21 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
 
         /** Normalize saved selections including the old extended-only preference. */
         internal fun selectedUfcCrowd(ids: Set<String>): Set<String> =
-            if ("nocrowdprep" in ids) ids + "nocrowd" else ids
+            when {
+                "nocrowdanim" in ids -> ids + "nocrowdprep" + "nocrowd"
+                "nocrowdprep" in ids -> ids + "nocrowd"
+                else -> ids
+            }
 
         /** The extended file already contains the four original sites. */
         internal fun effectivePresetIds(titleId: String, ids: Set<String>): Set<String> {
             if (!titleId.equals("PPSA23566", ignoreCase = true)) return normalizedShadowChoice(titleId, ids)
             val selected = selectedUfcCrowd(ids)
-            return if ("nocrowdprep" in selected) selected - "nocrowd" else selected
+            return when {
+                "nocrowdanim" in selected -> selected - "nocrowdprep" - "nocrowd"
+                "nocrowdprep" in selected -> selected - "nocrowd"
+                else -> selected
+            }
         }
 
         internal fun activePerformancePresets(titleId: String, shipped: List<GamePreset>): List<GamePreset> =

@@ -1,0 +1,23 @@
+{
+  "id": "PPSA23566",
+  "version": "@ufc6-lensflare-signatures-v1",
+  "process": "eboot.bin",
+  "mods": [
+    {
+      "name": "UFC 6 — foreground lens flare",
+      "enabled": true,
+      "memory": [
+        {
+          "offset": "0x075ca672",
+          "off": "80b860080000017512",
+          "on": "80b86008000001eb12"
+        },
+        {
+          "offset": "0x075cb11d",
+          "off": "80b860080000010f85a0000000",
+          "on": "80b8600800000190e9a0000000"
+        }
+      ]
+    }
+  ]
+}

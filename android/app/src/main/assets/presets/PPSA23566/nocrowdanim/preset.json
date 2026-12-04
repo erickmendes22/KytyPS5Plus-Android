@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "nocrowdanim",
+  "name": "Plateia — cortar animação (CPU, experimental)",
+  "description": "Também omite o callback crowdFillAnim. Requer os dois cortes anteriores da plateia; ambos são mantidos ativos. Não altera a animação dos lutadores. Desligue em caso de artefatos ou travamentos; ganho ainda não medido no Android.",
+  "launch": {
+    "gamePatch": "ufc6_crowd_anim_off.json"
+  }
+}

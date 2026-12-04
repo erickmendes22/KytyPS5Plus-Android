@@ -94,12 +94,16 @@ class GameSettingsDialog(
         if (titleId.equals("PPSA23566", ignoreCase = true)) {
             val original = presetSwitches.firstOrNull { it.first.id == "nocrowd" }?.second
             val extra = presetSwitches.firstOrNull { it.first.id == "nocrowdprep" }?.second
+            val anim = presetSwitches.firstOrNull { it.first.id == "nocrowdanim" }?.second
             if (original != null && extra != null) {
                 original.setOnCheckedChangeListener { _, enabled ->
-                    if (!enabled) extra.isChecked = false
+                    if (!enabled) { extra.isChecked = false; anim?.isChecked = false }
                 }
                 extra.setOnCheckedChangeListener { _, enabled ->
-                    if (enabled) original.isChecked = true
+                    if (enabled) original.isChecked = true else anim?.isChecked = false
+                }
+                anim?.setOnCheckedChangeListener { _, enabled ->
+                    if (enabled) { original.isChecked = true; extra.isChecked = true }
                 }
             }
         }
