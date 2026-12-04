@@ -106,7 +106,7 @@ void BindCameraTrace(const Write& write) {
 	std::lock_guard lock(g_camera_trace_mutex);
 	std::memcpy(reinterpret_cast<void*>(address+8), &callback, sizeof(callback));
 	g_camera_trace_address = address;
-	std::printf("[DS_CAMERA940] installed: 1/16 updates, same-context eight-stage raw snapshots; original #939 camera bytes unchanged\n");
+	std::printf("[DS_CAMERA940] installed: 1/16 updates, same-context eight-stage raw snapshots; camera selector certified from #940 live trace\n");
 }
 
 

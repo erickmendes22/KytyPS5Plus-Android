@@ -140,7 +140,7 @@ if len(sys.argv)>1:
             mm[OLD_RADIAL:OLD_RADIAL+len(OFF3)]=branch(OLD_RADIAL,CAM+0x380,len(OFF3))
     # Old #938 contract demonstrably fails in ordinary neutral movement with
     # variable native radius/offset, even though no real collision is present.
-    if len(sys.argv)>2:
+    if len(sys.argv)>2 and sys.argv[2]!='-':
         install('old');dist=[];errors=[]
         for i in range(480):
             t=i*.02;p=(t,math.sin(t),t*.4,1);offset=(.7*math.sin(t*3),.15,.6*math.cos(t*2),0);d=(3,math.sin(t),4,0)
@@ -204,3 +204,82 @@ if len(sys.argv)>1:
         install('new');camera(c)
         assert o.raw==ref.raw and c.raw[8:]==rc.raw[8:],i
     print('PASS: 240 resolved-collision fallback comparisons byte-identical to original camera')
+
+    # #940 live divergence: flag 1 can remain set across an unchanged f0.
+    # Keep the exact prior selector available for a controlled A/B.
+    old940=bytearray(code)
+    old940[0x19f:0x1ac]=bytes.fromhex('80ba98020000000f85b1010000')
+    old940[0x293:0x29b]=bytes.fromhex('c5f85c8ac0000000')
+    old940[0x380:0x396]=b'\x90'*22
+    assert hashlib.sha256(old940).hexdigest()=='6b1fc5d6e6a620ca4f2f6657e11cba9c8e5df036687c406ded3ae2a0c8960b19'
+    # Branch-return wrapper tests the selector without executing unrelated
+    # game interpolation with missing live operands. No fabricated raycasts.
+    start=0x7000100
+    w=bytes.fromhex('41564989fe498b16c5f81082f0000000')
+    mm[start:start+len(w)]=w
+    mm[start+len(w):start+len(w)+5]=branch(start+len(w),CAM+0x140,5)
+    select=C.CFUNCTYPE(C.c_uint8,C.c_void_p)(base+start)
+    def select_install(payload):
+        mm[CAM:CAM+len(payload)]=payload
+        for off,value in [(0x358,1),(0x35d,0),(0x5cf,2)]:
+            mm[CAM+off:CAM+off+5]=bytes([0xb0,value,0x41,0x5e,0xc3])
+    def replay_one(o,c):
+        pivot=vec(c,0x180);eye=vec(o,0xf0);delta=sub(eye,pivot)
+        select_install(old940);assert select(c)==0
+        select_install(code);assert select(c)==2
+        for off,val in [(0x1a4,1),(0x1a8,.25),(0x1b8,2),(0x1bc,.5)]:put(o,off,val)
+        before=o.raw;beforec=c.raw
+        install('new');camera(c)
+        ref=C.create_string_buffer(64);look(addr(ref),F(*eye),F(*pivot))
+        assert o[0x10:0x50]==ref.raw and vec(o,0x100)==eye
+        assert o[0x298]==b'\x01' and o[0xc0:0x100]==before[0xc0:0x100] and c.raw==beforec
+        assert o[0x50:0x60]==before[0x50:0x60] and get(o,0x1a8)==1 and get(o,0x1bc)==2
+        assert finalize(c)==1 and validate(c)==1 and vec(o,0x40)==eye
+        # Any uncertified changed radius with collision flag must fall back.
+        for scale in (.5,1.2):
+            put(o,0xf0,*(x+scale*y for x,y in zip(pivot,delta)))
+            select_install(code);assert select(c)==0
+        put(o,0xf0,*eye)
+        for off,buf,value in [(0x120,c,struct.pack('<f',.1)),(0x304,o,struct.pack('<f',.5)),(0x260,o,b'\x01'),(0x298,o,b'\x02')]:
+            saved=buf[off:off+len(value)];buf[off:off+len(value)]=value
+            select_install(code);assert select(c)==0
+            buf[off:off+len(value)]=saved
+        install('new')
+        return norm(delta),pitch(delta)
+    for i in range(1200):
+        t=i*.02;p=(t,math.sin(t),t*.2,1);d=(3,math.sin(t),4,0)
+        o,c=state(p,(.35,.1,-.1,0),d,4.5,3.2,0xe7)
+        c[0x75]=b'\xb3'
+        struct.pack_into('<Q',c,0x10,1);put(o,0x2f8,2.6767 if i%10==0 else 4.5)
+        orbit(c);o[0x298]=b'\x01'
+        r,a=replay_one(o,c)
+        assert abs(r-min(3,get(o,0x2f8)))<.0002 and abs(a-35)<.005
+    print('PASS: 1200 flag=1 fixed-pose cases; 2400 altered-collision outcomes; 4800 special/invalid guards')
+    # Optional real #940 diagnostic fixture. A third positional argument is
+    # the old #938 cave, fourth the #940 ZIP (use "-" to skip #938).
+    if len(sys.argv)>3:
+        import zipfile,collections
+        with zipfile.ZipFile(sys.argv[3]) as z: capture=z.read('logs/session.log').decode(errors='replace')
+        pattern=re.compile(r'\[DS_CAMERA940\] seq=(\d+) ms=(\d+) ctx=([0-9a-f]+) obj=([0-9a-f]+) mask=([0-9a-f]+) stage=(\d+) data=([0-9a-f]+)')
+        groups=collections.defaultdict(dict)
+        for m in pattern.finditer(capture):
+            seq,ms,ctx,obj,mask,stage,h=m.groups();key=(int(seq),ms,ctx,obj,mask)
+            groups[key][int(stage)]=bytes.fromhex(h)
+        count=0;rs=[];ps=[]
+        for key,st in groups.items():
+            if key[-1]!='ff' or set(st)!=set(range(8)) or any(len(x)!=320 for x in st.values()):continue
+            b=st[3]
+            o=C.create_string_buffer(0x800);c=C.create_string_buffer(0x800)
+            struct.pack_into('<Q',c,0,addr(o));c[0x74:0x78]=b[:4];c[0x18:0x1c]=b[4:8]
+            struct.pack_into('<Q',c,0x10,int(bool(struct.unpack_from('<Q',b,8)[0])))
+            for at,src in [(0x44,16),(0x120,32),(0x160,48),(0x180,64),(0x190,80)]:c[at:at+16]=b[src:src+16]
+            for at,src in [(0x10,96),(0x20,112),(0x30,128),(0x40,144),(0x50,160),(0xb0,176),(0xc0,192),(0xd0,208),(0xe0,224),(0xf0,240),(0x100,256),(0x174,272)]:o[at:at+16]=b[src:src+16]
+            o[0x1d4:0x1dc]=b[288:296]
+            for at,src in [(0x260,296),(0x298,300),(0x2f8,304),(0x304,308),(0x12c,312),(0x2ec,316)]:o[at:at+4]=b[src:src+4]
+            if o[0x12c]!=b'\x00':
+                select_install(old940);prior=select(c);select_install(code);assert prior==select(c)
+                install('new');continue
+            if o[0x298]!=b'\x01' or st[2][240:256]!=b[240:256]:continue
+            r,a=replay_one(o,c);rs.append(r);ps.append(a);count+=1
+        assert count>0
+        print('LIVE REPLAY: %d unchanged collision outputs, radius %.6f..%.6f pitch %.6f..%.6f'%(count,min(rs),max(rs),min(ps),max(ps)))

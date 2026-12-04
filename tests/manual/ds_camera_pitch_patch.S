@@ -77,8 +77,10 @@ select_entry:
  jne slow
  test dword ptr [rdx+0x304],0x7fffffff
  jnz slow
- cmp byte ptr [rdx+0x298],0
- jne slow
+ # Live #940: flag 1 may persist even when the collision output f0 is
+ # unchanged. Admit only 0/1 here, then certify actual post-collision geometry.
+ cmp byte ptr [rdx+0x298],1
+ ja slow
  vmovss xmm1,dword ptr [rip+angle]
  vucomiss xmm1,dword ptr [rdx+0x1d4]
  jp slow
@@ -129,7 +131,8 @@ select_radius:
  mov r9d,1
  jmp check_slope
 old_focus:
- vsubps xmm1,xmm0,xmmword ptr [rdx+0xc0]
+ jmp collision_fallback
+ .fill 3,1,0x90
 check_slope:
  vcmpunordps xmm2,xmm1,xmm1
  vtestps xmm2,xmm2
@@ -186,6 +189,14 @@ slope_min2: .float 0.4723551160563522
 slope_max2: .float 0.5087870007099218
 
 
+.org 0x380,0x90
+collision_fallback:
+ # If the fixed-pose certificate failed and collision state is set, retain
+ # precisely the old slow path. Do not clear flags or rewrite a resolved eye.
+ cmp byte ptr [rdx+0x298],0
+ jne slow
+ vsubps xmm1,xmm0,xmmword ptr [rdx+0xc0]
+ jmp check_slope
 .org 0x500,0x90
 fixed_orbit:
  # Positive finite normal-profile distance only. Unlike #938, values below
