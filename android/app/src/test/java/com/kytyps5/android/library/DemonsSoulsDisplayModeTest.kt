@@ -56,6 +56,14 @@ class DemonsSoulsDisplayModeTest {
                 }
             }
             assertEquals(original, profile.readText())
+            // A real upgrade from an older fog patch must restore the original
+            // atmospheric setting without keeping fog disabled.
+            assertTrue(DemonsSoulsDisplayMode.configure(root, true, fog = true).ok)
+            assertTrue(profile.readText().contains("+fog_enable = false"))
+            val restored = DemonsSoulsDisplayMode.configure(root, true, fog = false)
+            assertTrue(restored.message, restored.ok)
+            assertTrue(profile.readText().contains("+fog_enable = true"))
+            assertFalse(profile.readText().contains("+fog_apply = false"))
         } finally { root.deleteRecursively() }
     }
 

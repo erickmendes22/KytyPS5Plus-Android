@@ -55,8 +55,9 @@ object DemonsSoulsDisplayMode {
     private val particleCuts = listOf(
         Control("showParticle", 0x95d971, "488d051ebfa701", 0x23d9896),
         Control("showParticleModels", 0x95d9f2, "488d05f8b4b701", 0x24d8ef1),
-        Control("fog_enableParticles", 0x95f731, "488d053ef3a901", 0x23fea76),
     )
+    // Recognition only: older versions also disabled fog particles.
+    private val legacyParticleFog = Control("fog_enableParticles", 0x95f731, "488d053ef3a901", 0x23fea76)
     private val fogControls = listOf(
         Control("fog_enable", 0x95f52d, "488d05f35ea901", 0x23f5427),
         Control("fog_apply", 0x95f7b2, "488d05136ab301", 0x24961cc),
@@ -121,16 +122,24 @@ object DemonsSoulsDisplayMode {
         }
 
     private fun knownConfig(original: String, actual: String): Boolean {
-        // Recognize only deterministic managed variants; preserve unknown edits.
-        // A selected group is a fixed point after its managed values have been written.
-        val extra = listOf(fogControls, ambientControls, bloomControls).filter {
-            profileConfig(actual, false, it) == actual
-        }.flatten()
+        // Recognize all deterministic old and new managed profiles, including the
+        // removed atmospheric fog and fog-particle cuts. Never overwrite unknown edits.
+        val extras = listOf(fogControls, ambientControls, bloomControls).filter {
+            runCatching { profileConfig(actual, false, it) == actual }.getOrDefault(false)
+        }
         for (mask in 0 until 64) {
-            if (runCatching {
-                    profileConfig(original, mask and 1 != 0,
-                        selectedControls(mask and 2 != 0, mask and 4 != 0, mask and 8 != 0, mask and 16 != 0, mask and 32 != 0) + extra)
-                }.getOrNull() == actual) return true
+            val particles = mask and 32 != 0
+            val controls = selectedControls(mask and 2 != 0, mask and 4 != 0,
+                mask and 8 != 0, mask and 16 != 0, particles)
+            val variants = if (particles) listOf(controls, controls + legacyParticleFog)
+                else listOf(controls)
+            for (variant in variants) for (extraMask in 0 until (1 shl extras.size)) {
+                val extra = extras.flatMapIndexed { index, group ->
+                    if (extraMask and (1 shl index) != 0) group else emptyList()
+                }
+                if (runCatching { profileConfig(original, mask and 1 != 0, variant + extra) }
+                        .getOrNull() == actual) return true
+            }
         }
         return false
     }

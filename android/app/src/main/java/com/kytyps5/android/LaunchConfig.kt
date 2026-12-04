@@ -100,11 +100,11 @@ object LaunchArgs {
         inlineWaitSubmit: Boolean = true,
         nativeSrtSnapshot: Boolean = true,
         reservePm4: Boolean = true,
-        projectSrt: Boolean = false,
+        projectSrt: Boolean = true,
         scalarReadback: Boolean = false,
         readbackLead: Boolean = true,
         deferCounterGate: Boolean = true,
-        omitEmptyCompute: Boolean = false,
+        omitEmptyCompute: Boolean = true,
         srtBatchCompare: Boolean = true,
     ): Array<String> =
         arrayOf(
@@ -392,6 +392,13 @@ object GpuDriverChoice {
     }
 }
 
+/** These titles have verified guest-side resolution selection. Do not stack host scaling on it. */
+object GameResolutionPolicy {
+    fun usesOwnInternalResolution(titleId: String?): Boolean =
+        titleId.equals("PPSA01341", ignoreCase = true) ||
+            titleId.equals("PPSA23566", ignoreCase = true)
+}
+
 /** Settings a launch actually uses after per-game overrides are applied to the global ones. */
 data class LaunchOptions(
     val resolution: Resolution,
@@ -413,15 +420,19 @@ data class LaunchOptions(
             globalShadowScale: ShadowScale = ShadowScale.NATIVE,
             globalGpuTurbo: Boolean = LauncherSettings.DEFAULT_GPU_TURBO,
             globalHudMode: HudMode = HudMode.COMPACT,
+            titleId: String? = null,
         ) =
             LaunchOptions(
-                resolution = game.resolution ?: globalResolution,
+                resolution = if (GameResolutionPolicy.usesOwnInternalResolution(titleId))
+                    globalResolution else game.resolution ?: globalResolution,
                 hud = game.hud ?: globalHud,
                 hudMode = game.hudMode ?: globalHudMode,
                 touchControls = game.touchControls ?: globalTouch,
                 env = game.envVars,
-                renderScale = game.renderScale ?: globalRenderScale,
-                shadowScale = game.shadowScale ?: globalShadowScale,
+                renderScale = if (GameResolutionPolicy.usesOwnInternalResolution(titleId))
+                    RenderScale.NATIVE else game.renderScale ?: globalRenderScale,
+                shadowScale = if (titleId.equals("PPSA01341", ignoreCase = true))
+                    ShadowScale.NATIVE else game.shadowScale ?: globalShadowScale,
                 gpuTurbo = game.gpuTurbo ?: globalGpuTurbo,
             )
     }

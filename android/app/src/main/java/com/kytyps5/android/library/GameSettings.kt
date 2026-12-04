@@ -58,6 +58,28 @@ data class GameSettings(
     val demonsSoulsLiteLighting: Boolean = false,
     val demonsSoulsLiteGeometry: Boolean = false,
 ) {
+    /** Fixed production profile for PPSA01341, independent of legacy saved switches. */
+    fun forTitle(titleId: String?): GameSettings {
+        if (!titleId.equals("PPSA01341", ignoreCase = true)) return this
+        val lighting = demonsSoulsLiteLighting || dsNoAmbient
+        val post = demonsSoulsLitePostFx || dsNoBloom
+        return copy(
+            resolution = null, renderScale = null, shadowScale = null,
+            demonsSoulsDemoFlow = false, demonsSoulsNexusRoute = false,
+            demonsSoulsSkipPrompts = false, demonsSoulsPcFrameSync = false,
+            demonsSoulsIdleBackoff = false, reservePm4 = true, projectSrt = true,
+            scalarReadback = false, readbackLead = true, deferCounterGate = true,
+            omitEmptyCompute = true, srtBatchCompare = true,
+            demonsSoulsPixelTrace = false, demonsSoulsPerFaceBias = false,
+            demonsSoulsPcDpp = false, demonsSoulsPcMrt = false,
+            demonsSoulsIsolateDepthOccluders = false, demonsSoulsMatrix = 0,
+            demonsSoulsDepthEqualRelax = 0, dsNoFog = false,
+            dsNoAmbient = lighting, demonsSoulsLiteLighting = lighting,
+            dsNoBloom = post, demonsSoulsLitePostFx = post,
+            envVars = envVars.filterNot { it.key.startsWith("KYTY_DS_", ignoreCase = true) },
+        )
+    }
+
     fun toJson(): String = JSONObject()
         .put("resolution", resolution?.storageValue ?: JSONObject.NULL)
         .put("renderScale", renderScale?.storageValue ?: JSONObject.NULL)

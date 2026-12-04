@@ -39,43 +39,42 @@ class PerformanceHud(context: Context) {
     @Volatile
     private var framesAtMs = 0L
 
-    private val title = TextView(context).apply {
-        text = "●  KYTY  /  LIVE"
-        textSize = 9f
-        letterSpacing = 0.13f
-        setTextColor(Color.rgb(113, 219, 255))
-        setTypeface(typeface, Typeface.BOLD)
-    }
     private val measurements = TextView(context).apply {
         typeface = Typeface.MONOSPACE
-        textSize = 11f
+        textSize = 10f
         setTextColor(Color.WHITE)
         includeFontPadding = false
-        setLineSpacing(1f * resources.displayMetrics.density, 1f)
-        text = HudFormatter.lines(HudSample(), mode).joinToString("\n")
+        setLineSpacing(0f, 1f)
+        maxWidth = (resources.displayMetrics.widthPixels * 0.52f).toInt()
+        text = displayLines(HudSample(), mode)
     }
     val view: LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.START
         val d = resources.displayMetrics.density
-        val horizontal = (10 * d).toInt()
-        val vertical = (7 * d).toInt()
+        val horizontal = (6 * d).toInt()
+        val vertical = (3 * d).toInt()
         setPadding(horizontal, vertical, horizontal, vertical)
         background = GradientDrawable().apply {
-            setColor(Color.argb(220, 12, 27, 48))
-            cornerRadius = 11f * d
-            setStroke((1 * d).coerceAtLeast(1f).toInt(), Color.argb(205, 54, 160, 224))
+            setColor(Color.argb(165, 8, 16, 26))
+            cornerRadius = 6f * d
         }
-        addView(title)
         addView(measurements)
+        isClickable = false
+        isFocusable = false
+    }
+
+    private fun displayLines(sample: HudSample, activeMode: HudMode): String {
+        val lines = HudFormatter.lines(sample, activeMode)
+        return if (activeMode == HudMode.FULL) lines.chunked(4).joinToString("\n") { it.joinToString(" · ") }
+            else lines.joinToString(" · ")
     }
 
     /** Changes the visual density without restarting the GPU or the emulator. */
     fun setMode(next: HudMode) {
         mode = next
         main.post {
-            title.visibility = if (next == HudMode.MINIMAL) android.view.View.GONE else android.view.View.VISIBLE
-            measurements.textSize = if (next == HudMode.MINIMAL) 17f else 11f
+            measurements.textSize = if (next == HudMode.MINIMAL) 12f else 10f
         }
     }
 
@@ -97,7 +96,7 @@ class PerformanceHud(context: Context) {
             handler.post(object : Runnable {
                 override fun run() {
                     val activeMode = mode
-                    val lines = HudFormatter.lines(sample(activeMode), activeMode).joinToString("\n")
+                    val lines = displayLines(sample(activeMode), activeMode)
                     main.post { if (mode == activeMode) measurements.text = lines }
                     handler.postDelayed(this, INTERVAL_MS)
                 }

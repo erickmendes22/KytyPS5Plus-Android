@@ -38,6 +38,12 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
             selected: Set<String>,
             previous: Set<String> = emptySet(),
         ): Set<String> {
+            if (titleId.equals("PPSA23566", ignoreCase = true)) {
+                val variants = selected.intersect(setOf("nocrowd", "nocrowdprep"))
+                if (variants.size <= 1) return selected
+                val keep = (variants - previous).singleOrNull() ?: "nocrowd"
+                return selected - (variants - keep)
+            }
             if (!titleId.equals("PPSA02721", ignoreCase = true)) return selected
             val variants = selected.intersect(setOf("shadow50", "shadow25"))
             if (variants.size <= 1) return selected

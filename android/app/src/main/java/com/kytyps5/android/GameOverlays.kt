@@ -15,6 +15,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.kytyps5.android.hud.PerformanceHud
 import com.kytyps5.android.hud.HudMode
+import com.kytyps5.android.hud.HudPlacement
+import com.kytyps5.android.input.ControlBox
+import com.kytyps5.android.input.OverlayGeometry
 import com.kytyps5.android.input.ControllerEditor
 import com.kytyps5.android.input.GamepadBridge
 import com.kytyps5.android.input.OverlayProfileStore
@@ -40,7 +43,10 @@ class GameOverlays(
     private val bridge = GamepadBridge(SdlPadSink)
     private val store = OverlayProfileStore(File(activity.filesDir, OverlayProfileStore.DIRECTORY_NAME))
     private val controller = TouchControllerView(activity) { bridge.update(it) }
-    private val editor = ControllerEditor(activity, controller, store, gamePath) { menuButton.visibility = View.VISIBLE }
+    private val editor = ControllerEditor(activity, controller, store, gamePath) {
+        menuButton.visibility = View.VISIBLE
+        updateHudPosition()
+    }
     private val performanceHud = PerformanceHud(activity)
     private var hudWanted = hud
     private var mode = hudMode
@@ -61,12 +67,8 @@ class GameOverlays(
 
     val root: View = FrameLayout(activity).apply {
         addView(controller, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        // Top-left corner just below L2/L1: game titles and HUDs are usually centred at the top.
-        addView(performanceHud.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
-            val metrics = activity.resources.displayMetrics
-            topMargin = (minOf(metrics.widthPixels, metrics.heightPixels) * HUD_TOP_FRACTION).toInt()
-            leftMargin = 12.dp
-        })
+        addView(performanceHud.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.LEFT))
         addView(editor.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
             topMargin = 8.dp
         })
@@ -80,7 +82,32 @@ class GameOverlays(
         performanceHud.setMode(mode)
         controller.layout = store.load(gamePath).layout
         setControllerVisible(touchControls && !hasPhysicalGamepad())
-        performanceHud.view.visibility = if (hudWanted) View.VISIBLE else View.GONE
+        performanceHud.view.visibility = if (hudWanted) View.INVISIBLE else View.GONE
+        root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateHudPosition() }
+        performanceHud.view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateHudPosition() }
+        root.post { updateHudPosition() }
+    }
+
+    private fun updateHudPosition() {
+        val hudView = performanceHud.view
+        if (!hudWanted) { hudView.visibility = View.GONE; return }
+        if (editor.isOpen || root.width <= 0 || root.height <= 0) {
+            hudView.visibility = View.INVISIBLE
+            return
+        }
+        val obstacles = if (controller.visibility == View.VISIBLE)
+            OverlayGeometry.boxes(controller.layout, root.width.toFloat(), root.height.toFloat()).values.toMutableList()
+        else mutableListOf<ControlBox>()
+        if (menuButton.visibility == View.VISIBLE) obstacles += ControlBox(
+            root.width / 2f, root.height - 26.dp.toFloat(), 40.dp.toFloat(), 40.dp.toFloat())
+        val position = HudPlacement.find(root.width, root.height, hudView.measuredWidth,
+            hudView.measuredHeight, obstacles, 5.dp)
+        if (position == null) { hudView.visibility = View.INVISIBLE; return }
+        // Translation leaves the wrap-content measurement independent of the chosen
+        // position. Updating margins would shrink the HUD and trigger layout churn.
+        hudView.translationX = position.x.toFloat()
+        hudView.translationY = position.y.toFloat()
+        hudView.visibility = View.VISIBLE
     }
 
     fun onResume() {
@@ -99,12 +126,14 @@ class GameOverlays(
         controller.visibility = if (visible) View.VISIBLE else View.GONE
         // Once SDL knows the virtual pad it stays connected; hiding only stops input.
         if (visible) KytyVirtualPad.setWanted(true)
+        root.post { updateHudPosition() }
     }
 
     private fun setHudVisible(visible: Boolean) {
         hudWanted = visible
-        performanceHud.view.visibility = if (visible) View.VISIBLE else View.GONE
+        performanceHud.view.visibility = if (visible) View.INVISIBLE else View.GONE
         if (visible) performanceHud.start() else performanceHud.stop()
+        root.post { updateHudPosition() }
     }
 
     /** Right-side in-game panel matching the landscape launcher's aesthetic. */
@@ -173,6 +202,7 @@ class GameOverlays(
             setControllerVisible(true)
             menuButton.visibility = View.GONE
             editor.open()
+            updateHudPosition()
             dialog.dismiss()
         }
         action(if (hudWanted) "Hide performance HUD" else "Show performance HUD") {
@@ -233,6 +263,5 @@ class GameOverlays(
         const val MENU_EDIT = 2
         const val MENU_HUD = 3
         const val MENU_EXIT = 4
-        const val HUD_TOP_FRACTION = 0.13f
     }
 }

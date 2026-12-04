@@ -60,7 +60,6 @@ object DemonsSoulsFirstBootPatch {
         Site("Desativar passes de partículas 2", 0xa98297L, 16, "80b870080000010f859c010000488d05", 0, hexBytes("803d3261990101")),
         Site("Desativar passes de partículas 3", 0xa9af85L, 16, "80bb70080000010f85820a00004489c0", 0, hexBytes("803d4434990101")),
         Site("Desativar passes de partículas 4", 0xa9c7f5L, 16, "80b870080000010f858501000080b882", 0, hexBytes("803dd41b990101")),
-        Site("Partículas na neblina 9949f6", 0x9949f6L, 16, "80b8e4080000010f85aa05000080b8e0", 0, hexBytes("803dd399a90101")),
     )
 
     private val resolutionData = listOf(

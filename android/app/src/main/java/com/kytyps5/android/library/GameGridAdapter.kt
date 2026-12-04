@@ -16,7 +16,7 @@ import android.widget.TextView
 import com.kytyps5.android.GameEntry
 import com.kytyps5.android.GameLibrary
 
-/** Horizontal landscape cards based on the approved Daedalus-style launcher mockup. */
+/** Dense landscape cards: several complete games per row, with direct play/settings actions. */
 class GameGridAdapter(
     private val context: Context,
     private val covers: CoverLoader,
@@ -74,14 +74,14 @@ class GameGridAdapter(
                 ellipsize = TextUtils.TruncateAt.END
             }
         val cover = ImageView(context).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
+            scaleType = ImageView.ScaleType.FIT_CENTER
             background = rounded(Color.rgb(20, 57, 105), 12)
         }
         val placeholder = text("", 30f, Color.rgb(154, 213, 250), true).apply {
             gravity = Gravity.CENTER
             background = rounded(Color.rgb(24, 53, 107), 12)
         }
-        val badge = text("PS5", 10f, Color.rgb(147, 210, 249), true)
+        val badge = text("PS5", 10f, Color.rgb(147, 210, 249), true).apply { visibility = View.GONE }
         val image = FrameLayout(context).apply {
             addView(cover, FrameLayout.LayoutParams(-1, -1))
             addView(placeholder, FrameLayout.LayoutParams(-1, -1))
@@ -89,9 +89,9 @@ class GameGridAdapter(
                 setMargins(8.dp, 7.dp, 8.dp, 0)
             })
         }
-        val name = text("", 17f, Color.WHITE, true)
-        val sub = text("", 11f, Color.rgb(159, 178, 203))
-        val play = text("▶  Jogar agora", 12f, Color.WHITE, true).apply {
+        val name = text("", 13f, Color.WHITE, true)
+        val sub = text("", 10f, Color.rgb(159, 178, 203))
+        val play = text("▶ Jogar", 11f, Color.WHITE, true).apply {
             background = rounded(Color.rgb(39, 124, 206), 11)
             gravity = Gravity.CENTER
             minHeight = 40.dp
@@ -99,11 +99,11 @@ class GameGridAdapter(
         val gear = text("⚙", 19f, Color.rgb(174, 210, 238)).apply {
             background = rounded(Color.rgb(25, 45, 69), 11, Color.rgb(51, 78, 108))
             gravity = Gravity.CENTER
-            contentDescription = "Game settings"
+            contentDescription = "Configurações do jogo"
         }
         val info = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(10.dp, 12.dp, 9.dp, 10.dp)
+            setPadding(7.dp, 5.dp, 6.dp, 5.dp)
             addView(name)
             addView(sub)
             addView(android.widget.Space(context), LinearLayout.LayoutParams(1.dp, 0, 1f))
@@ -115,10 +115,10 @@ class GameGridAdapter(
         }
         return LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            minimumHeight = 150.dp
+            minimumHeight = 108.dp
             background = rounded(Color.rgb(17, 31, 53), 15, Color.rgb(39, 64, 94))
-            addView(image, LinearLayout.LayoutParams(0, 150.dp, 0.49f))
-            addView(info, LinearLayout.LayoutParams(0, 150.dp, 0.51f))
+            addView(image, LinearLayout.LayoutParams(90.dp, 108.dp))
+            addView(info, LinearLayout.LayoutParams(0, 108.dp, 1f))
             tag = Holder(cover, placeholder, name, sub, badge, play, gear)
         }
     }

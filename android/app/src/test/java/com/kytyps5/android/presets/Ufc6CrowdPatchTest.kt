@@ -9,6 +9,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class Ufc6CrowdPatchTest {
+    @Test fun extendedCrowdPreparationHasExactAdditionalBranchesAndExclusiveModes() {
+        val presets = GamePresets.activePerformancePresets("PPSA23566", catalog.forTitle("PPSA23566"))
+        val old = presets.single { it.id == "nocrowd" }
+        val extended = presets.single { it.id == "nocrowdprep" }
+        fun patch(preset: GamePreset) = JSONObject(String(catalog.launchFileBytes(
+            preset, requireNotNull(preset.launch.gamePatch)), Charsets.UTF_8))
+        val legacy = patch(old).getJSONArray("mods").getJSONObject(0).getJSONArray("memory")
+        val json = patch(extended)
+        assertEquals("@ufc6-crowd-signatures-v2", json.getString("version"))
+        assertEquals("PPSA23566", json.getString("id"))
+        val writes = json.getJSONArray("mods").getJSONObject(0).getJSONArray("memory")
+        assertEquals(6, writes.length())
+        for (i in 0 until 4) assertEquals(legacy.getJSONObject(i).toString(), writes.getJSONObject(i).toString())
+        assertEquals("0x04a65fde", writes.getJSONObject(4).getString("offset"))
+        assertEquals("8b838462000085c00f8491060000", writes.getJSONObject(4).getString("off"))
+        assertEquals("8b838462000085c090e991060000", writes.getJSONObject(4).getString("on"))
+        assertEquals("0x04a6d4ec", writes.getJSONObject(5).getString("offset"))
+        assertEquals("0fb7496a668548507409488b7828e901774900c3", writes.getJSONObject(5).getString("off"))
+        assertEquals("0fb7496a66854850eb09488b7828e901774900c3", writes.getJSONObject(5).getString("on"))
+        val both = setOf("nocrowd", "nocrowdprep")
+        assertEquals(setOf("nocrowdprep"), GamePresets.normalizedShadowChoice("PPSA23566", both, setOf("nocrowd")))
+        assertEquals(setOf("nocrowd"), GamePresets.normalizedShadowChoice("PPSA23566", both, setOf("nocrowdprep")))
+        assertEquals(setOf("nocrowd"), GamePresets.normalizedShadowChoice("PPSA23566", both))
+    }
+
     private val root = File("src/main/assets/presets")
     private val catalog = PresetCatalog(DirectoryPresetSource(root))
 

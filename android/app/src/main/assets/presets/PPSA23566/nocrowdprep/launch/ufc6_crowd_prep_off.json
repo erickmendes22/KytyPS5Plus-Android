@@ -1,0 +1,43 @@
+{
+  "id": "PPSA23566",
+  "version": "@ufc6-crowd-signatures-v2",
+  "process": "eboot.bin",
+  "mods": [
+    {
+      "name": "UFC 6 - plateia: quatro trabalhos gráficos e dois de preparação",
+      "enabled": true,
+      "memory": [
+        {
+          "offset": "0x04a634ce",
+          "off": "83bf180e0000000f8447030000",
+          "on": "83bf180e00000090e947030000"
+        },
+        {
+          "offset": "0x04a63e94",
+          "off": "83bf180e0000000f8453010000",
+          "on": "83bf180e00000090e953010000"
+        },
+        {
+          "offset": "0x04a642a5",
+          "off": "83bf180e0000000f84ab010000",
+          "on": "83bf180e00000090e9ab010000"
+        },
+        {
+          "offset": "0x04a65da5",
+          "off": "83bf180e0000000f84a0010000",
+          "on": "83bf180e00000090e9a0010000"
+        },
+        {
+          "offset": "0x04a65fde",
+          "off": "8b838462000085c00f8491060000",
+          "on": "8b838462000085c090e991060000"
+        },
+        {
+          "offset": "0x04a6d4ec",
+          "off": "0fb7496a668548507409488b7828e901774900c3",
+          "on": "0fb7496a66854850eb09488b7828e901774900c3"
+        }
+      ]
+    }
+  ]
+}
