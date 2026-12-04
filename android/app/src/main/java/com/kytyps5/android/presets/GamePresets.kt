@@ -31,6 +31,10 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
 
     companion object {
         private const val TAG = "KytyPresets"
+        // PPSA01341's two former launch-only presets are now mandatory in
+        // LaunchArgs, not user-selected game patches. Retain manifests only
+        // as historical evidence; never expose or reconcile them as enabled.
+        private val fixedDsPresets = setOf("exterior64", "srtordered")
 
         /** One CSM size at a time; prefer the newly selected choice. */
         internal fun normalizedShadowChoice(
@@ -57,6 +61,7 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
 
         /** The extended file already contains the four original sites. */
         internal fun effectivePresetIds(titleId: String, ids: Set<String>): Set<String> {
+            if (titleId.equals("PPSA01341", ignoreCase = true)) return ids - fixedDsPresets
             if (!titleId.equals("PPSA23566", ignoreCase = true)) return normalizedShadowChoice(titleId, ids)
             val selected = selectedUfcCrowd(ids)
             return if ("nocrowdprep" in selected) selected - "nocrowd" else selected
@@ -65,6 +70,7 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
         internal fun activePerformancePresets(titleId: String, shipped: List<GamePreset>): List<GamePreset> =
             shipped.asSequence()
                 .filterNot { it.id.startsWith("res") ||
+                    (titleId.equals("PPSA01341", ignoreCase = true) && it.id in fixedDsPresets) ||
                     (titleId.equals("PPSA24156", ignoreCase = true) && it.id == "native720") ||
                     (titleId.equals("PPSA23566", ignoreCase = true) &&
                         it.id in setOf("nocrowdanim", "nofgflare", "timeline")) }
@@ -84,13 +90,14 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
     fun isEnabled(preset: GamePreset): Boolean =
         preset.id in if (preset.titleId.equals("PPSA23566", ignoreCase = true))
             selectedUfcCrowd(settings.enabledPresets(preset.titleId))
-        else normalizedShadowChoice(preset.titleId, settings.enabledPresets(preset.titleId))
+        else effectivePresetIds(preset.titleId, settings.enabledPresets(preset.titleId))
 
     /** Stores the choice for [titleId] and brings its folders in line right away. */
     fun setEnabled(titleId: String, enabledIds: Set<String>) {
         val previous = settings.enabledPresets(titleId)
         val stored = if (titleId.equals("PPSA23566", ignoreCase = true))
-            selectedUfcCrowd(enabledIds) else normalizedShadowChoice(titleId, enabledIds, previous)
+            selectedUfcCrowd(enabledIds) else if (titleId.equals("PPSA01341", ignoreCase = true))
+            effectivePresetIds(titleId, enabledIds) else normalizedShadowChoice(titleId, enabledIds, previous)
         settings.setEnabledPresets(titleId, stored)
         reconcile(titleId)
     }

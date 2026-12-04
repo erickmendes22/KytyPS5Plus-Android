@@ -39,6 +39,8 @@ class ProductionProfileTest {
         KYTY_DS_LOOKUP_FAST=1
         KYTY_BIND_MEMO=11
         KYTY_DS_IDLE_MIN32=1
+        KYTY_DS_IDLE_MIN=64
+        KYTY_DS_SRT_ORDERED_FLAT=1
         KYTY_DS_SUBMIT_BATCH=1
         KYTY_DS_INLINE_WAIT_SUBMIT=1
         KYTY_CPU_PLACE=17
@@ -71,7 +73,7 @@ class ProductionProfileTest {
         KYTY_DS_RAY_SOURCE_HISTORY=0
     """.trimIndent().lines()
 
-    @Test fun completeActualLaunchMatchesAll58RecordedEnvironmentValues() {
+    @Test fun completeActualLaunchMatchesAll60RecordedEnvironmentValues() {
         val saved = GameSettings(resolution = Resolution.HD_720, gpuTurbo = false,
             demonsSouls720p = true, demonsSouls1080p = true, demonsSoulsNexusRoute = true,
             reservePm4 = true, projectSrt = true, scalarReadback = false, readbackLead = true,
@@ -88,17 +90,19 @@ class ProductionProfileTest {
             envVars = listOf(EnvVar("KYTY_DS_IDLE_BACKOFF","0"),
                 EnvVar("KYTY_DS_SCALAR_READBACK","1"), EnvVar("KYTY_DS_SUBMIT_BATCH","0"),
                 EnvVar("KYTY_BIND_MEMO","0"), EnvVar("KYTY_DS_IDLE_MIN32","0"),
+                EnvVar("KYTY_DS_IDLE_MIN","1"), EnvVar("KYTY_DS_SRT_ORDERED_FLAT","0"),
                 EnvVar("KYTY_DS_LOOKUP_FAST","0"), EnvVar("KYTY_SRT_MEMO","0"),
                 EnvVar("KYTY_DS_CUSTOM_OPTION","1"),
                 EnvVar("TU_DEBUG","sysmem")))
         for (old in listOf(saved, broken, GameSettings.DEFAULT)) {
             val ds = old.forTitle("PPSA01341")
-            val options = LaunchOptions.resolve(Resolution.FULL_HD_1080, true, true, ds,
+            val options = LaunchOptions.resolve(Resolution.FULL_HD_1080, true, true, old,
                 globalRenderScale = RenderScale.THIRD, globalShadowScale = ShadowScale.MATCH_RENDER,
                 globalGpuTurbo = true, titleId = "PPSA01341")
-            val args = LaunchArgs.forSettings("/g", "PPSA01341", options, ds, "/driver").toList()
+            assertFalse(options.env.any { it.key in setOf("KYTY_DS_IDLE_MIN", "KYTY_DS_SRT_ORDERED_FLAT") })
+            val args = LaunchArgs.forSettings("/g", "PPSA01341", options, old, "/driver").toList()
             val env = args.indices.filter { args[it] == "--env" }.map { args[it+1] }
-            assertEquals(58, expectedEnv.size)
+            assertEquals(60, expectedEnv.size)
             assertEquals(expectedEnv, env)
             assertEquals(env.size, env.map { it.substringBefore('=') }.toSet().size)
             val other = args.filterIndexed { i,v -> v != "--env" && (i == 0 || args[i-1] != "--env") }

@@ -325,6 +325,8 @@ class LaunchArgsTest {
             assertEquals(1, env.count { it == "KYTY_DS_LOOKUP_FAST=1" })
             assertEquals(1, env.count { it == "KYTY_BIND_MEMO=11" })
             assertEquals(1, env.count { it == "KYTY_DS_IDLE_MIN32=1" })
+            assertEquals(listOf("KYTY_DS_IDLE_MIN=64"), env.filter { it.startsWith("KYTY_DS_IDLE_MIN=") })
+            assertEquals(listOf("KYTY_DS_SRT_ORDERED_FLAT=1"), env.filter { it.startsWith("KYTY_DS_SRT_ORDERED_FLAT=") })
             assertEquals(1, env.count { it == "KYTY_DS_SUBMIT_BATCH=1" })
             assertEquals(1, env.count { it == "KYTY_DS_INLINE_WAIT_SUBMIT=1" })
             assertEquals(1, env.count { it == "KYTY_CPU_PLACE=17" })

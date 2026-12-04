@@ -20,6 +20,30 @@ class GlobalRenderScalePresetsTest {
         }
     }
 
+    @Test fun demonsSoulsCpuPresetsNeverAppearOrOverrideFixedLaunch() {
+        val ids = setOf("exterior64", "srtordered")
+        for (title in listOf("PPSA01341", "ppsa01341")) {
+            val shipped = catalog.forTitle("PPSA01341")
+            assertEquals(ids, shipped.map { it.id }.toSet())
+            assertTrue(GamePresets.activePerformancePresets(title, shipped).isEmpty())
+            for (selected in listOf(emptySet<String>(), setOf("exterior64"), setOf("srtordered"), ids)) {
+                val enabled = GamePresets.effectivePresetIds(title, selected)
+                assertTrue(enabled.isEmpty())
+                val active = GamePresets.activePerformancePresets(title, shipped).filter { it.id in enabled }
+                val plan = PresetLaunchArgs.plan(active.map {
+                    PresetLaunchArgs.Resolved(it.id, it.launch, null)
+                })
+                val args = com.kytyps5.android.LaunchArgs.forGame("/g",
+                    com.kytyps5.android.Resolution.HD_720, titleId = title)
+                val actual = PresetLaunchArgs.apply(args, plan)
+                assertTrue(plan.isEmpty)
+                assertEquals(listOf("KYTY_DS_IDLE_MIN=64"), actual.filter { it.startsWith("KYTY_DS_IDLE_MIN=") })
+                assertEquals(listOf("KYTY_DS_SRT_ORDERED_FLAT=1"), actual.filter { it.startsWith("KYTY_DS_SRT_ORDERED_FLAT=") })
+            }
+        }
+        assertEquals(ids, GamePresets.effectivePresetIds("PPSA23566", ids))
+    }
+
     @Test fun independentCompatibilityAndEffectPresetsRemainAvailable() {
         val sh = GamePresets.activePerformancePresets("PPSA10112", catalog.forTitle("PPSA10112"))
         assertTrue(sh.any { it.id == "nort" })

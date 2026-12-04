@@ -170,6 +170,8 @@ data class GameSettings(
             "KYTY_DS_LOOKUP_FAST",
             "KYTY_BIND_MEMO",
             "KYTY_DS_IDLE_MIN32",
+            "KYTY_DS_IDLE_MIN",
+            "KYTY_DS_SRT_ORDERED_FLAT",
             "KYTY_DS_SUBMIT_BATCH",
             "KYTY_DS_INLINE_WAIT_SUBMIT",
             "KYTY_CPU_PLACE",

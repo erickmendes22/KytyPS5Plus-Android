@@ -319,6 +319,11 @@ object LaunchArgs {
                     // Coalesce only opportunistic GPU-idle submits and already queued
                     // driver entries; do not change any mandatory waits or barriers.
                     "--env", "KYTY_DS_IDLE_MIN32=1",
+                    // Both formerly optional CPU/emulation presets were enabled
+                    // in the measured #941/#942 launches. Keep their exact values
+                    // unconditionally, with no launcher switch or duplicate env.
+                    "--env", "KYTY_DS_IDLE_MIN=64",
+                    "--env", "KYTY_DS_SRT_ORDERED_FLAT=1",
                     "--env", "KYTY_DS_SUBMIT_BATCH=1",
                     // Avoid a worker handoff only for an immediate wait and an idle submit queue.
                     "--env", "KYTY_DS_INLINE_WAIT_SUBMIT=" + if (inlineWaitSubmit) "1" else "0",
@@ -469,7 +474,7 @@ data class LaunchOptions(
                 hud = game.hud ?: globalHud,
                 hudMode = game.hudMode ?: globalHudMode,
                 touchControls = game.touchControls ?: globalTouch,
-                env = game.envVars,
+                env = game.forTitle(titleId).envVars,
                 renderScale = if (GameResolutionPolicy.usesOwnInternalResolution(titleId))
                     RenderScale.NATIVE else game.renderScale ?: globalRenderScale,
                 shadowScale = if (titleId.equals("PPSA01341", ignoreCase = true))
