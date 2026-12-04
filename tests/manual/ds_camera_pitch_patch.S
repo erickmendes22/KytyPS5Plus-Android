@@ -3,9 +3,6 @@
 _start:
  # Original 18db5e: desired eye minus the actual look-at target.
  vsubps xmm2,xmm1,xmm0
- # Read-only radius for native sphere solver. xmm15 is otherwise unused
- # in the entire leaf routine 18db30..18de14.
- vmovss xmm15,dword ptr [rax+0x17c]
  # Do not touch the special camera, lock-on, transition or vertical input.
  test byte ptr [rdi+0x75],2
  jz orbit_done
@@ -46,14 +43,14 @@ _start:
  jb orbit_done
  vucomiss xmm6,dword ptr [rip+max_h2]
  ja orbit_done
- # Preserve XZ azimuth. Native 18db30 normalizes, computes radius and writes
- # f0, then 18de20 applies the original collision solver to that desired eye.
+ # Normal mode: construct only the output eye f0 from the original yaw
+ # and native subject pivot. No writes to e0, c0, d0 or scalar radii.
+ jmp fixed_orbit
+pitch_only:
+ # Retain #936 behavior if the pivot or radius is not eligible.
  vsqrtss xmm6,xmm6,xmm6
  vmulss xmm6,xmm6,dword ptr [rip+tan_angle]
  vinsertps xmm2,xmm2,xmm6,0x10
- # Preserve all native target/history fields. Only cap the radius when the
- # native focus is strictly inside the smaller sphere, with a margin.
- jmp cap_desired
 orbit_done:
  vmovss xmm1,dword ptr [rdx+0xc]
  jmp orbit_tail
@@ -67,7 +64,7 @@ max_h2: .float 100000000.0
 select_entry:
  # Original branch at 18f106; f0 has already been copied to stack.
  cmp byte ptr [rdx+0x12c],0
- jne use_native_target
+ jne original_direct
  test byte ptr [r14+0x75],2
  jz slow
  test byte ptr [r14+0x74],8
@@ -88,9 +85,52 @@ select_entry:
  ja slow
  vucomiss xmm1,dword ptr [rdx+0x1d8]
  jb slow
- # Certify that the already collision-processed f0 is really at 35 degrees
- # around the actual c0 focus. Do not override a shortened/off-axis pose.
+ # Only select our fixed eye if it is still on the requested sphere after
+ # the original collision solver. Otherwise retain the #936 selector.
+ xor r9d,r9d
+ vmovss xmm2,dword ptr [rdx+0x17c]
+ vucomiss xmm2,dword ptr [rip+min_radius]
+ jb old_focus
+ vucomiss xmm2,dword ptr [rip+max_radius]
+ ja old_focus
+ vmovups xmm1,xmmword ptr [r14+0x180]
+ vsubps xmm2,xmm1,xmmword ptr [rdx+0xc0]
+ vextractps eax,xmm2,3
+ test eax,0x7fffffff
+ jnz old_focus
+ vdpps xmm2,xmm2,xmm2,0x71
+ vucomiss xmm2,dword ptr [rip+max_offset2]
+ jp old_focus
+ ja old_focus
+ vsubps xmm1,xmm0,xmm1
+ # Keep the native preemptive collision sample, but not the interpolated
+ # radial state +174 (which includes earlier camera outputs).
+ vmovss xmm4,dword ptr [rip+fixed_radius]
+ cmp qword ptr [r14+0x10],0
+ je select_radius
+ test byte ptr [r14+0x74],0x20
+ jz select_radius
+ vmovss xmm5,dword ptr [rdx+0x2f8]
+ vxorps xmm6,xmm6,xmm6
+ vucomiss xmm5,xmm6
+ jp old_focus
+ jb select_radius
+ vucomiss xmm5,dword ptr [rip+min_radius]
+ jb old_focus
+ vminss xmm4,xmm4,xmm5
+select_radius:
+ vmulss xmm4,xmm4,xmm4
+ vdpps xmm2,xmm1,xmm1,0x71
+ vsubss xmm2,xmm2,xmm4
+ vandps xmm2,xmm2,xmmword ptr [rip+abs_mask]
+ vucomiss xmm2,dword ptr [rip+radius2_tolerance]
+ jp old_focus
+ ja old_focus
+ mov r9d,1
+ jmp check_slope
+old_focus:
  vsubps xmm1,xmm0,xmmword ptr [rdx+0xc0]
+check_slope:
  vcmpunordps xmm2,xmm1,xmm1
  vtestps xmm2,xmm2
  jnz slow
@@ -135,6 +175,9 @@ clamp_first:
  # complete look-at matrix from f0 and c0, stores the same eye in +100,
  # and proceeds with the remaining original collision and transition code.
 use_native_target:
+ test r9d,r9d
+ jnz fixed_view
+original_direct:
  jmp select_direct
 slow:
  jmp select_tail
@@ -142,72 +185,73 @@ slow:
 slope_min2: .float 0.4723551160563522
 slope_max2: .float 0.5087870007099218
 
-.org 0x300,0x90
-cap_desired:
- # The native solver uses ctx+160 minus ctx+180 for the offset.
- # If the offset is not small enough, retain the native radius.
- vucomiss xmm15,dword ptr [rip+radius]
- jbe orbit_done
- vucomiss xmm15,dword ptr [rip+max_radius]
- ja orbit_done
- vmovups xmm7,xmmword ptr [rdi+0x160]
- vsubps xmm7,xmm7,xmmword ptr [rdi+0x180]
+
+.org 0x500,0x90
+fixed_orbit:
+ # Positive finite normal-profile distance only. Unlike #938, values below
+ # 3 do not change the requested distance (collision is solved afterwards).
+ vmovss xmm7,dword ptr [rax+0x17c]
+ vucomiss xmm7,dword ptr [rip+min_radius]
+ jb pitch_only
+ vucomiss xmm7,dword ptr [rip+max_radius]
+ ja pitch_only
+ vmovups xmm5,xmmword ptr [rdi+0x180]
+ vsubps xmm7,xmm5,xmm0
  vextractps r8d,xmm7,3
  test r8d,0x7fffffff
- jnz orbit_done
- vdpps xmm8,xmm7,xmm7,0x71
- vucomiss xmm8,dword ptr [rip+offset_max2]
- jp orbit_done
- ja orbit_done
- vmovss xmm15,dword ptr [rip+radius]
- jmp orbit_done
-.org 0x380,0x90
-.global radial_entry
-radial_entry:
- # Original radial read (18fa5d). Preserve its inputs and original fields;
- # never feed a modified radius back into the next frame's state.
- vmovss xmm1,dword ptr [rax+0x174]
- test byte ptr [r14+0x75],2
- jz radial_done
- test byte ptr [r14+0x74],8
- jnz radial_done
- test dword ptr [r14+0x120],0x7fffffff
- jnz radial_done
- cmp byte ptr [rax+0x12c],0
- jne radial_done
- cmp byte ptr [rax+0x260],0
- jne radial_done
- cmp word ptr [rax+0x262],0
- jne radial_done
- test dword ptr [rax+0x304],0x7fffffff
- jnz radial_done
- cmp byte ptr [rax+0x298],0
- jne radial_done
- vmovss xmm7,dword ptr [rip+angle]
- vucomiss xmm7,dword ptr [rax+0x1d4]
- jp radial_done
- ja radial_done
- vucomiss xmm7,dword ptr [rax+0x1d8]
- jb radial_done
- vucomiss xmm1,dword ptr [rip+radius]
- jbe radial_done
- vucomiss xmm1,dword ptr [rip+max_radius]
- ja radial_done
- vmovups xmm7,xmmword ptr [r14+0x160]
- vsubps xmm7,xmm7,xmmword ptr [r14+0x180]
- vextractps ecx,xmm7,3
- test ecx,0x7fffffff
- jnz radial_done
+ jnz pitch_only
  vdpps xmm7,xmm7,xmm7,0x71
- vucomiss xmm7,dword ptr [rip+offset_max2]
- jp radial_done
- ja radial_done
- vmovss xmm1,dword ptr [rip+radius]
-radial_done:
- vbroadcastss xmm1,xmm1
- jmp radial_tail
+ vucomiss xmm7,dword ptr [rip+max_offset2]
+ jp pitch_only
+ ja pitch_only
+ # Native preemptive collision sample from 190730, consumed by 18b8ca.
+ # Only when that collision path is enabled and the sample is nonnegative.
+ vmovss xmm9,dword ptr [rip+fixed_radius]
+ cmp qword ptr [rdi+0x10],0
+ je orbit_radius
+ test byte ptr [rdi+0x74],0x20
+ jz orbit_radius
+ vmovss xmm7,dword ptr [rax+0x2f8]
+ vxorps xmm8,xmm8,xmm8
+ vucomiss xmm7,xmm8
+ jp pitch_only
+ jb orbit_radius
+ vucomiss xmm7,dword ptr [rip+min_radius]
+ jb pitch_only
+ vminss xmm9,xmm9,xmm7
+orbit_radius:
+ # One sqrt/div for yaw, precomputed sin/cos. Radius is fixed in open
+ # space, but a shorter verified preemptive collision sample wins.
+ vsqrtss xmm6,xmm6,xmm6
+ vmulss xmm7,xmm9,dword ptr [rip+cos_angle]
+ vdivss xmm7,xmm7,xmm6
+ vbroadcastss xmm7,xmm7
+ vmulps xmm8,xmm2,xmm7
+ vmulss xmm7,xmm9,dword ptr [rip+sin_angle]
+ vinsertps xmm8,xmm8,xmm7,0x10
+ vaddps xmm0,xmm5,xmm8
+ # The only write is the native f0 output store. Collision still follows.
+ jmp orbit_store
+fixed_view:
+ # Native look-at with temporary focus argument. No persistent target write.
+ # Stack/prologue/return match the original 18f98e call.
+ lea rdi,[rdx+0x10]
+ lea rsi,[rbp-0x70]
+ lea rdx,[r14+0x180]
+ call native_look
+ vmovups xmm0,xmmword ptr [rbp-0x70]
+ mov rax,[r14]
+ vmovups xmmword ptr [rax+0x100],xmm0
+ # Do not apply the dynamic radial 174 override to a verified pose.
+ # The preemptive collision limit is already incorporated. Native final
+ # collision processing, distance feedback and validation remain intact.
+ jmp after_radial
 .p2align 4
-radius: .float 3.0
+abs_mask: .long 0x7fffffff,0x7fffffff,0x7fffffff,0x7fffffff
+cos_angle: .float 0.819152044288992
+sin_angle: .float 0.573576436351046
+fixed_radius: .float 3.0
+min_radius: .float 0.25
 max_radius: .float 64.0
-# 2.75 squared: keep a positive intersection margin for the native solver.
-offset_max2: .float 7.5625
+max_offset2: .float 64.0
+radius2_tolerance: .float 0.002
