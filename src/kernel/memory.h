@@ -159,6 +159,9 @@ std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderWords(
 // Refuses dirty buffers, cached images and pending backing publications before
 // copying; never publishes resources, waits, or changes ownership.
 bool                   TryReadCleanShaderResourceRunBacking(uint64_t vaddr, void* data, uint64_t size);
+// Pure ordinary read of a fully certified 0x35 matrix run. No submit,
+// wait, publication or alias relaxation.
+bool                   TryReadExactMatrixRunBacking(uint64_t vaddr, void* data, uint64_t size);
 ::Common::SrtBatchCompare::Result CompareCleanShaderResourceBatch(
     const ::Common::SrtBatchCompare::Plan& plan,std::span<const uint8_t> expected);
 bool                   TryReadSparseBacking(uint64_t vaddr, void* data, uint64_t size);

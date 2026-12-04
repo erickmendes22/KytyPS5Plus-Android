@@ -2351,6 +2351,13 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
         if(result==Commit::Result::Invalid)return false;
         static thread_local uint64_t admitted=0,restored=0;
         const bool native=result==Commit::Result::Native;
+        if(runtime.exact_matrix_runs) {
+            static thread_local uint64_t matrix_admitted=0,matrix_restored=0;
+            const auto count=native?++matrix_admitted:++matrix_restored;
+            if(count<=8||(count&(count-1u))==0)std::printf(
+                "[DS_MATRIX_SRT] mode=%s count=%llu words=%zu\n",
+                native?"native_leaf":"restore",static_cast<unsigned long long>(count),deferred_leaves.size());
+        }
         const auto n=native?++admitted:++restored;
         if(n<=8||(n&(n-1u))==0)std::printf(
             "[DS_SRT_SINGLE_PASS] shader=%016llx native=%d count=%llu words=%zu\n",

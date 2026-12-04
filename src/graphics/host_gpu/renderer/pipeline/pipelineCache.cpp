@@ -1407,6 +1407,14 @@ struct PipelineCache::ProgramCache {
 				return Libs::LibKernel::Memory::IsMappedRange(addr, words.size_bytes()) &&
 				       ReadShaderCleanReplay(ctx, addr, words);
 			};
+            if (!diagnostic && params.hash==DemonsSrtHot::MatrixReaderShader && opcode==0x35u) {
+                runtime.exact_matrix_runs=true;
+                runtime.read_scalar_run=+[](void* ctx,uint64_t addr,std::span<uint32_t> words) {
+                    if (!Libs::LibKernel::Memory::IsMappedRange(addr,words.size_bytes()))return false;
+                    return ReadShaderCleanReplay(ctx,addr,words) ||
+                        Libs::LibKernel::Memory::TryReadExactMatrixRunBacking(addr,words.data(),words.size_bytes());
+                };
+            }
 		}
 		if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
 			runtime.workgroup_counts = input_info.workgroup_counts;

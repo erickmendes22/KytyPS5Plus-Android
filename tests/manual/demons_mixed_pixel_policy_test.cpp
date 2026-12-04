@@ -21,6 +21,35 @@ int main() {
     assert(!CanRetryNative(8,true));
     assert(!CanRetryNative(0,true));
     namespace Hot = Libs::Graphics::DemonsSrtHot;
+    // Reproduce the captured 0x35 writer identity. Historical host-page
+    // use must not block the exact current writer, but no other reader,
+    // opcode, interval, absent, ambiguous or stale claim can pass.
+    {
+        constexpr auto shader=Hot::MatrixReaderShader;
+        constexpr auto addr=Hot::MatrixHotWord;
+        constexpr auto tick=103943ull;
+        Hot::Reader claim{};
+        claim.address=addr;claim.begin=Hot::MatrixBegin;claim.size=Hot::MatrixBytes;
+        claim.writer=Hot::MatrixProducerShader;claim.tick=tick;claim.measured=true;
+        for(uint64_t a=Hot::MatrixBegin;a<Hot::MatrixBegin+Hot::MatrixBytes;a+=4) {
+            assert(Hot::MatrixCurrentProducer(claim,shader,0x35,a,tick,tick));
+            assert(!Hot::MatrixCurrentProducer(claim,shader,0x35,a,tick-1,tick));
+            assert(!Hot::MatrixCurrentProducer(claim,shader,0x35,a,tick,tick+1));
+            assert(!Hot::MatrixCurrentProducer(claim,shader^1,0x35,a,tick,tick));
+            assert(!Hot::MatrixCurrentProducer(claim,shader,0x16,a,tick,tick));
+        }
+        assert(!Hot::MatrixCurrentProducer(claim,shader,0x35,Hot::MatrixBegin-4,tick,tick));
+        assert(!Hot::MatrixCurrentProducer(claim,shader,0x35,Hot::MatrixBegin+Hot::MatrixBytes,tick,tick));
+        assert(Hot::MatrixRun(shader,0x35,addr,64));
+        assert(!Hot::MatrixRun(shader,0x35,addr,68));
+        assert(!Hot::MatrixRun(shader,0x35,addr+1,4));
+        claim.ambiguous=true;
+        assert(!Hot::MatrixCurrentProducer(claim,shader,0x35,addr,tick,tick));
+        claim.ambiguous=false;claim.measured=false;
+        assert(!Hot::MatrixCurrentProducer(claim,shader,0x35,addr,tick,tick));
+        claim.measured=true;claim.writer^=1;
+        assert(!Hot::MatrixCurrentProducer(claim,shader,0x35,addr,tick,tick));
+    }
     constexpr auto late = uint64_t{0x87f8e2aba008556dull};
     static_assert(!Hot::LateScalarConsumer(0x87f8e2ab12345678ull));
     assert(!Hot::ObservedSlowScalar(late));

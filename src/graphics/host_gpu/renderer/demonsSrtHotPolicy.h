@@ -224,6 +224,33 @@ inline thread_local std::array<Reader,6> readers=[]{
 }();
 inline Reader* Lookup(uint64_t h){for(size_t i=0;i<Consumers.size();++i)if(Consumers[i]==h)return &readers[i];return LateScalarConsumer(h)?&readers.back():nullptr;}
 inline uint64_t Hint(uint64_t h){const auto* r=Lookup(h);return r&&r->measured?r->address:0;}
+
+// #942: the repeatedly measured 0x35 VS reads the matrix at +0xc0 of
+// the 796-DWORD producer. The address is a performance scope, not proof
+// of contents. Every actual native leaf still needs the SSA, mapping,
+// exact writer, dirty ownership and publication checks.
+inline constexpr uint64_t MatrixReaderShader = 0xaff9c7ef505c6253ull;
+inline constexpr uint64_t MatrixProducerShader = 0x22e0328668b00aa3ull;
+inline constexpr uint64_t MatrixBegin = 0x208880010ull;
+inline constexpr uint64_t MatrixBytes = 3184;
+inline constexpr uint64_t MatrixHotWord = MatrixBegin + 192;
+constexpr bool MatrixRun(uint64_t shader,uint32_t opcode,uint64_t address,uint64_t bytes) {
+    return shader == MatrixReaderShader && opcode == 0x35u && bytes && bytes <= 64 &&
+        !((address | bytes) & 3u) && address >= MatrixBegin &&
+        address - MatrixBegin <= MatrixBytes - bytes;
+}
+constexpr bool MatrixCurrentProducer(const Reader& reader,uint64_t shader,uint32_t opcode,
+                                     uint64_t address,uint64_t writer,uint64_t current) {
+    return MatrixRun(shader,opcode,address,4) && writer && writer == current &&
+        reader.measured && !reader.ambiguous && reader.address == MatrixHotWord &&
+        reader.writer == MatrixProducerShader && reader.begin == MatrixBegin &&
+        reader.size == MatrixBytes && reader.tick == writer;
+}
+inline bool MatrixCurrentProducer(uint64_t shader,uint32_t opcode,uint64_t address,
+                                  uint64_t writer,uint64_t current) {
+    const auto* reader = Lookup(shader);
+    return reader && MatrixCurrentProducer(*reader,shader,opcode,address,writer,current);
+}
 inline void Claim(uint64_t shader,uint64_t address,uint64_t size,uint64_t tick){
     if(!shader||!size||size>UINT64_MAX-address)return;
     if (address < DispatchReadAddress + DispatchDescriptorBytes && address + size > DispatchReadAddress &&

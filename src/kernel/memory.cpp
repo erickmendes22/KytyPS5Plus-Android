@@ -1407,6 +1407,18 @@ bool TryReadCleanShaderResourceRunBacking(uint64_t vaddr, void* data, uint64_t s
     return TryReadBacking(vaddr, data, size);
 }
 
+bool TryReadExactMatrixRunBacking(uint64_t vaddr, void* data, uint64_t size) {
+    uint64_t folded=0;
+    if(!data || !g_gpu_resources || !Graphics::GuestGpu::IsGpuThread() ||
+       !Kernel::AddressFold::FoldSpan(vaddr,size,&folded) ||
+       !Graphics::DemonsSrtHot::MatrixRun(Common::PerfStats::CurrentTraceShader(),
+           Common::PerfStats::CurrentPm4Opcode(),folded,size) ||
+       !IsGpuAddressRange(folded,size) || !IsMappedRange(vaddr,size)) return false;
+    auto& buffers=GetGpuResources().GetBufferCache();
+    if(!buffers.HasGpuDirtyBytes(folded,size))return false;
+    return buffers.TryReadExactProducer(folded,data,size,Common::PerfStats::CurrentTraceShader(),true);
+}
+
 ::Common::SrtBatchCompare::Result CompareCleanShaderResourceBatch(
         const ::Common::SrtBatchCompare::Plan& plan,std::span<const uint8_t> expected) {
     using namespace ::Common::SrtBatchCompare;
@@ -1487,8 +1499,14 @@ bool CanCaptureProfiledSrtLeaf(uint64_t guest) {
     using namespace Graphics::DemonsSrtHot;
     const auto address = Kernel::AddressFold::Fold(guest);
     const auto use = slow_srt_pages.Lookup(address);
-    return SlowSrtPages::CanDefer(use, use == SlowSrtPages::Use::Unseen &&
-        ObservedSlowScalar(Common::PerfStats::CurrentTraceShader())) && CanCaptureNativeShaderWord(guest);
+    if (SlowSrtPages::CanDefer(use, use == SlowSrtPages::Use::Unseen &&
+        ObservedSlowScalar(Common::PerfStats::CurrentTraceShader()))) return CanCaptureNativeShaderWord(guest);
+    // A different host operand on this 4 KiB page is not the same writer
+    // version. Only the measured open matrix producer may bypass this
+    // coarse performance veto, and only for an already proven GPU leaf.
+    return MatrixRun(Common::PerfStats::CurrentTraceShader(),Common::PerfStats::CurrentPm4Opcode(),address,4) &&
+        g_gpu_resources && IsMappedRange(guest,4) &&
+        GetGpuResources().GetBufferCache().CanCaptureCurrentMatrixLeaf(guest);
 }
 bool GetProducerSamplerMirror(uint64_t guest, Graphics::ProducerSamplerDomain::Samplers& output) {
     uint64_t address=0;
@@ -1512,7 +1530,11 @@ std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureProfiledShaderWords(
     // A later read in the same walk can discover that the CPU needs a page
     // after an earlier leaf on that page was selected for a GPU copy.
     if (std::ranges::any_of(words, [](const auto& word) {
-        return slow_srt_pages.Lookup(Kernel::AddressFold::Fold(word.address)) == SlowSrtPages::Use::HostOperand;
+        return slow_srt_pages.Lookup(Kernel::AddressFold::Fold(word.address)) == SlowSrtPages::Use::HostOperand &&
+            (!MatrixRun(Common::PerfStats::CurrentTraceShader(),Common::PerfStats::CurrentPm4Opcode(),
+                        Kernel::AddressFold::Fold(word.address),4) ||
+             !g_gpu_resources || !IsMappedRange(word.address,4) ||
+             !GetGpuResources().GetBufferCache().CanCaptureCurrentMatrixLeaf(word.address));
     })) return {};
     return CaptureNativeShaderWords(flat, words);
 }

@@ -97,7 +97,9 @@ public:
         std::span<const uint32_t> source,std::span<const uint32_t> params,
         ExactSmallProducer::MappingStamp mapping,const vk::DescriptorBufferInfo& bound,
         uint32_t adjustment);
-    [[nodiscard]] bool TryReadExactProducer(uint64_t address, void* data, uint64_t bytes,uint64_t shader);
+    [[nodiscard]] bool TryReadExactProducer(uint64_t address, void* data, uint64_t bytes,
+                                            uint64_t shader,bool ordinary_matrix_run=false);
+    [[nodiscard]] bool CanCaptureCurrentMatrixLeaf(uint64_t address);
     [[nodiscard]] bool GetProducerSamplerMirror(uint64_t address, ProducerSamplerDomain::Samplers& output);
     [[nodiscard]] uint64_t GetProducerWritableCandidate(uint64_t address, std::array<uint32_t, 4>& expected);
     [[nodiscard]] const char* PrepareNativeDsBufferClear(uint64_t address, uint64_t root, uint64_t counts,

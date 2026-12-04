@@ -107,6 +107,8 @@ struct SrtRuntime {
     // speculative materialization. The callback records no GPU work on failure.
     std::shared_ptr<const NativeSrtSnapshot> (*capture_mixed_srt)(
         std::span<const uint32_t>,std::span<const NativeSrtWord>) = nullptr;
+    // Only the measured matrix reader's ordinary, pure run callback.
+    bool exact_matrix_runs = false;
 };
 
 // Every input one resource materialization took from outside its plan, in order: guest memory

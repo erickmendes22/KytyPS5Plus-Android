@@ -36,6 +36,47 @@ void CheckInterleavedProducers(std::array<uint32_t,12> sgprs) {
 }
 
 int main() {
+    // Replay the 796-word producer shape with diverse input values and
+    // reciprocal periods. Each accepted batch must equal the independent
+    // scalar Word() path; a single ambiguous lane refuses atomically.
+    {
+        const Shape matrix {{0x200300a00ull,3184},{0x208880010ull,3184},
+                            {0x2174ff4f8ull,16},796,13};
+        ReadTable table;
+        std::array<uint32_t,MaxWords> source{};
+        uint64_t checked=0,admitted=0,refused=0;
+        for(uint32_t period : {2u,3u,7u,180u,795u,796u}) {
+            for(uint32_t pattern=0;pattern<3;++pattern) {
+                for(uint32_t j=0;j<source.size();++j)
+                    source[j]=pattern==0?j*0x9e3779b9u:pattern==1?7u:(j%3u);
+                assert(table.Arm(matrix,source,std::array{796u,period,0u,0u},{1,2},10,1));
+                auto* record=table.Find(matrix.destination.address,4);assert(record);
+                for(uint32_t first=0;first<matrix.words;++first) {
+                    for(uint32_t n=1;n<=MaxOrdinaryRunWords;++n) {
+                        std::array<uint32_t,MaxOrdinaryRunWords> expected{},actual{};
+                        actual.fill(0xdeadbeefu);
+                        bool all=first+n<=matrix.words;
+                        for(uint32_t j=0;all&&j<n;++j)
+                            all=record->Word(matrix.destination.address+4ull*(first+j),expected[j]);
+                        const auto before=actual;
+                        const bool ok=table.ReadRange(*record,matrix.destination.address+4ull*first,
+                                                      std::span(actual).first(n));
+                        assert(ok==all);
+                        if(ok){assert(std::equal(actual.begin(),actual.begin()+n,expected.begin()));++admitted;}
+                        else {assert(actual==before);++refused;}
+                        ++checked;
+                    }
+                }
+            }
+        }
+        assert(admitted && refused && checked==6ull*3*796*16);
+        std::array<uint32_t,17> too_wide{};
+        auto* record=table.Find(matrix.destination.address,4);assert(record);
+        assert(!table.ReadRange(*record,matrix.destination.address,too_wide));
+        std::printf("matrix run equivalence: %llu accepted=%llu refused=%llu\n",
+            static_cast<unsigned long long>(checked),static_cast<unsigned long long>(admitted),
+            static_cast<unsigned long long>(refused));
+    }
     for (const auto opcode : {0x15u, 0x25u, 0x2du, 0x35u, 0x38u}) {
         assert(!MayReadOrdinary(opcode, 4, false));
         assert(MayReadOrdinary(opcode, 4, true));

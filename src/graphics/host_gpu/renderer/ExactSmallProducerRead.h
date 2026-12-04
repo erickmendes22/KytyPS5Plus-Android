@@ -13,6 +13,7 @@
 namespace Libs::Graphics::ExactSmallProducer {
 inline constexpr uint64_t Shader = 0x22e0328668b00aa3ull;
 inline constexpr size_t MaxWords = 796;
+inline constexpr size_t MaxOrdinaryRunWords = 16;
 inline constexpr uint64_t Lighting = 0xd9a54cb7b549b1b9ull;
 inline constexpr uint64_t Composite = 0x3265b01ed00a5c01ull;
 constexpr bool Consumer(uint64_t hash) { return hash == Lighting || hash == Composite; }
@@ -184,9 +185,11 @@ public:
     // Producer identity and ownership are checked by BufferCache. Here every
     // requested DWORD must have one value for the complete reciprocal envelope.
     [[nodiscard]] bool ReadRange(ReadRecord& record,uint64_t address,std::span<uint32_t> output) {
-        if(output.empty() || output.size()>4 || !record.Covers(address,4) ||
+        if(output.empty() || output.size()>MaxOrdinaryRunWords || !record.Covers(address,4) ||
            output.size_bytes()>record.destination.bytes-(address-record.destination.address))return false;
-        std::array<uint32_t,4> values{};
+        // One ownership proof for a consecutive run, but exactly the same
+        // per-DWORD arithmetic certificate. No partial result on refusal.
+        std::array<uint32_t,MaxOrdinaryRunWords> values{};
         for(size_t i=0;i<output.size();++i)
             if(!record.Word(address+4*i,values[i]))return false;
         std::copy_n(values.begin(),output.size(),output.begin());

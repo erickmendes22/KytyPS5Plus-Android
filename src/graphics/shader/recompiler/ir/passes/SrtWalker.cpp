@@ -356,7 +356,7 @@ void SetSrtHostRead(SrtHostRead read) {
 SrtRuntime SrtReadCapture::ObservedRuntime() {
 	auto runtime = m_source;
 	runtime.userdata = this;
-	const bool extended = ExtendedScalarRunsEnabled();
+	const bool extended = ExtendedScalarRunsEnabled() || m_source.exact_matrix_runs;
 	runtime.read_scalar_run = extended && m_source.read_scalar_run != nullptr ? ReadScalarRun : nullptr;
 	runtime.read_clean_run = extended && m_source.read_clean_run != nullptr ? ReadCleanRun : nullptr;
 	runtime.read_specialization_memory = m_source.read_specialization_memory != nullptr
@@ -1122,7 +1122,8 @@ void CompileSrtWalker(ResourcePlan& program) {
 				direct.user_pair = reg - program.user_data_base;
 		}
 	}
-	const bool extended = ExtendedScalarRunsEnabled();
+	const bool extended = ExtendedScalarRunsEnabled() ||
+        (DemonsSrtHot::Enabled() && program.shader_hash==DemonsSrtHot::MatrixReaderShader);
 	const auto same_base = [extended](const auto& first, const auto& next) {
 		if (first.inst == nullptr || next.inst == nullptr) return false;
 		if (first.user_pair != UINT32_MAX && first.user_pair == next.user_pair) return true;
@@ -2448,6 +2449,25 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 			if(have_base && base>=GUEST_MEMORY_MIN &&
 			   AddSignedAddress(base&~uint64_t{3},direct.relative,address) &&
 			   m_runtime.mapped && m_runtime.mapped(address,4) && m_runtime.can_native_word(address)) {
+                // Preserve the cheap exact CPU result if available before
+                // staging a GPU leaf. This is still the original ordinary
+                // read position, with the same mapping and memo/log semantics.
+                if (m_runtime.exact_matrix_runs && m_runtime.read_scalar_run &&
+                    SrtReadCapture::CanBatchOrdinaryReads(m_runtime)) {
+                    uint32_t word=0;
+                    if(m_runtime.read_scalar_run(m_runtime.userdata,address,{&word,1})) {
+                        if(direct.user_pair!=UINT32_MAX) {
+                            NoteUserDataRead(direct.user_pair);
+                            NoteUserDataRead(direct.user_pair+1u);
+                        }
+                        SrtReadCapture::ObserveOrdinaryRead(m_runtime,address,4);
+                        LogAccess(SrtReadLog::Kind::Ordinary,address,&word,4,true);
+                        m_context.values.resize(m_program.evaluation_value_count);
+                        m_context.values[direct.result_slot]={word,m_context.generation};
+                        flat[read.flat_offset]=word;
+                        return true;
+                    }
+                }
 				auto& words=*m_runtime.native_words;
 				const auto prior=std::ranges::find_if(words,[&](const auto& w){return w.slot==slot;});
 				if(prior!=words.end()) {if(prior->address!=address)return false;}

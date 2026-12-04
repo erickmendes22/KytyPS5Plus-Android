@@ -1112,7 +1112,8 @@ bool BufferCache::HasExactProducerWriter(uint64_t address, uint64_t bytes, uint6
 
 bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
         const vk::DescriptorBufferInfo& bound,uint32_t adjustment,std::span<uint32_t> output) {
-    if (output.size_bytes()!=bytes || !bytes || !bound.buffer || bound.range==VK_WHOLE_SIZE ||
+    if (output.size_bytes()!=bytes || output.size()>ExactSmallProducer::MaxWords || !bytes ||
+        !bound.buffer || bound.range==VK_WHOLE_SIZE ||
         adjustment>bound.range || bytes>bound.range-adjustment || bound.offset>UINT64_MAX-adjustment ||
         !GuestRange{address,bytes}.Valid() || !LibKernel::Memory::IsMappedRange(address,bytes) ||
         !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr)
@@ -1142,6 +1143,42 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
     // Exact byte coverage, rather than a page-level false conflict, proves
     // backing authority for this already-bound immutable native input.
     if(clean() && LibKernel::Memory::TryReadBacking(address,output.data(),bytes) && clean())return true;
+    // The original binding can also be an already-completed, fully GPU-owned
+    // host-coherent native input. Read only its actual mapped native bytes,
+    // never wait on or publish the source page. The bound VkBuffer/offset
+    // was checked above. Partial ranges and mixed/unknown writers refuse.
+    if (m_targeted_readback && ShaderWriteRetickEnabled() && owner.IsCoherent() &&
+        !m_scheduler.HasOutstandingPriorityOperations() && IsRegionGpuModified(address,bytes) &&
+        !IsRegionCpuModified(address,bytes) && !HasPendingBackingPublication(address,bytes) &&
+        !m_texture_cache.HasCachedImageOverlap(address,bytes)) {
+        ExactSmallProducer::MappingStamp before{},after{};
+        const auto view = owner.ReadbackView();
+        if (offset <= view.size() && bytes <= view.size()-offset &&
+            LibKernel::Memory::GetShaderResourceMappingStamp(before.backing,before.virtual_mapping)) {
+            std::array<uint32_t,ExactSmallProducer::MaxWords> native{};
+            uint64_t copied_writer=0;
+            {
+                const std::shared_lock lock(m_gpu_modified_mutex);
+                const auto writer=WriterTick(address,address+bytes);
+                if (writer && writer <= m_scheduler.GetMasterSemaphore().KnownGpuTick() &&
+                    m_gpu_modified_ranges.Contains(address,bytes) &&
+                    HasExactWriterCoverage(m_write_ticks,m_pending_writes,m_scheduler.CurrentTick(),
+                                           address,address+bytes,writer)) {
+                    std::memcpy(native.data(),view.data()+offset,bytes);
+                    copied_writer=writer;
+                }
+            }
+            if (copied_writer && !m_scheduler.HasOutstandingPriorityOperations() &&
+                IsRegionGpuModified(address,bytes) && HasExactProducerWriter(address,bytes,copied_writer) &&
+                !IsRegionCpuModified(address,bytes) && !HasPendingBackingPublication(address,bytes) &&
+                !m_texture_cache.HasCachedImageOverlap(address,bytes) &&
+                LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) &&
+                before==after) {
+                std::copy_n(native.begin(),output.size(),output.begin());
+                return true;
+            }
+        }
+    }
     // A preceding certified producer may itself own the source. Reconstruct
     // only if all its words have one provable value, without waiting/publishing.
     auto* record=m_exact_producer_reads.Find(address,4);
@@ -1190,22 +1227,40 @@ bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
     return m_exact_producer_reads.Arm(shape,source,params,mapping,tick,UnregisterEpoch());
 }
 
-bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t bytes,uint64_t shader) {
-    if(!m_exact_producer_reads.Active() || !data || !shader ||
-       bytes==0 || bytes>16 || ((address|bytes)&3u) || !GuestGpu::IsGpuThread() ||
+bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t bytes,uint64_t shader,
+                                       bool ordinary_matrix_run) {
+    if ((!m_exact_producer_reads.Active() && shader!=DemonsSrtHot::MatrixReaderShader) ||
+       !data || !shader || bytes==0 || bytes>(ordinary_matrix_run?64u:16u) ||
+       ((address|bytes)&3u) || !GuestGpu::IsGpuThread() ||
        GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
        m_scheduler.Current().IsInvalid())return false;
     const auto opcode=Common::PerfStats::CurrentPm4Opcode();
-    const bool legacy=ExactSmallProducer::Consumer(shader) && (opcode==0x2du || opcode==0x35u);
+    if (ordinary_matrix_run && !DemonsSrtHot::MatrixRun(shader,opcode,address,bytes)) return false;
+    const auto note_matrix_refusal=[&](const char* reason) {
+        if(ordinary_matrix_run || shader!=DemonsSrtHot::MatrixReaderShader || opcode!=0x35u ||
+           address!=DemonsSrtHot::MatrixHotWord || bytes!=4) return;
+        static thread_local uint64_t refused=0;
+        const auto n=++refused;
+        if(n<=8||(n&(n-1u))==0)Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_MATRIX_SRT] mode=serial_fallback count={} reason={} address=0x{:x} writer={} current={}\n",
+            n,reason,address,WriterTick(address,address+4),m_scheduler.CurrentTick()));
+    };
+    if (!m_exact_producer_reads.Active()) {note_matrix_refusal("inactive");return false;}
+    const bool legacy=!ordinary_matrix_run && ExactSmallProducer::Consumer(shader) &&
+        (opcode==0x2du || opcode==0x35u);
     // These are the measured shader-resource consumers. Do not alter 0x16's
     // already-proven dispatch path or arbitrary guest fault reads.
-    const bool generic = DemonsSrtHot::Enabled() && ExactSmallProducer::MayReadOrdinary(opcode, bytes,
-        DemonsSrtHot::WorthTryingScalarProof(shader, address));
+    const bool generic = DemonsSrtHot::Enabled() &&
+        (ordinary_matrix_run || ExactSmallProducer::MayReadOrdinary(opcode, bytes,
+            DemonsSrtHot::WorthTryingScalarProof(shader, address)));
     if(!legacy&&!generic)return false;
     auto* record=m_exact_producer_reads.Find(address,4);
     if(!record || bytes>record->destination.bytes-(address-record->destination.address) ||
-       (!generic && !ExactSmallProducer::SamplerSpan(shader,address-record->destination.address,bytes)))return false;
+       (!generic && !ExactSmallProducer::SamplerSpan(shader,address-record->destination.address,bytes))) {
+        note_matrix_refusal("no_record_or_span");return false;
+    }
     const auto refuse=[&](const char* reason) {
+        note_matrix_refusal(reason);
         static thread_local uint64_t count=0;
         const auto n=++count;
         if(n<=8||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
@@ -1225,11 +1280,18 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
     const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
     if(!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(address,bytes))
         return refuse("native_owner");
-    std::array<uint32_t,4> values{};
+    std::array<uint32_t,ExactSmallProducer::MaxOrdinaryRunWords> values{};
     if(!(generic ? m_exact_producer_reads.ReadRange(*record,address,std::span(values).first(bytes/4))
                   : m_exact_producer_reads.Read(*record,shader,address,std::span(values).first(bytes/4))))
         return refuse("arithmetic");
     std::memcpy(data,values.data(),bytes);
+    if(ordinary_matrix_run && bytes>4) {
+        static thread_local uint64_t runs=0;
+        const auto n=++runs;
+        if(n<=8||(n&(n-1u))==0)Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_MATRIX_SRT] mode=exact_run count={} address=0x{:x} words={} writer={}\n",
+            n,address,bytes/4,record->writer));
+    }
     static thread_local uint64_t count=0;
     const auto n=++count;
     if(n<=8||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
@@ -1551,6 +1613,18 @@ bool BufferCache::CanPreserveDeferredBuffer(uint64_t guest,uint64_t size) {
 }
 bool BufferCache::CanCaptureNativeShaderWord(uint64_t guest) {
     uint64_t address=0;return NativeSrtWordSource(guest,address)!=nullptr;
+}
+bool BufferCache::CanCaptureCurrentMatrixLeaf(uint64_t guest) {
+    uint64_t address=0;
+    const auto shader=Common::PerfStats::CurrentTraceShader();
+    const auto opcode=Common::PerfStats::CurrentPm4Opcode();
+    if(shader!=DemonsSrtHot::MatrixReaderShader || opcode!=0x35u ||
+       !NativeSrtWordSource(guest,address))return false;
+    const auto tick=m_scheduler.CurrentTick();
+    // A hint cannot establish native authority: require exact coverage for
+    // the still-open writer, in addition to NativeSrtWordSource's guards.
+    return DemonsSrtHot::MatrixCurrentProducer(shader,opcode,address,WriterTick(address,address+4),tick) &&
+        HasExactProducerWriter(address,4,tick);
 }
 std::shared_ptr<const NativeSrtSnapshot> BufferCache::CaptureNativeShaderWords(
         std::span<const uint32_t> flat,std::span<const NativeSrtWord> words) {
