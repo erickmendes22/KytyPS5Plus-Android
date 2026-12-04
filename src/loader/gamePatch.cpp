@@ -1,5 +1,7 @@
 #include "loader/gamePatch.h"
 #include "loader/demonsSoulsIdle.h"
+#include "loader/guestHostFunction.h"
+#include "graphics/host_gpu/hostMemory.h"
 #include "loader/ufc6EffectPatch.h"
 
 #include "common/assert.h"
@@ -11,6 +13,8 @@
 #include "loader/systemContent.h"
 
 #include <algorithm>
+#include <chrono>
+#include <mutex>
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -47,6 +51,61 @@ using Json = nlohmann::json;
 
 std::unique_ptr<Plan> g_pending_plan;
 std::vector<uint64_t> g_applied_cave_pages;
+
+// Versioned, bounded #940 camera acquisition. Guest owns one sampled
+// transaction until this callback returns; no asynchronous guest-memory reads.
+constexpr size_t kCameraTraceOffset = 0x1000;
+constexpr size_t kCameraTraceHeader = 64;
+constexpr size_t kCameraTraceStride = 320;
+constexpr size_t kCameraTraceSize = kCameraTraceHeader + 8 * kCameraTraceStride;
+constexpr std::array<uint8_t, 8> kCameraTraceMagic {'D','S','C','A','M','9','4','0'};
+std::mutex g_camera_trace_mutex;
+uint64_t g_camera_trace_address = 0;
+
+static void KYTY_SYSV_ABI ReportCameraTrace(uint64_t address) {
+	std::lock_guard lock(g_camera_trace_mutex);
+	if (address == 0 || address != g_camera_trace_address ||
+	    !Libs::Graphics::HostMemoryRangeIsReadable(address, kCameraTraceSize)) return;
+	std::array<uint8_t, kCameraTraceSize> bytes {};
+	std::memcpy(bytes.data(), reinterpret_cast<const void*>(address), bytes.size());
+	if (!std::equal(kCameraTraceMagic.begin(), kCameraTraceMagic.end(), bytes.begin())) return;
+	auto word = [&](size_t offset) {
+		uint64_t value = 0;
+		std::memcpy(&value, bytes.data()+offset, sizeof(value));
+		return static_cast<unsigned long long>(value);
+	};
+	const auto context = word(24), seq = word(32), mask = word(40), object = word(48);
+	if (!context || !object || !seq || (mask & ~255ull) || !(mask & 128)) return;
+	const auto now = static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count());
+	constexpr char digits[] = "0123456789abcdef";
+	std::array<char, 2*kCameraTraceStride+1> hex {};
+	for (unsigned stage=0; stage<8; ++stage) {
+		if (!(mask & (1ull << stage))) continue;
+		const auto* src = bytes.data()+kCameraTraceHeader+stage*kCameraTraceStride;
+		for (size_t i=0; i<kCameraTraceStride; ++i) {
+			hex[2*i]=digits[src[i]>>4]; hex[2*i+1]=digits[src[i]&15];
+		}
+		std::printf("[DS_CAMERA940] seq=%llu ms=%llu ctx=%llx obj=%llx mask=%02llx stage=%u data=%s\n",
+		            seq, now, context, object, mask, stage, hex.data());
+	}
+	std::fflush(stdout);
+}
+
+void BindCameraTrace(const Write& write) {
+	if (write.source_address != DemonsSoulsIdle::CameraCaveOffset ||
+	    write.on.size() != kCameraTraceOffset+kCameraTraceSize ||
+	    !std::equal(kCameraTraceMagic.begin(), kCameraTraceMagic.end(),
+	                write.on.begin()+kCameraTraceOffset)) return;
+	const auto address = write.target_address + kCameraTraceOffset;
+	const uint64_t callback = GuestHost::AddressOf<&ReportCameraTrace>("DS camera causal sample 940");
+	if (!callback) return;
+	std::lock_guard lock(g_camera_trace_mutex);
+	std::memcpy(reinterpret_cast<void*>(address+8), &callback, sizeof(callback));
+	g_camera_trace_address = address;
+	std::printf("[DS_CAMERA940] installed: 1/16 updates, same-context eight-stage raw snapshots; original #939 camera bytes unchanged\n");
+}
+
 
 bool Fail(std::string* error, std::string message) {
 	*error = std::move(message);
@@ -254,6 +313,7 @@ bool ApplyWrites(Plan* plan, const Program& program, std::string* error) {
 			}
 			std::memcpy(reinterpret_cast<void*>(write.target_address), write.on.data(),
 			            write.on.size());
+			if (external && plan->title_id == "PPSA01341") BindCameraTrace(write);
 			if (!Common::VirtualMemory::FlushInstructionCache(write.target_address,
 			                                                  write.on.size())) {
 				return Fail(error, "could not finalize cheat write");
@@ -317,6 +377,7 @@ bool ApplyPending(Program* program) {
 }
 
 void Clear() {
+	{ std::lock_guard lock(g_camera_trace_mutex); g_camera_trace_address = 0; }
 	if (g_pending_plan != nullptr) {
 		ReleaseCaves(&g_pending_plan->cave_pages);
 	}

@@ -22,6 +22,13 @@ class DemonsSoulsFirstBootPatchTest {
     private val cameraSites = listOf(
         0x18db5eL to "c5f05cd0c5fa104a0c",
         0x18f106L to "80ba2c010000000f8552080000",
+        0x191db5L to "e88668ffff",
+        0x196f46L to "e8e56bffff",
+        0x196f4eL to "e8cd6effff",
+        0x196f56L to "e87581ffff",
+        0x196ffdL to "e87e9cffff",
+        0x191dcdL to "e86e4f0000",
+        0x191e2aL to "e821f1ffff",
     )
     private val cameraWitnesses = listOf(
         0x18dce4L to "c5fa10a07c010000",
@@ -158,7 +165,7 @@ class DemonsSoulsFirstBootPatchTest {
             val result = DemonsSoulsFirstBootPatch.prepare(folder, out, firstBoot = false, cameraDown = true)
             assertNull(result.error)
             val mods = JSONObject(requireNotNull(result.path).readText()).getJSONArray("mods")
-            assertEquals(3, mods.length())
+            assertEquals(10, mods.length())
             fun write(i: Int) = mods.getJSONObject(i).getJSONArray("memory").getJSONObject(0)
             assertEquals("18db5e", write(0).getString("offset"))
             assertEquals("c5f05cd0c5fa104a0c", write(0).getString("off"))
@@ -166,15 +173,37 @@ class DemonsSoulsFirstBootPatchTest {
             assertEquals("18f106", write(1).getString("offset"))
             assertEquals("80ba2c010000000f8552080000", write(1).getString("off"))
             assertEquals("e93550e7079090909090909090", write(1).getString("on"))
-            assertEquals("8004000", write(2).getString("offset"))
-            assertEquals(3160, write(2).getString("on").length)
-            assertEquals("00".repeat(1580), write(2).getString("off"))
-            assertTrue(result.verifiedMapping!!.contains("32 verified code signatures"))
-            val idlePage = 0x8000000L
-            val cameraPage = write(2).getString("offset").toLong(16)
-            assertEquals(idlePage + 0x4000L, cameraPage)
+            assertEquals("191db5", write(2).getString("offset"))
+            assertEquals("e88668ffff", write(2).getString("off"))
+            assertEquals("e8462ae707", write(2).getString("on"))
+            assertEquals("196f46", write(3).getString("offset"))
+            assertEquals("e8e56bffff", write(3).getString("off"))
+            assertEquals("e815d9e607", write(3).getString("on"))
+            assertEquals("196f4e", write(4).getString("offset"))
+            assertEquals("e8cd6effff", write(4).getString("off"))
+            assertEquals("e83dd9e607", write(4).getString("on"))
+            assertEquals("196f56", write(5).getString("offset"))
+            assertEquals("e87581ffff", write(5).getString("off"))
+            assertEquals("e855d9e607", write(5).getString("on"))
+            assertEquals("196ffd", write(6).getString("offset"))
+            assertEquals("e87e9cffff", write(6).getString("off"))
+            assertEquals("e8ced8e607", write(6).getString("on"))
+            assertEquals("191dcd", write(7).getString("offset"))
+            assertEquals("e86e4f0000", write(7).getString("off"))
+            assertEquals("e81e2be707", write(7).getString("on"))
+            assertEquals("191e2a", write(8).getString("offset"))
+            assertEquals("e821f1ffff", write(8).getString("off"))
+            assertEquals("e8e12ae707", write(8).getString("on"))
+            assertEquals("8004000", write(9).getString("offset"))
+            val payload = write(9).getString("on")
+            assertEquals(13440, payload.length)
+            assertEquals("00".repeat(6720), write(9).getString("off"))
+            assertEquals("445343414d393430", payload.substring(0x1000 * 2, 0x1008 * 2))
+            assertEquals("00".repeat(64 + 8 * 320 - 8), payload.substring(0x1008 * 2))
+            assertTrue(result.verifiedMapping!!.contains("39 verified code signatures"))
+            assertEquals(0x8000000L + 0x4000L, write(9).getString("offset").toLong(16))
             assertFalse((0 until mods.length()).any {
-                write(it).getString("offset") in listOf("196ffd", "18dce4", "18fa5d")
+                write(it).getString("offset") in listOf("18dce4", "18fa5d")
             })
             // Refuse when an input producer changes even if patch bytes still match.
             RandomAccessFile(eboot, "rw").use { raf ->
