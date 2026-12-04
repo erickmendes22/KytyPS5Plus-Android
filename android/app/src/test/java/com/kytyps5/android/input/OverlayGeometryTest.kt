@@ -38,6 +38,16 @@ class OverlayGeometryTest {
     }
 
     @Test
+    fun defaultUpperControlsLeaveTopFifteenPercentForHud() {
+        val upper = listOf(OverlayControl.L1, OverlayControl.L2, OverlayControl.R1,
+            OverlayControl.R2, OverlayControl.OPTIONS, OverlayControl.TOUCHPAD)
+        for (aspect in listOf(2.2f, 2f, 16f / 9f, 1.6f, 3392f / 2400f, 4f / 3f)) {
+            val b = OverlayGeometry.boxes(OverlayLayout.DEFAULT, aspect * height, height)
+            upper.forEach { assertTrue("$it intrudes into HUD at $aspect", b.getValue(it).top >= height * 0.15f) }
+        }
+    }
+
+    @Test
     fun defaultControlsStayOnScreen() {
         listOf(2.2f, 4f / 3f).forEach { aspect ->
             val w = 1000f * aspect

@@ -81,6 +81,11 @@ data class GameSettings(
             demonsSoulsPcDpp = false, demonsSoulsPcMrt = false,
             demonsSoulsIsolateDepthOccluders = false, demonsSoulsMatrix = 0,
             demonsSoulsDepthEqualRelax = 0, dsNoFog = false,
+            // Only four visible gameplay patches survive this production profile.
+            // Legacy optional effects are restored, never applied invisibly.
+            dsNoDecals = false, dsNoWind = false, dsNoAmbient = false, dsNoBloom = false,
+            demonsSoulsLitePostFx = false, demonsSoulsLiteLighting = false,
+            demonsSoulsLiteGeometry = false,
             // Only replace keys whose values are actually owned by this fixed
             // profile. Never erase unrelated per-game environment settings.
             envVars = envVars.filterNot { it.key.uppercase() in FIXED_DS_KEYS },

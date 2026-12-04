@@ -32,7 +32,8 @@ object DemonsSoulsDisplayMode {
     // Verify exact registration-site references AND the read-only CVar strings
     // from PPSA01341 1.07 before applying an optional graphics configuration.
     private data class Control(val key: String, val code: Long, val signature: String, val data: Long,
-                               val cap: Double? = null)
+                               val cap: Double? = null,
+                               val witnesses: List<Ps5ExecutableMapping.Probe> = emptyList())
     private val postFx = listOf(
         Control("r_motionBlurEnable", 0x921d66, "488d05495eae01", 0x2407bb6),
         Control("r_dofEnable", 0x9218a5, "488d056e0fac01", 0x23e281a),
@@ -71,6 +72,32 @@ object DemonsSoulsDisplayMode {
     private val decalsControls = listOf(Control("r_projectedDecalEnable", 0x97421d, "488d058312a801", 0x23f54a7))
     private val windControls = listOf(Control("r_windSimEnable", 0x95d37d, "488d05615ab201", 0x2482de5))
     private val waterControls = listOf(Control("r_waterEnableSim", 0x960536, "488d0566bcb801", 0x24ec1a3))
+    private fun witness(va: Long, bytes: String) = Ps5ExecutableMapping.Probe(va,
+        bytes.chunked(2).map { it.toInt(16).toByte() }.toByteArray())
+
+    // Verified 1.07 native consumers: AO exits the entire pass when +10c
+    // is false; water geometry and simulation are independently guarded.
+    // SSR has registered integer bounds 1..256; the per-view parameter
+    // receives that integer unmodified. Never increase a lower existing limit.
+    private val productionShadows = shadowCuts + listOf(
+        Control("r_enableAmbientShadowing", 0x945e62, "488d05c0b2af01", 0x2441129,
+            witnesses = listOf(witness(0x9cf314, "4180bd0c010000010f85d8030000"))),
+        Control("r_ssrMaxIterations", 0x94d2fe, "488d0506abab01", 0x2407e0b, 32.0,
+            listOf(witness(0x94d314, "c78550ffffff01000000c745bc00010000"),
+                witness(0xbfb2f1, "8b8a9c07000041898e14020000"))),
+    )
+    private val productionWater = listOf(
+        Control("r_waterEnableSim", 0x960536, "488d0566bcb801", 0x24ec1a3,
+            witnesses = listOf(witness(0xa6a3e9, "80b829090000000f84c3000000"))),
+        Control("r_waterEnableGeo", 0x9604b5, "488d055609b101", 0x2470e12,
+            witnesses = listOf(witness(0xa0f67f, "4180bd28090000010f850c010000"))),
+    )
+    private fun gamePatchControls(shadows: Boolean, particles: Boolean, water: Boolean): List<Control> =
+        (if (shadows) productionShadows else emptyList()) +
+        (if (particles) particleCuts else emptyList()) +
+        (if (water) productionWater else emptyList())
+
+    // Legacy profiles are recognized for reversible migration, not presented in the launcher.
     private fun selectedControls(post: Boolean, light: Boolean, geo: Boolean, shadows: Boolean, particles: Boolean): List<Control> =
         (if (post) postFx else emptyList()) +
         (if (light) lighting else emptyList()) +
@@ -86,7 +113,7 @@ object DemonsSoulsDisplayMode {
                 RandomAccessFile(candidate, "r").use { raf ->
                     Ps5ExecutableMapping.locate(raf, controls.map { c ->
                         Ps5ExecutableMapping.Probe(c.code, c.signature.chunked(2).map { it.toInt(16).toByte() }.toByteArray())
-                    })
+                    } + controls.flatMap { it.witnesses })
                     Ps5ExecutableMapping.locate(raf, controls.map { c ->
                         Ps5ExecutableMapping.Probe(c.data, (c.key + '\u0000').toByteArray(Charsets.UTF_8))
                     }, 4L)
@@ -125,6 +152,13 @@ object DemonsSoulsDisplayMode {
         }
 
     private fun knownConfig(original: String, actual: String): Boolean {
+        // Exact recognition of the current profile (including the new native gates)
+        // before testing old layouts: order is significant for appended keys.
+        for (mask in 0 until 16) {
+            val selected = gamePatchControls(mask and 2 != 0, mask and 4 != 0, mask and 8 != 0)
+            if (runCatching { profileConfig(original, mask and 1 != 0, selected) }.getOrNull() == actual)
+                return true
+        }
         // Recognize all deterministic old and new managed profiles, including the
         // removed atmospheric fog and fog-particle cuts. Never overwrite unknown edits.
         val extras = listOf(fogControls, ambientControls, bloomControls, decalsControls, windControls, waterControls).filter {
@@ -164,7 +198,15 @@ object DemonsSoulsDisplayMode {
         }
     }
 
-    fun configure(gameDir: File, enabled: Boolean, litePostFx: Boolean = false,
+    /** Production entrypoint: the three render-config game patches; camera is memory-only. */
+    fun configureGamePatches(gameDir: File, enabled: Boolean, requirePerfFiles: Boolean = false,
+                             shadows: Boolean = false, particles: Boolean = false,
+                             water: Boolean = false): Result =
+        configureControls(gameDir, enabled, requirePerfFiles, gamePatchControls(shadows, particles, water),
+            "shadowsOff=$shadows particlesOff=$particles waterOff=$water")
+
+    /** Retained for regression/migration of deterministic historical configs. */
+    internal fun configure(gameDir: File, enabled: Boolean, litePostFx: Boolean = false,
                   liteLighting: Boolean = false, liteGeometry: Boolean = false,
                   requirePerfFiles: Boolean = false, shadows: Boolean = false, particles: Boolean = false,
                   fog: Boolean = false, ambient: Boolean = false, bloom: Boolean = false,
@@ -176,6 +218,12 @@ object DemonsSoulsDisplayMode {
             (if (decals) decalsControls else emptyList()) +
             (if (wind) windControls else emptyList()) +
             (if (water) waterControls else emptyList())
+        return configureControls(gameDir, enabled, requirePerfFiles, controls,
+            "postFxLite=$litePostFx lightingLite=$liteLighting geometryLite=$liteGeometry shadowsOff=$shadows particlesOff=$particles")
+    }
+
+    private fun configureControls(gameDir: File, enabled: Boolean, requirePerfFiles: Boolean,
+                                  controls: List<Control>, description: String): Result {
         val active = enabled || controls.isNotEmpty()
         val misc = File(gameDir, "misc")
         val configs = misc.listFiles()
@@ -208,7 +256,7 @@ object DemonsSoulsDisplayMode {
             edits.forEach { writeAtomic(it.file, it.text) }
             return Result(true, changed = edits.isNotEmpty(),
                 message = "PS5 render config: " + (if (enabled) "WantsPerf" else "original mode") +
-                    ", postFxLite=$litePostFx lightingLite=$liteLighting geometryLite=$liteGeometry shadowsOff=$shadows particlesOff=$particles")
+                    ", " + description)
         } catch (error: Exception) {
             return Result(false, message = "Resolution config: " +
                 (error.message ?: error.javaClass.simpleName))

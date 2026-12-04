@@ -82,10 +82,14 @@ class ProductionProfileTest {
             reservePm4 = false, projectSrt = false, scalarReadback = true,
             readbackLead = false, deferCounterGate = false, omitEmptyCompute = false,
             srtBatchCompare = false, demonsSoulsMatrix = 8, dsNoFog = true,
-            dsNoAmbient = true, dsNoBloom = false, demonsSoulsLiteLighting = false,
-            demonsSoulsLitePostFx = true,
+            dsNoAmbient = true, dsNoBloom = true, demonsSoulsLiteLighting = true,
+            demonsSoulsLitePostFx = true, demonsSoulsLiteGeometry = true, dsNoDecals = true, dsNoWind = true,
+            dsNoSpotShadows = true, dsNoParticles = true, dsNoWater = true, dsCameraDown = true,
             envVars = listOf(EnvVar("KYTY_DS_IDLE_BACKOFF","0"),
-                EnvVar("KYTY_DS_SCALAR_READBACK","1"), EnvVar("KYTY_DS_CUSTOM_OPTION","1"),
+                EnvVar("KYTY_DS_SCALAR_READBACK","1"), EnvVar("KYTY_DS_SUBMIT_BATCH","0"),
+                EnvVar("KYTY_BIND_MEMO","0"), EnvVar("KYTY_DS_IDLE_MIN32","0"),
+                EnvVar("KYTY_DS_LOOKUP_FAST","0"), EnvVar("KYTY_SRT_MEMO","0"),
+                EnvVar("KYTY_DS_CUSTOM_OPTION","1"),
                 EnvVar("TU_DEBUG","sysmem")))
         for (old in listOf(saved, broken, GameSettings.DEFAULT)) {
             val ds = old.forTitle("PPSA01341")
@@ -106,10 +110,12 @@ class ProductionProfileTest {
                 ds.demonsSoulsIdleBackoff || ds.demonsSoulsPcFrameSync || ds.dsNoFog)
             assertEquals(old.demonsSouls720p, ds.demonsSouls720p)
             assertEquals(old.demonsSouls1080p, ds.demonsSouls1080p)
-            assertEquals(old.dsNoAmbient, ds.dsNoAmbient)
-            assertEquals(old.demonsSoulsLiteLighting, ds.demonsSoulsLiteLighting)
-            assertEquals(old.dsNoBloom, ds.dsNoBloom)
-            assertEquals(old.demonsSoulsLitePostFx, ds.demonsSoulsLitePostFx)
+            assertFalse(ds.dsNoAmbient || ds.dsNoBloom || ds.demonsSoulsLiteLighting ||
+                ds.demonsSoulsLitePostFx || ds.demonsSoulsLiteGeometry || ds.dsNoDecals || ds.dsNoWind)
+            assertEquals(old.dsNoSpotShadows, ds.dsNoSpotShadows)
+            assertEquals(old.dsNoParticles, ds.dsNoParticles)
+            assertEquals(old.dsNoWater, ds.dsNoWater)
+            assertEquals(old.dsCameraDown, ds.dsCameraDown)
             assertEquals(old, old.forTitle("PPSA23566"))
             assertEquals(old, old.forTitle(null))
         }

@@ -28,14 +28,14 @@ enum class OverlayControl(
     CROSS(ControlKind.BUTTON, "Cross", 0.89f, 0.59f, 0.115f),
     SQUARE(ControlKind.BUTTON, "Square", 0.83f, 0.45f, 0.115f),
     CIRCLE(ControlKind.BUTTON, "Circle", 0.95f, 0.45f, 0.115f),
-    L1(ControlKind.SHOULDER, "L1", 0.17f, 0.08f, 0.10f),
-    L2(ControlKind.TRIGGER, "L2", 0.06f, 0.08f, 0.10f),
-    R1(ControlKind.SHOULDER, "R1", 0.83f, 0.08f, 0.10f),
-    R2(ControlKind.TRIGGER, "R2", 0.94f, 0.08f, 0.10f),
+    L1(ControlKind.SHOULDER, "L1", 0.17f, 0.19f, 0.10f),
+    L2(ControlKind.TRIGGER, "L2", 0.06f, 0.19f, 0.10f),
+    R1(ControlKind.SHOULDER, "R1", 0.83f, 0.19f, 0.10f),
+    R2(ControlKind.TRIGGER, "R2", 0.94f, 0.19f, 0.10f),
     L3(ControlKind.BUTTON, "L3", 0.43f, 0.93f, 0.08f),
     R3(ControlKind.BUTTON, "R3", 0.57f, 0.93f, 0.08f),
-    OPTIONS(ControlKind.PILL, "OPTIONS", 0.66f, 0.07f, 0.08f),
-    TOUCHPAD(ControlKind.PILL, "TOUCH PAD", 0.50f, 0.07f, 0.08f),
+    OPTIONS(ControlKind.PILL, "OPTIONS", 0.66f, 0.19f, 0.08f),
+    TOUCHPAD(ControlKind.PILL, "TOUCH PAD", 0.50f, 0.19f, 0.08f),
     ;
 
     /** The pad button this control presses (sticks/D-pad report through axes and directions). */
@@ -101,7 +101,9 @@ data class OverlayLayout(
     }
 
     companion object {
-        const val VERSION = 1
+        const val VERSION = 2
+        private val upperControls = setOf(OverlayControl.L1, OverlayControl.L2, OverlayControl.R1,
+            OverlayControl.R2, OverlayControl.OPTIONS, OverlayControl.TOUCHPAD)
         const val DEFAULT_OPACITY = 0.5f
         const val MIN_OPACITY = 0.1f
         val DEFAULT = OverlayLayout()
@@ -112,9 +114,14 @@ data class OverlayLayout(
             val controls = root.optJSONObject("controls") ?: JSONObject()
             val placements = OverlayControl.entries.mapNotNull { control ->
                 val obj = controls.optJSONObject(control.name) ?: return@mapNotNull null
+                val savedY = obj.optDouble("y", control.defaultY.toDouble()).toFloat()
+                // Upgrade the old top row without resetting custom X, size,
+                // visibility or placements already below the new HUD clearance.
+                val y = if (root.optInt("version", 1) < VERSION && control in upperControls &&
+                    savedY.isFinite()) maxOf(savedY, control.defaultY) else savedY
                 control to ControlPlacement(
                     x = obj.optDouble("x", control.defaultX.toDouble()).toFloat(),
-                    y = obj.optDouble("y", control.defaultY.toDouble()).toFloat(),
+                    y = y,
                     scale = obj.optDouble("scale", 1.0).toFloat(),
                     visible = obj.optBoolean("visible", true),
                 ).normalized()

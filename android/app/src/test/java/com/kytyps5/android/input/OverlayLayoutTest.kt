@@ -61,6 +61,22 @@ class OverlayLayoutTest {
     }
 
     @Test
+    fun oldTopControlsMoveBelowHudWithoutResettingOtherCoordinates() {
+        val old = """{"version":1,"opacity":0.4,"controls":{"L1":{"x":0.2,"y":0.08,"scale":1.2,"visible":false},"OPTIONS":{"y":0.35},"CROSS":{"y":0.58}}}"""
+        val parsed = OverlayLayout.fromJson(old)!!
+        val l1 = parsed.placement(OverlayControl.L1)
+        assertEquals(0.2f, l1.x, 1e-6f)
+        assertEquals(0.19f, l1.y, 1e-6f)
+        assertEquals(1.2f, l1.scale, 1e-6f)
+        assertFalse(l1.visible)
+        assertEquals(0.35f, parsed.placement(OverlayControl.OPTIONS).y, 1e-6f)
+        assertEquals(0.58f, parsed.placement(OverlayControl.CROSS).y, 1e-6f)
+        assertEquals(0.4f, parsed.opacity, 1e-6f)
+        val custom = parsed.with(OverlayControl.L1, l1.copy(y = 0.07f))
+        assertEquals(custom, OverlayLayout.fromJson(custom.toJson()))
+    }
+
+    @Test
     fun badJsonIsNullAndUnknownControlsAreIgnored() {
         assertNull(OverlayLayout.fromJson("nope"))
         val parsed = OverlayLayout.fromJson("""{"controls":{"BOGUS":{"x":0.1},"CROSS":{"x":"NaN"}}}""")!!

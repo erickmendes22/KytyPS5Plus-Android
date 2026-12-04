@@ -68,20 +68,9 @@ class GameSettingsDialog(
             isChecked = enabled
             minHeight = 42.dp
         }
-        val shadows = patch("Sombras: locais, cascata e contato", current.dsNoSpotShadows)
+        val shadows = patch("Sombras e iluminação: locais, cascata, contato, AO e SSR", current.dsNoSpotShadows)
+        val noWater = patch("Água: desativar simulação e passes de superfície", current.dsNoWater)
         val particles = patch("Partículas: reduzir passes e modelos", current.dsNoParticles)
-        val lighting = patch("Iluminação secundária: AO, SSR e distância das sombras",
-            current.demonsSoulsLiteLighting || current.dsNoAmbient)
-        val post = patch("Pós-processamento: bloom, motion blur, DOF e granulação",
-            current.demonsSoulsLitePostFx || current.dsNoBloom)
-        var lightingChanged = false
-        var postChanged = false
-        lighting.setOnCheckedChangeListener { _, _ -> lightingChanged = true }
-        post.setOnCheckedChangeListener { _, _ -> postChanged = true }
-        val noDecals = patch("Desativar marcas projetadas", current.dsNoDecals)
-        val noWind = patch("Desativar simulação visual do vento", current.dsNoWind)
-        val noWater = patch("Desativar simulação da superfície da água", current.dsNoWater)
-        val geometry = patch("Tesselação: reduzir distância de detalhe", current.demonsSoulsLiteGeometry)
         val cameraDown = patch("Câmera próxima 35°: distância fixa (corrigida)", current.dsCameraDown)
         val env = EditText(activity).apply {
             setText(EnvVars.format(current.envVars))
@@ -130,17 +119,12 @@ class GameSettingsDialog(
             if (isDs) {
                 addView(label("Resolução interna do jogo", bold = true))
                 addView(dsResolution)
-                addView(label("Patches gráficos (opcionais)", bold = true))
+                addView(label("Patches do jogo", bold = true))
                 addView(shadows)
-                addView(noDecals)
-                addView(noWind)
                 addView(noWater)
                 addView(particles)
-                addView(lighting)
-                addView(post)
-                addView(geometry)
                 addView(cameraDown)
-                addView(label("Névoa atmosférica original preservada. Otimizações de CPU e SRT aplicadas automaticamente.", secondary = true))
+                addView(label("A água pode perder detalhes ou superfície visível; os reflexos SSR são limitados pelo patch de sombras. Névoa atmosférica preservada.", secondary = true))
             } else if (nativeResolution) {
                 addView(label("Resolução interna gerenciada pelo próprio jogo.", secondary = true))
             } else {
@@ -217,15 +201,7 @@ class GameSettingsDialog(
                     dsNoSpotShadows = isDs && shadows.isChecked,
                     dsNoParticles = isDs && particles.isChecked,
                     dsCameraDown = isDs && cameraDown.isChecked,
-                    dsNoDecals = isDs && noDecals.isChecked,
-                    dsNoWind = isDs && noWind.isChecked,
                     dsNoWater = isDs && noWater.isChecked,
-                    dsNoFog = false,
-                    dsNoAmbient = if (isDs && lightingChanged) lighting.isChecked else current.dsNoAmbient,
-                    demonsSoulsLiteLighting = if (isDs && lightingChanged) lighting.isChecked else current.demonsSoulsLiteLighting,
-                    dsNoBloom = if (isDs && postChanged) post.isChecked else current.dsNoBloom,
-                    demonsSoulsLitePostFx = if (isDs && postChanged) post.isChecked else current.demonsSoulsLitePostFx,
-                    demonsSoulsLiteGeometry = isDs && geometry.isChecked,
                 ).forTitle(game.titleId)
                 settings.setGameSettings(game.path, updated)
                 if (titleId != null && presetSwitches.isNotEmpty()) {

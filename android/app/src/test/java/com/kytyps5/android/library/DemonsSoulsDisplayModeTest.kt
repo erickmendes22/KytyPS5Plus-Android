@@ -6,6 +6,125 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DemonsSoulsDisplayModeTest {
+    // Sparse ELF with the exact 1.07 CVar registrations, string addresses
+    // and consuming machine-code witnesses. This fixture also reproduces
+    // the old config so migration never overwrites unknown user edits.
+    private fun productionFixture(root: File): File {
+        val codeVa = 0x920000
+        val codeOffset = 0x1000
+        val codeSize = 0x300000
+        val dataVa = 0x23c0000
+        val dataOffset = 0x301000
+        val dataSize = 0x140000
+        val image = ByteArray(dataOffset + dataSize)
+        val elf = java.nio.ByteBuffer.wrap(image).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        elf.put(byteArrayOf(0x7f, 0x45, 0x4c, 0x46, 2, 1))
+        elf.putLong(0x20, 64L)
+        elf.putShort(0x36, 56)
+        elf.putShort(0x38, 2)
+        for ((i, seg) in listOf(Triple(codeVa, codeOffset, codeSize),
+                Triple(dataVa, dataOffset, dataSize)).withIndex()) {
+            val pos = 64 + i * 56
+            elf.putInt(pos, 1)
+            elf.putInt(pos + 4, if (i == 0) 5 else 4)
+            elf.putLong(pos + 8, seg.second.toLong())
+            elf.putLong(pos + 16, seg.first.toLong())
+            elf.putLong(pos + 32, seg.third.toLong())
+        }
+        fun bytes(hex: String) = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        for ((va, hex, name) in listOf(
+            Triple(0x945cc3, "488d05d4a1a801", "r_enableSpotShadows"),
+            Triple(0x9476eb, "488d05d842aa01", "r_enableCascadeShadows"),
+            Triple(0x947101, "488d05a124b601", "r_contactShadowsEnabled"),
+            Triple(0x945e62, "488d05c0b2af01", "r_enableAmbientShadowing"),
+            Triple(0x94d2fe, "488d0506abab01", "r_ssrMaxIterations"),
+            Triple(0x95d971, "488d051ebfa701", "showParticle"),
+            Triple(0x95d9f2, "488d05f8b4b701", "showParticleModels"),
+            Triple(0x960536, "488d0566bcb801", "r_waterEnableSim"),
+            Triple(0x9604b5, "488d055609b101", "r_waterEnableGeo"),
+            Triple(0x97421d, "488d058312a801", "r_projectedDecalEnable"),
+            Triple(0x95d37d, "488d05615ab201", "r_windSimEnable"),
+        )) {
+            val sig = bytes(hex)
+            sig.copyInto(image, codeOffset + va - codeVa)
+            val disp = java.nio.ByteBuffer.wrap(sig).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(3)
+            (name + '\u0000').toByteArray().copyInto(image, dataOffset + va + 7 + disp - dataVa)
+        }
+        for ((va, sig) in listOf(
+            0x9cf314 to "4180bd0c010000010f85d8030000",
+            0x94d314 to "c78550ffffff01000000c745bc00010000",
+            0xbfb2f1 to "8b8a9c07000041898e14020000",
+            0xa6a3e9 to "80b829090000000f84c3000000",
+            0xa0f67f to "4180bd28090000010f850c010000",
+        )) bytes(sig).copyInto(image, codeOffset + va - codeVa)
+        return File(root, "eboot.bin").apply { writeBytes(image) }
+    }
+
+    @Test fun productionProfilesCutOnlySelectedGroupsAndRestoreLegacyConfigs() {
+        val root = Files.createTempDirectory("ds-four-game-patches").toFile()
+        try {
+            val eboot = productionFixture(root)
+            val misc = File(root, "misc").apply { mkdirs() }
+            val config = File(misc, "renderconfig_ps5_perf.txt")
+            val original = "+r_Wants4K = WantsHigh\n+r_ssrMaxIterations = 128\n+fog_enable = true\n+keep=1\n"
+            config.writeText(original)
+            val old = DemonsSoulsDisplayMode.configure(root, true, shadows = true,
+                particles = true, decals = true, wind = true, water = true)
+            assertTrue(old.message, old.ok)
+            for (mask in (0 until 16).reversed()) {
+                val perf = mask and 1 != 0
+                val shadows = mask and 2 != 0
+                val particles = mask and 4 != 0
+                val water = mask and 8 != 0
+                val result = DemonsSoulsDisplayMode.configureGamePatches(root, perf,
+                    shadows = shadows, particles = particles, water = water)
+                assertTrue(result.message, result.ok)
+                val text = config.readText()
+                assertEquals(shadows, text.contains("+r_enableAmbientShadowing = false"))
+                assertEquals(shadows, text.contains("+r_enableSpotShadows = false"))
+                assertEquals(shadows, text.contains("+r_enableCascadeShadows = false"))
+                assertEquals(shadows, text.contains("+r_contactShadowsEnabled = false"))
+                assertTrue(text.contains("+r_ssrMaxIterations = " + if (shadows) "32" else "128"))
+                assertEquals(particles, text.contains("+showParticle = false"))
+                assertEquals(particles, text.contains("+showParticleModels = false"))
+                assertEquals(water, text.contains("+r_waterEnableSim = false"))
+                assertEquals(water, text.contains("+r_waterEnableGeo = false"))
+                assertFalse(text.contains("r_projectedDecalEnable") || text.contains("r_windSimEnable"))
+                assertTrue(text.contains("+fog_enable = true") && text.contains("+keep=1"))
+                assertEquals(perf, text.contains("WantsPerf"))
+                assertFalse(DemonsSoulsDisplayMode.configureGamePatches(root, perf,
+                    shadows = shadows, particles = particles, water = water).changed)
+            }
+            assertEquals(original, config.readText())
+            // Reject a different consuming instruction even if its name and registration match.
+            java.io.RandomAccessFile(eboot, "rw").use { raf ->
+                raf.seek(0x1000L + 0xa0f67fL - 0x920000L)
+                raf.writeByte(0)
+            }
+            val refused = DemonsSoulsDisplayMode.configureGamePatches(root, true, water = true)
+            assertFalse(refused.ok)
+            assertEquals(original, config.readText())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun existingLowerSsrLimitNeverIncreasesAndUnknownEditsAreRefused() {
+        val root = Files.createTempDirectory("ds-ssr-cap").toFile()
+        try {
+            productionFixture(root)
+            val misc = File(root, "misc").apply { mkdirs() }
+            val config = File(misc, "renderconfig_ps5_perf.txt")
+            val original = "+r_ssrMaxIterations = 16\n+keep=1\n"
+            config.writeText(original)
+            val result = DemonsSoulsDisplayMode.configureGamePatches(root, false, shadows = true)
+            assertTrue(result.message, result.ok)
+            assertTrue(config.readText().contains("+r_ssrMaxIterations = 16"))
+            config.appendText("+user_change = true\n")
+            val modified = config.readText()
+            assertFalse(DemonsSoulsDisplayMode.configureGamePatches(root, false).ok)
+            assertEquals(modified, config.readText())
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun visualPassesApplyIndependentlyAndRestoreExistingProfiles() {
         val root = Files.createTempDirectory("ds-visual-passes").toFile()
         try {
