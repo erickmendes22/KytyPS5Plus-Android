@@ -60,7 +60,11 @@ class GameGridAdapter(
         h.placeholder.text = game.title.split(' ', '-', '_').filter { it.isNotEmpty() }
             .take(2).joinToString("") { it.take(1).uppercase() }
         h.placeholder.visibility = View.GONE
-        covers.load(game.icon, h.cover) { h.placeholder.visibility = View.VISIBLE }
+        covers.load(game.banner ?: game.icon, h.cover) {
+            if (game.banner != null && game.icon != null && game.banner != game.icon) {
+                covers.load(game.icon, h.cover) { h.placeholder.visibility = View.VISIBLE }
+            } else h.placeholder.visibility = View.VISIBLE
+        }
         view.setOnClickListener { onPlay(game) }
         view.setOnLongClickListener { onSettings(game); true }
         h.play.setOnClickListener { onPlay(game) }
@@ -84,7 +88,9 @@ class GameGridAdapter(
                 ellipsize = TextUtils.TruncateAt.END
             }
         val cover = ImageView(context).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
+            // Fill the complete width without stretching the artwork. Prefer the game's
+            // landscape artwork, with a centered crop for square icons.
+            scaleType = ImageView.ScaleType.CENTER_CROP
             background = rounded(Color.rgb(9, 17, 29), 12)
         }
         val placeholder = text("", 30f, Color.rgb(154, 213, 250), true).apply {
@@ -97,6 +103,8 @@ class GameGridAdapter(
             background = rounded(Color.argb(215, 9, 17, 29), 7)
         }
         val image = FrameLayout(context).apply {
+            background = rounded(Color.rgb(9, 17, 29), 12)
+            clipToOutline = true
             addView(cover, FrameLayout.LayoutParams(-1, -1))
             addView(placeholder, FrameLayout.LayoutParams(-1, -1))
             addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {

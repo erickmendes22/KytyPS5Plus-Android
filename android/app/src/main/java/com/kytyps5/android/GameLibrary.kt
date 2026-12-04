@@ -18,6 +18,7 @@ data class GameEntry(
     val title: String,
     val titleId: String? = null,
     val icon: File? = null,
+    val banner: File? = null,
 ) {
     val path: String get() = folder.absolutePath
 }
@@ -43,6 +44,8 @@ object GameLibrary {
     const val PARAM_JSON = "sce_sys/param.json"
     const val PARAM_SFO = "sce_sys/param.sfo"
     const val ICON = "sce_sys/icon0.png"
+    const val BANNER = "sce_sys/pic1.png"
+    const val BANNER_ALT = "sce_sys/pic0.png"
     private const val MAX_SFO_BYTES = 64 * 1024
     private const val MAX_PARAM_JSON_BYTES = 1024 * 1024
     const val ZARCHIVE_EXTENSION = "zar"
@@ -165,7 +168,8 @@ object GameLibrary {
             ?: folder.name
         val titleId = json?.stringOr("titleId")?.trim()?.ifEmpty { null }
             ?: (sfo?.get("TITLE_ID") as? String)?.trim()?.ifEmpty { null }
-        return GameEntry(folder, title, titleId, File(folder, ICON).takeIf { it.isFile })
+        val banner = listOf(BANNER, BANNER_ALT).map { File(folder, it) }.firstOrNull { it.isFile }
+        return GameEntry(folder, title, titleId, File(folder, ICON).takeIf { it.isFile }, banner)
     }
 
     private fun readParamJson(folder: File): JSONObject? = try {

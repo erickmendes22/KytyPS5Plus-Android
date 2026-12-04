@@ -34,6 +34,7 @@ class PerformanceHud(context: Context) {
     @Volatile
     private var mode: HudMode = HudMode.COMPACT
     private var previousCpu: Pair<Long, Long>? = null
+    private var previousAppCpu: Pair<Long, Long>? = null
 
     @Volatile
     private var frames: FrameStats? = null
@@ -79,6 +80,60 @@ class PerformanceHud(context: Context) {
             }, LinearLayout.LayoutParams(dp(width),-2))
         }
     }
+    private val fullLabels = mutableListOf<TextView>()
+    private val fullValues = mutableListOf<TextView>()
+    private val fullPanel = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        visibility = View.GONE
+        val widths = listOf(36, 54, 54, 43, 54, 64, 58, 66, 49)
+        val metrics = HudFormatter.fullMetrics(HudSample())
+        // One unobtrusive strip on wide landscape screens; two fixed rows on
+        // narrower displays. All values and their units have their own cells.
+        val groups = if (context.resources.configuration.screenWidthDp >= 600)
+            listOf(metrics.indices.toList()) else listOf((0..4).toList(), (5..8).toList())
+        groups.forEachIndexed { rowIndex, indices ->
+            if (rowIndex > 0) addView(View(context).apply {
+                setBackgroundColor(Color.argb(75, 123, 158, 184))
+            }, LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(3); bottomMargin = dp(3) })
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                indices.forEachIndexed { indexInRow, index ->
+                    if (indexInRow > 0) addView(View(context).apply {
+                        setBackgroundColor(Color.argb(75, 123, 158, 184))
+                    }, LinearLayout.LayoutParams(dp(1), dp(24)))
+                    val label = TextView(context).apply {
+                        text = metrics[index].label
+                        textSize = 8.5f
+                        gravity = Gravity.CENTER
+                        includeFontPadding = false
+                        setSingleLine(true)
+                        setTextColor(Color.rgb(171, 191, 211))
+                    }
+                    val value = TextView(context).apply {
+                        text = metrics[index].value
+                        textSize = if (index == 0) 15f else 12f
+                        gravity = Gravity.CENTER
+                        includeFontPadding = false
+                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                        setSingleLine(true)
+                        setTextColor(if (index == 0) Color.rgb(102, 222, 241) else Color.rgb(235, 243, 251))
+                    }
+                    fullLabels += label
+                    fullValues += value
+                    addView(LinearLayout(context).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER
+                        minimumWidth = dp(widths[index])
+                        setPadding(dp(3), 0, dp(3), 0)
+                        addView(label, LinearLayout.LayoutParams(-1, -2))
+                        addView(value, LinearLayout.LayoutParams(-1, -2))
+                    }, LinearLayout.LayoutParams(dp(widths[index]), -2))
+                }
+            }, LinearLayout.LayoutParams(-2, -2))
+        }
+    }
     private val measurements = TextView(context).apply {
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         textSize = 10f
@@ -99,6 +154,7 @@ class PerformanceHud(context: Context) {
             setStroke(dp(1), Color.argb(140, 81, 136, 166))
         }
         addView(compactRow)
+        addView(fullPanel)
         addView(measurements)
         contentDescription = "HUD de desempenho. Arraste para mover."
         isClickable = true
@@ -108,16 +164,19 @@ class PerformanceHud(context: Context) {
     private fun render(sample: HudSample, activeMode: HudMode) {
         val compact = activeMode == HudMode.COMPACT
         compactRow.visibility = if (compact) View.VISIBLE else View.GONE
-        measurements.visibility = if (compact) View.GONE else View.VISIBLE
+        fullPanel.visibility = if (activeMode == HudMode.FULL) View.VISIBLE else View.GONE
+        measurements.visibility = if (activeMode == HudMode.MINIMAL) View.VISIBLE else View.GONE
         if (compact) {
             HudFormatter.compactValues(sample).forEachIndexed { i, value ->
                 if (compactValues[i].text.toString() != value) compactValues[i].text = value
             }
+        } else if (activeMode == HudMode.FULL) {
+            HudFormatter.fullMetrics(sample).forEachIndexed { i, metric ->
+                if (fullLabels[i].text.toString() != metric.label) fullLabels[i].text = metric.label
+                if (fullValues[i].text.toString() != metric.value) fullValues[i].text = metric.value
+            }
         } else {
-            val lines = HudFormatter.lines(sample, activeMode)
-            val formatted = if (activeMode == HudMode.FULL)
-                lines.chunked(3).joinToString("\n") { it.joinToString("  ·  ") }
-                else lines.single()
+            val formatted = HudFormatter.lines(sample, HudMode.MINIMAL).single()
             if (measurements.text.toString() != formatted) measurements.text = formatted
         }
     }
@@ -145,7 +204,11 @@ class PerformanceHud(context: Context) {
         val t = HandlerThread("KytyHud").apply { start() }
         thread = t
         background = Handler(t.looper).also { handler ->
-            handler.post { Log.i(TAG, "HUD sensors: ${sensors.describe()}") }
+            handler.post {
+                previousCpu = null
+                previousAppCpu = null
+                Log.i(TAG, "HUD sensors: ${sensors.describe()}")
+            }
             handler.post(object : Runnable {
                 override fun run() {
                     val activeMode = mode
@@ -173,11 +236,14 @@ class PerformanceHud(context: Context) {
         val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
         val temp = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
         val status = battery?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val systemCpu = if (activeMode == HudMode.FULL) cpuLoadPercent() else null
+        val appCpu = if (activeMode == HudMode.FULL) appCpuLoadPercent() else null
         return HudSample(
             // The title stops updating while the emulator is paused or stalled: show "FPS --" then.
             frames = frame,
             gpuLoadPercent = sensors.gpuLoadPercent(),
-            cpuLoadPercent = if (activeMode == HudMode.FULL) cpuLoadPercent() else null,
+            cpuLoadPercent = systemCpu,
+            appCpuLoadPercent = appCpu,
             memory = RealSensorFiles.read(PROC_MEMINFO)?.let(MemInfo::parse),
             appRssMiB = RealSensorFiles.read(PROC_STATUS)?.let(SysfsSensors::parseVmRssMiB),
             batteryPercent = if (level >= 0 && scale > 0) level * 100 / scale else null,
@@ -191,7 +257,8 @@ class PerformanceHud(context: Context) {
         val line = RealSensorFiles.read("/proc/stat")?.lineSequence()?.firstOrNull() ?: return null
         val values = line.split(Regex("\\s+")).drop(1).mapNotNull(String::toLongOrNull)
         if (values.size < 4) return null
-        val total = values.sum()
+        // guest/guest_nice are already included in user/nice.
+        val total = values.take(8).sum()
         val idle = values[3] + (values.getOrNull(4) ?: 0L)
         val previous = previousCpu
         previousCpu = total to idle
@@ -199,6 +266,15 @@ class PerformanceHud(context: Context) {
         val delta = total - previous.first
         return if (delta > 0L) (((delta - (idle - previous.second)) * 100) / delta).toInt().coerceIn(0, 100)
             else null
+    }
+
+    private fun appCpuLoadPercent(): Int? {
+        val now = SystemClock.elapsedRealtime()
+        val cpu = android.os.Process.getElapsedCpuTime()
+        val previous = previousAppCpu
+        previousAppCpu = now to cpu
+        return previous?.let { HudFormatter.appCpuPercent(cpu - it.second, now - it.first,
+            Runtime.getRuntime().availableProcessors()) }
     }
 
     private companion object {

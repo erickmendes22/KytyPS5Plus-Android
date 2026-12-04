@@ -214,6 +214,21 @@ class GameLibraryTest {
     }
 
     @Test
+    fun readEntryPrefersLandscapeArtworkAndPreservesIcon() {
+        makeGame("PPSA23566", """{"titleId":"PPSA23566","titleName":"UFC"}""")
+        val dir = File(root,"PPSA23566")
+        val icon = File(dir, GameLibrary.ICON).apply { writeBytes(byteArrayOf(1)) }
+        val alt = File(dir, GameLibrary.BANNER_ALT).apply { writeBytes(byteArrayOf(1)) }
+        assertEquals(alt, GameLibrary.readEntry(dir).banner)
+        val banner = File(dir, GameLibrary.BANNER).apply { writeBytes(byteArrayOf(1)) }
+        assertEquals(banner, GameLibrary.readEntry(dir).banner)
+        assertEquals(icon, GameLibrary.readEntry(dir).icon)
+        banner.delete()
+        alt.delete()
+        assertEquals(null, GameLibrary.readEntry(dir).banner)
+    }
+
+    @Test
     fun paramSfoSuppliesTitleAndIdWhenParamJsonLacksThem() {
         makeGame("CUSA1", "{}")
         File(root, "CUSA1/" + GameLibrary.PARAM_SFO)

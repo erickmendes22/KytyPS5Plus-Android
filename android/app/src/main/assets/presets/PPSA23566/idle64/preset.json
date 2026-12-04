@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "id": "idle64",
+  "name": "Reduzir submits prematuros (64 trabalhos)",
+  "description": "UFC 6: aumenta de 16 para 64 o mínimo de draws/dispatches antes de um submit opcional por GPU ociosa e protege passes gráficos abertos. Mantém submits e esperas obrigatórios, relógio, cenário e lutadores. Controle A/B: pode reduzir overhead de CPU/timeline, mas o ganho em FPS precisa ser medido; desligue se piorar.",
+  "launch": {
+    "env": {
+      "KYTY_DS_IDLE_MIN": "64"
+    }
+  }
+}

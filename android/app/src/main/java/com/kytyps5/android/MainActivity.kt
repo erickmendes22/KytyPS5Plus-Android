@@ -747,7 +747,7 @@ class MainActivity : Activity() {
     private companion object {
         const val REQUEST_PICK_GAMES_FOLDER = 1
         const val REQUEST_EXPORT_LOGS = 4
-        const val COVER_DP = 192
+        const val COVER_DP = 256
     }
 
     private fun label(

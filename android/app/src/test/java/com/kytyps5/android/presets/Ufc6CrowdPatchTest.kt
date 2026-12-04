@@ -39,41 +39,25 @@ class Ufc6CrowdPatchTest {
         assertEquals("UFC 6 — sem plateia (mais FPS)", old.name)
     }
 
-    @Test fun animationAndLensFlareAreIndependentAndKeepLegacyProfiles() {
+    @Test fun rejectedEffectsAreRetiredAndIdleThresholdIsIndependent() {
         val presets = GamePresets.activePerformancePresets("PPSA23566", catalog.forTitle("PPSA23566"))
-        fun bytes(id: String): JSONObject {
-            val p = presets.single { it.id == id }
-            return JSONObject(String(catalog.launchFileBytes(p, requireNotNull(p.launch.gamePatch)), Charsets.UTF_8))
-        }
-        fun writes(j: JSONObject) = j.getJSONArray("mods").getJSONObject(0).getJSONArray("memory")
-        val old = writes(bytes("nocrowd"))
-        val prep = writes(bytes("nocrowdprep"))
-        val anim = writes(bytes("nocrowdanim"))
-        val flare = writes(bytes("nofgflare"))
-        assertEquals(4,old.length())
-        assertEquals(6,prep.length())
-        assertEquals(7,anim.length())
-        assertEquals(2,flare.length())
-        for (i in 0 until 6) assertEquals(prep.getJSONObject(i).toString(),anim.getJSONObject(i).toString())
-        assertEquals("0x04a6d430",anim.getJSONObject(6).getString("offset"))
-        assertEquals("c38bbf200300008bb680620000488b07488b4038ffe0",anim.getJSONObject(6).getString("on"))
-        assertEquals("80b86008000001eb12",flare.getJSONObject(0).getString("on"))
-        assertEquals("80b8600800000190e9a0000000",flare.getJSONObject(1).getString("on"))
-        val ids = setOf("nocrowdanim","nofgflare")
-        assertEquals(ids + "nocrowd" + "nocrowdprep", GamePresets.selectedUfcCrowd(ids))
-        assertEquals(ids,GamePresets.effectivePresetIds("PPSA23566",ids))
-        assertEquals(setOf("nofgflare"),GamePresets.effectivePresetIds("PPSA23566",setOf("nofgflare")))
-        val root = java.nio.file.Files.createTempDirectory("ufc6-effects").toFile()
-        try {
-            val a = File(root,"anim.json").apply { writeText(bytes("nocrowdanim").toString()) }
-            val f = File(root,"flare.json").apply { writeText(bytes("nofgflare").toString()) }
-            val merged = JSONObject(PresetGamePatchCombiner(root).combine("PPSA23566",
-                listOf("nofgflare" to f, "nocrowdanim" to a)).readText())
-            assertEquals("@ufc6-effects-combined-v1",merged.getString("version"))
-            assertEquals(2,merged.getJSONArray("mods").length())
-            assertEquals(2,merged.getJSONArray("mods").getJSONObject(0).getJSONArray("memory").length())
-            assertEquals(7,merged.getJSONArray("mods").getJSONObject(1).getJSONArray("memory").length())
-        } finally { root.deleteRecursively() }
+        assertEquals(setOf("nocrowd", "nocrowdprep", "idle64"), presets.map { it.id }.toSet())
+        val oldIds = setOf("nocrowdanim", "nofgflare")
+        assertEquals(setOf("nocrowd","nocrowdprep"), GamePresets.selectedUfcCrowd(oldIds))
+        assertEquals(setOf("nocrowdprep"), GamePresets.effectivePresetIds("PPSA23566",oldIds))
+        assertEquals(emptySet<String>(), GamePresets.effectivePresetIds("PPSA23566",setOf("nofgflare")))
+        val idle = presets.single { it.id == "idle64" }
+        assertEquals(mapOf("KYTY_DS_IDLE_MIN" to "64"), idle.launch.env)
+        assertNull(idle.launch.gamePatch)
+        assertNull(idle.launch.renderScale)
+        val ids = oldIds + "idle64"
+        assertEquals(setOf("nocrowdprep","idle64"), GamePresets.effectivePresetIds("PPSA23566",ids))
+        val plan = PresetLaunchArgs.plan(listOf(
+            PresetLaunchArgs.Resolved(idle.id,idle.launch,null),
+            PresetLaunchArgs.Resolved("nocrowdprep",presets.single { it.id == "nocrowdprep" }.launch,"/tmp/old.json")))
+        assertEquals(listOf("--env","KYTY_DS_IDLE_MIN=64","--game-patch","/tmp/old.json"),plan.args)
+        assertTrue(plan.conflicts.isEmpty())
+        assertEquals(emptySet<String>(), GamePresets.effectivePresetIds("PPSA23566",emptySet()))
     }
 
     private val root = File("src/main/assets/presets")

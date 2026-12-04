@@ -47,28 +47,27 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
         }
 
         /** Normalize saved selections including the old extended-only preference. */
-        internal fun selectedUfcCrowd(ids: Set<String>): Set<String> =
-            when {
-                "nocrowdanim" in ids -> ids + "nocrowdprep" + "nocrowd"
-                "nocrowdprep" in ids -> ids + "nocrowd"
-                else -> ids
-            }
+        internal fun selectedUfcCrowd(ids: Set<String>): Set<String> {
+            // #927 confirmed application but no user-observed gain. Retire both
+            // effects even for saved selections, retaining the two older cuts.
+            val retained = ids - setOf("nocrowdanim", "nofgflare")
+            return if ("nocrowdanim" in ids || "nocrowdprep" in retained)
+                retained + "nocrowdprep" + "nocrowd" else retained
+        }
 
         /** The extended file already contains the four original sites. */
         internal fun effectivePresetIds(titleId: String, ids: Set<String>): Set<String> {
             if (!titleId.equals("PPSA23566", ignoreCase = true)) return normalizedShadowChoice(titleId, ids)
             val selected = selectedUfcCrowd(ids)
-            return when {
-                "nocrowdanim" in selected -> selected - "nocrowdprep" - "nocrowd"
-                "nocrowdprep" in selected -> selected - "nocrowd"
-                else -> selected
-            }
+            return if ("nocrowdprep" in selected) selected - "nocrowd" else selected
         }
 
         internal fun activePerformancePresets(titleId: String, shipped: List<GamePreset>): List<GamePreset> =
             shipped.asSequence()
                 .filterNot { it.id.startsWith("res") ||
-                    (titleId.equals("PPSA24156", ignoreCase = true) && it.id == "native720") }
+                    (titleId.equals("PPSA24156", ignoreCase = true) && it.id == "native720") ||
+                    (titleId.equals("PPSA23566", ignoreCase = true) &&
+                        it.id in setOf("nocrowdanim", "nofgflare")) }
                 .map { preset ->
                     if (titleId.equals("PPSA21567", ignoreCase = true) && preset.id == "perf720") {
                         preset.copy(

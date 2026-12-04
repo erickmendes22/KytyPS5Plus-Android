@@ -26,10 +26,33 @@ data class HudSample(
     val batteryPercent: Int? = null,
     val batteryTempC: Float? = null,
     val batteryCharging: Boolean? = null,
+    // Normalized process CPU load, only used when Android hides /proc/stat.
+    val appCpuLoadPercent: Int? = null,
 )
 
 /** Formats a [HudSample] into compact lines (GameNative/Winlator-style HUD, own implementation). */
 object HudFormatter {
+    data class Metric(val label: String, val value: String)
+
+    /** Fixed, independent cells: no changing rows when a sensor is missing. */
+    fun fullMetrics(s: HudSample): List<Metric> = listOf(
+        Metric("FPS", s.frames?.let { String.format(Locale.US, "%.0f", it.fps) } ?: "--"),
+        Metric("FRAME MS", s.frames?.frameTimeMs?.let { String.format(Locale.US, "%.1f", it) } ?: "--"),
+        Metric(if (s.cpuLoadPercent == null && s.appCpuLoadPercent != null) "CPU APP" else "CPU",
+            (s.cpuLoadPercent ?: s.appCpuLoadPercent)?.let { "$it%" } ?: "--"),
+        Metric("GPU", s.gpuLoadPercent?.let { "$it%" } ?: "--"),
+        Metric("TEMP BAT", s.batteryTempC?.let(::deg) ?: "--"),
+        Metric("RAM GB", s.memory?.let { "${gib(it.usedKb)}/${gib(it.totalKb)}" } ?: "--"),
+        Metric("APP MB", s.appRssMiB?.toString() ?: "--"),
+        Metric("SWAP GB", s.memory?.takeIf { it.swapTotalKb > 0 }?.let { "${gib(it.swapUsedKb)}/${gib(it.swapTotalKb)}" } ?: "--"),
+        Metric("BATERIA", s.batteryPercent?.let { "$it%" + if (s.batteryCharging == true) "⚡" else "" } ?: "--"),
+    )
+
+    /** Percentage of all available logical-core capacity, not one-core percentage. */
+    fun appCpuPercent(cpuDeltaMs: Long, elapsedMs: Long, cores: Int): Int? =
+        if (cpuDeltaMs < 0 || elapsedMs <= 0 || cores <= 0) null
+        else (100.0 * cpuDeltaMs / elapsedMs / cores).toInt().coerceIn(0, 100)
+
 
     fun lines(sample: HudSample, mode: HudMode = HudMode.FULL): List<String> = when (mode) {
         HudMode.MINIMAL -> listOf(fps(sample))

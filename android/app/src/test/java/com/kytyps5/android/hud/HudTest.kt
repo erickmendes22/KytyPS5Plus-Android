@@ -33,6 +33,39 @@ class HudTest {
     }
 
     @Test
+    fun fullMetricsHaveStableCellsAndRealCpuSource() {
+        val empty = HudFormatter.fullMetrics(HudSample())
+        assertEquals(9, empty.size)
+        assertEquals(listOf("FPS", "FRAME MS", "CPU", "GPU", "TEMP BAT", "RAM GB", "APP MB", "SWAP GB", "BATERIA"),
+            empty.map { it.label })
+        assertTrueForAll(empty.map { it.value == "--" })
+        val metrics = HudFormatter.fullMetrics(HudSample(frames = FrameStats(10, 56.0),
+            appCpuLoadPercent = 21, gpuLoadPercent = 0, batteryTempC = 33f, batteryPercent = 90,
+            batteryCharging = true, appRssMiB = 3175, memory = MemInfo(16L shl 20, 8L shl 20, 20L shl 20, 16L shl 20)))
+        assertEquals(listOf("56","17.9","21%","0%","33°C","8.0/16.0","3175","4.0/20.0","90%⚡"),
+            metrics.map { it.value })
+        assertEquals("CPU APP", metrics[2].label)
+        assertEquals("CPU", HudFormatter.fullMetrics(HudSample(cpuLoadPercent=40, appCpuLoadPercent=21))[2].label)
+        assertEquals(25, HudFormatter.appCpuPercent(2000, 1000, 8))
+        assertNull(HudFormatter.appCpuPercent(5,0,8))
+        assertNull(HudFormatter.appCpuPercent(-1,1000,8))
+    }
+
+    private fun assertTrueForAll(values: List<Boolean>) = org.junit.Assert.assertTrue(values.all { it })
+
+    @Test
+    fun zeroPercentageCanUseValidBusyCountersButIsNotFabricated() {
+        val root = "/sys/class/kgsl/kgsl-3d0"
+        fun load(pct: String, busy: String) = SysfsSensors(MapFiles(mapOf(
+            "$root/gpu_busy_percentage" to pct, "$root/gpubusy" to busy))).gpuLoadPercent()
+        assertEquals(70, load("0 %","700 1000"))
+        assertEquals(0, load("0 %","0 1000"))
+        assertEquals(0, load("0 %","0 0"))
+        assertEquals(50, load("50 %","700 1000"))
+        assertNull(load("999","0 0"))
+    }
+
+    @Test
     fun temperaturesComeFromKgslOrMatchingThermalZones() {
         val files = MapFiles(
             mapOf(

@@ -80,9 +80,11 @@ class SysfsSensors(private val files: SensorFiles = RealSensorFiles) {
 
     /** GPU busy percentage 0..100, or null when no readable source exists. */
     fun gpuLoadPercent(): Int? {
-        files.read("$KGSL/gpu_busy_percentage")?.let { parseLeadingInt(it) }?.let { return it.coerceIn(0, 100) }
-        files.read("$KGSL/gpubusy")?.let(::parseGpuBusy)?.let { return it }
-        return null
+        val percentage = files.read("$KGSL/gpu_busy_percentage")?.let(::parseLeadingInt)?.takeIf { it in 0..100 }
+        if (percentage != null && percentage > 0) return percentage
+        // Some KGSL builds expose a zero percentage node but valid interval
+        // counters. Prefer the valid measured interval; retain a genuine zero.
+        return files.read("$KGSL/gpubusy")?.let(::parseGpuBusy) ?: percentage
     }
 
     fun gpuTempC(): Float? =
