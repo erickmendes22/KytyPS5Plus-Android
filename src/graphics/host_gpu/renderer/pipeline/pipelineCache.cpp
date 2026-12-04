@@ -1335,14 +1335,15 @@ struct PipelineCache::ProgramCache {
 			const char* value = std::getenv("KYTY_UFC6_PERF");
 			return value && std::strcmp(value, "1") == 0;
 		}();
-		const auto lookup = [&]() -> decltype(programs)::value_type* {
+		using ProgramNode = std::pair<const ProgramKey, SourceEntry>;
+		const auto lookup = [&]() -> ProgramNode* {
 			if (ufc && (stage == ShaderType::Pixel || stage == ShaderType::Vertex)) {
 				return last_graphics_source[stage == ShaderType::Pixel].Find(programs, lookup_key);
 			}
 			const auto it = programs.find(lookup_key);
 			return it == programs.end() ? nullptr : &*it;
 		};
-		auto* entry = lookup();
+		ProgramNode* entry = lookup();
 		ShaderRecompiler::IR::SrtRuntime             runtime {
 		    .user_data                  = user_data,
 		    .shader_base                = params.Base(),
@@ -1441,7 +1442,7 @@ struct PipelineCache::ProgramCache {
 			if (!prewalk) WalkFan::Count(prewalk_reason);
 		}
 		if (entry != nullptr) {
-			auto& cached = entry->second;
+			SourceEntry& cached = entry->second;
 			Permutation* permutation = nullptr;
 			if (cached.call_source) {
 				source_changed = cached.RefreshCallSource(runtime);
@@ -1585,7 +1586,7 @@ struct PipelineCache::ProgramCache {
 				const Common::PerfStats::ScopedTranslatePhase phase(Common::PerfStats::TranslatePhase::Plan);
 				entry->second.resource_plan = ShaderRecompiler::IR::ExtractResourcePlan(translated.program);
 			}
-			if (const auto* permutation = entry->second.FindPermutation<true>(runtime, push_data_cursor)) {
+			if (const auto* permutation = entry->second.template FindPermutation<true>(runtime, push_data_cursor)) {
 				ReconcileDsMaterialScalars(entry->second.resource_plan, entry->second.resources);
 				input_info.stage = {.program = &permutation->program, .resources = &entry->second.resources};
 				permutation->program.bindings.AdvancePushData(push_data_cursor);

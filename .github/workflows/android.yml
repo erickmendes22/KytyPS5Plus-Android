@@ -181,11 +181,22 @@ jobs:
         run: ccache --zero-stats
 
       - name: Build native libraries
+        id: native_build
         if: steps.native.outputs.reused != 'true'
         run: |
           ccache --max-size=3G
+          if [ "$GITHUB_REF_NAME" = investigate/ufc6-shader-waits-941 ]; then
+            ninja -C _Build/android CMakeFiles/kyty_emulator.dir/src/graphics/host_gpu/renderer/pipeline/pipelineCache.cpp.o
+          fi
           ninja -C _Build/android kyty_emulator
           ccache --show-stats
+
+      - name: Preserve UFC compiler objects after a native build failure
+        if: failure() && github.ref_name == 'investigate/ufc6-shader-waits-941' && steps.native_build.outcome == 'failure'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-android-${{ github.sha }}-partial-${{ github.run_attempt }}
 
       - name: Stage native libraries
         if: steps.native.outputs.reused != 'true'
