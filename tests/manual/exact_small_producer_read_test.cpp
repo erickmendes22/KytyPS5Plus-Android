@@ -73,7 +73,46 @@ static void CheckSparseSource() {
     assert(!mask.Has(796));
 }
 
+static void CheckOutputWrites() {
+    for(uint32_t words:{180u,796u}) {
+        Shape shape{{0x200300000ull,words*4ull},{0x208880010ull,words*4ull},
+                    {0x2174ff4f8ull,16},words,(words+63)/64};
+        const auto dest=shape.destination.address;
+        std::array<uint32_t,MaxWords> input{};
+        input.fill(7);
+        ReadTable table;
+        for(uint32_t lane=0;lane<words;++lane) {
+            assert(table.Arm(shape,std::span(input).first(words),
+                             std::array{words,2u,0u,0u},{1,2},10,1));
+            auto* rec=table.Find(dest,4);assert(rec);
+            // Populate the cached sampler before the exact partial write.
+            (void)rec->SamplerMirror(dest+320);
+            table.InvalidateWritten(dest+4ull*lane+1,1);
+            for(uint32_t i=0;i<words;++i)
+                assert((table.Find(dest+4ull*i,4)!=nullptr)==(i!=lane));
+            assert((table.FindSamplerMirror(dest+320)!=nullptr)==(lane<80||lane>=84));
+            if(lane>=80&&lane<84)assert(rec->SamplerMirror(dest+320).empty());
+            if(lane>0) {
+                std::array<uint32_t,2> pair{0xdeadbeefu,0xcafebabeu};
+                const auto before=pair;
+                assert(!table.ReadRange(*rec,dest+4ull*(lane-1),pair)&&pair==before);
+            }
+        }
+        table.InvalidateWritten(dest-2,3);
+        assert(!table.Find(dest,4));
+        table.InvalidateWritten(dest+4,words*4ull-4);
+        assert(!table.Active());
+        assert(table.Arm(shape,std::span(input).first(words),
+                         std::array{words,2u,0u,0u},{1,2},11,1));
+        assert(table.Find(dest,4));
+        table.Invalidate(dest+4,1); // owner and CPU write invalidation stays conservative
+        assert(!table.Active());
+    }
+    std::puts("exact output-write coverage: 666016 word checks, cached sampler and atomic run guards");
+}
+
 int main() {
+    CheckOutputWrites();
     CheckSparseSource();
     // Replay the 796-word producer shape with diverse input values and
     // reciprocal periods. Each accepted batch must equal the independent

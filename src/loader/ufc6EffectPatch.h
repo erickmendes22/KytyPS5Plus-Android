@@ -13,7 +13,7 @@ struct Site {
 };
 // Exact signatures, coordinates in the original loader convention. All must
 // independently match guest bytes at a single slide before ApplyWrites.
-inline constexpr std::array<Site,9> Sites {{
+inline constexpr std::array<Site,20> Sites {{
     {0x04a634ceull, "83bf180e0000000f8447030000", "83bf180e00000090e947030000"},
     {0x04a63e94ull, "83bf180e0000000f8453010000", "83bf180e00000090e953010000"},
     {0x04a642a5ull, "83bf180e0000000f84ab010000", "83bf180e00000090e9ab010000"},
@@ -23,7 +23,22 @@ inline constexpr std::array<Site,9> Sites {{
     {0x04a6d430ull, "488bbf200300008bb680620000488b07488b4038ffe0", "c38bbf200300008bb680620000488b07488b4038ffe0"},
     {0x075ca672ull, "80b860080000017512", "80b86008000001eb12"},
     {0x075cb11dull, "80b860080000010f85a0000000", "80b8600800000190e9a0000000"},
+    // Graphics settings reflection: ShadowmapsEnable +0x221,
+    // TransparencyShadowmapsEnable +0x235. Six copy sites force false;
+    // five conditional sites take the existing disabled branch.
+    {0x03e63a69ull, "0fb68321020000418886210200008b836c0100004189", "b8000000006690418886210200008b836c0100004189"},
+    {0x074252acull, "0fb6832102000041888621020000c5f8108320010000", "b800000000669041888621020000c5f8108320010000"},
+    {0x07cf97a3ull, "0fb68321020000418886210200000fb683b102000041", "b8000000006690418886210200000fb683b102000041"},
+    {0x02c7c7f1ull, "0fb68335020000418886350200004883c4085b415c41", "b8000000006690418886350200004883c4085b415c41"},
+    {0x03e64162ull, "0fb68335020000418886350200000fb6831902000041", "b8000000006690418886350200000fb6831902000041"},
+    {0x07cf97cdull, "0fb68335020000418886350200000fb6838f02000041", "b8000000006690418886350200000fb6838f02000041"},
+    {0x07a49705ull, "4180bd21020000010f84bd000000", "4180bd2102000001660f1f440000"},
+    {0x07a49720ull, "4180bd21020000010f85a4010000", "4180bd210200000190e9a4010000"},
+    {0x07a497c2ull, "4180bd21020000010f8502010000", "4180bd210200000190e902010000"},
+    {0x07a498c1ull, "4180bd35020000017420", "4180bd35020000016690"},
+    {0x07a498e1ull, "4180bd350200000175e0", "4180bd3502000001ebe0"},
 }};
+inline constexpr unsigned Shadowmaps = 0xffe00u;
 
 constexpr unsigned Nibble(char c) {
     return c >= '0' && c <= '9' ? unsigned(c - '0') : unsigned(c - 'a' + 10);
@@ -60,9 +75,18 @@ bool Validate(std::string_view title, std::string_view process, std::string_view
         if (version == "@ufc6-crowd-signatures-v2") return seen == preparation;
         if (version == "@ufc6-crowd-signatures-v3") return seen == animation;
         if (version == "@ufc6-lensflare-signatures-v1") return seen == flare;
+        if (version == "@ufc6-shadowmaps-signatures-v1") return seen == Shadowmaps;
     }
     if (mods == 2 && version == "@ufc6-effects-combined-v1")
         return seen == (old | flare) || seen == (preparation | flare) || seen == (animation | flare);
+    if (version == "@ufc6-effects-combined-v2") {
+        // Each complete group contributes exactly one mod. No partial group,
+        // duplicate crowd variant, unknown byte, or signature bypass.
+        if ((seen & Shadowmaps) != Shadowmaps) return false;
+        const auto rest=seen & ~Shadowmaps;
+        if (mods==2) return rest==old || rest==preparation || rest==animation || rest==flare;
+        if (mods==3) return rest==(old|flare) || rest==(preparation|flare) || rest==(animation|flare);
+    }
     return false;
 }
 }

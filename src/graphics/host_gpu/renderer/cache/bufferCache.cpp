@@ -604,7 +604,7 @@ bool BufferCache::ConsumeReadbackLead() {
 }
 
 void BufferCache::MarkWritten(uint64_t vaddr, uint64_t size) {
-    if (m_exact_producer_reads.Active()) m_exact_producer_reads.Invalidate(vaddr,size);
+    if (m_exact_producer_reads.Active()) m_exact_producer_reads.InvalidateWritten(vaddr,size);
 	PipelineProbe::OnGpuWrite(vaddr, size);
 	if (!m_targeted_readback && !Common::PerfStats::Enabled() &&
 	    !ShaderWriteRetickEnabled()) {
@@ -1136,7 +1136,7 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
     if(owner.Handle()!=bound.buffer || !owner.IsInBounds(address,bytes) ||
        owner.Offset(address)!=offset)return false;
     const auto clean=[&] {
-        return !m_scheduler.HasOutstandingPriorityOperations() && !IsRegionCpuModified(address,bytes) &&
+        return !m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) && !IsRegionCpuModified(address,bytes) &&
                !HasGpuDirtyBytes(address,bytes) && !HasPendingBackingPublication(address,bytes) &&
                !m_texture_cache.HasCachedImageOverlap(address,bytes);
     };
@@ -1148,7 +1148,7 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
     // never wait on or publish the source page. The bound VkBuffer/offset
     // was checked above. Partial ranges and mixed/unknown writers refuse.
     if (m_targeted_readback && ShaderWriteRetickEnabled() && owner.IsCoherent() &&
-        !m_scheduler.HasOutstandingPriorityOperations() && IsRegionGpuModified(address,bytes) &&
+        !m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) && IsRegionGpuModified(address,bytes) &&
         !IsRegionCpuModified(address,bytes) && !HasPendingBackingPublication(address,bytes) &&
         !m_texture_cache.HasCachedImageOverlap(address,bytes)) {
         ExactSmallProducer::MappingStamp before{},after{};
@@ -1168,7 +1168,7 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
                     copied_writer=writer;
                 }
             }
-            if (copied_writer && !m_scheduler.HasOutstandingPriorityOperations() &&
+            if (copied_writer && !m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) &&
                 IsRegionGpuModified(address,bytes) && HasExactProducerWriter(address,bytes,copied_writer) &&
                 !IsRegionCpuModified(address,bytes) && !HasPendingBackingPublication(address,bytes) &&
                 !m_texture_cache.HasCachedImageOverlap(address,bytes) &&
@@ -1183,7 +1183,7 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
     // only if all its words have one provable value, without waiting/publishing.
     auto* record=m_exact_producer_reads.Find(address,4);
     if(!record || bytes>record->destination.bytes-(address-record->destination.address) ||
-       output.size()>ExactSmallProducer::MaxWords || m_scheduler.HasOutstandingPriorityOperations() ||
+       output.size()>ExactSmallProducer::MaxWords || m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) ||
        HasPendingBackingPublication(address,bytes) || IsRegionCpuModified(address,bytes) ||
        !IsRegionGpuModified(address,bytes) || m_texture_cache.HasCachedImageOverlap(address,bytes))return false;
     ExactSmallProducer::MappingStamp mapping{};
@@ -1196,6 +1196,8 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
     ExactSmallProducer::MappingStamp after{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) ||
        !(after==mapping) || IsRegionCpuModified(address,bytes) ||
+       m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) ||
+       !HasExactProducerWriter(address,bytes,record->writer) ||
        HasPendingBackingPublication(address,bytes) || m_texture_cache.HasCachedImageOverlap(address,bytes))return false;
     std::copy_n(exact.begin(),output.size(),output.begin());
     return true;
@@ -1309,9 +1311,11 @@ ExactSmallProducer::ReadRecord* BufferCache::CertifiedProducerDescriptor(uint64_
         if (failure) *failure = reason;
         return nullptr;
     };
-    if(!m_exact_producer_reads.Active() || !GuestGpu::IsGpuThread() ||
-       GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
-       m_scheduler.Current().IsInvalid() || (address&3u))return refuse("descriptor_scope");
+    if(!GuestGpu::IsGpuThread() || GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr)
+        return refuse("descriptor_thread");
+    if(!m_scheduler.Active() || m_scheduler.Current().IsInvalid() || (address&3u))
+        return refuse("descriptor_scope");
+    if(!m_exact_producer_reads.Active())return refuse("descriptor_inactive");
     auto* record=m_exact_producer_reads.FindSamplerMirror(address);
     if(!record)return refuse("descriptor_no_record");
     ExactSmallProducer::MappingStamp mapping{};
@@ -1383,6 +1387,7 @@ const char* BufferCache::PrepareNativeDsBufferClear(uint64_t address, uint64_t r
 
 // Prepare the possible Vulkan samplers from the certified writer, as the PC heap path does.
 bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDomain::Samplers& output) {
+    output.clear();
     const char* failure=nullptr;
     auto* record = CertifiedProducerDescriptor(address,&failure);
     if(record) {
@@ -1392,6 +1397,44 @@ bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDoma
     }
     if(!record || output.empty()) {
         const auto shader=Common::PerfStats::CurrentTraceShader();
+        const auto opcode=Common::PerfStats::CurrentPm4Opcode();
+        // A completed native descriptor can be used as an exact singleton even
+        // when its arithmetic certificate has expired. Never submit, wait,
+        // publish a guest page, or read an open writer to obtain it.
+        constexpr uint64_t bytes=16;
+        const bool target=(shader==0xced3513fca739c65ull && opcode==0x15u &&
+                           address==0x20ed7fdf0ull) ||
+            (DemonsSrtHot::SharedMatrixLeaf(shader,opcode,address) &&
+             address-DemonsSrtHot::MatrixBegin<=DemonsSrtHot::MatrixBytes-bytes);
+        if(DemonsSrtHot::Enabled() && target && GuestGpu::IsGpuThread() &&
+           !GpuPipeline::Enabled() && GpuPipeline::BackIfCreated()==nullptr &&
+           m_scheduler.Active() && !m_scheduler.Current().IsInvalid()) {
+            ExactSmallProducer::MappingStamp before{},after{};
+            const auto writer=WriterTick(address,address+bytes);
+            const auto eligible=[&] {
+                return !m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) &&
+                    !HasPendingBackingPublication(address,bytes) &&
+                    !IsRegionCpuModified(address,bytes) && IsRegionGpuModified(address,bytes) &&
+                    !m_texture_cache.HasCachedImageOverlap(address,bytes) &&
+                    HasExactProducerWriter(address,bytes,writer);
+            };
+            ProducerSamplerDomain::Descriptor raw{};
+            if(writer && writer<=m_scheduler.GetMasterSemaphore().KnownGpuTick() &&
+               LibKernel::Memory::IsMappedRange(address,bytes) &&
+               LibKernel::Memory::GetShaderResourceMappingStamp(before.backing,before.virtual_mapping) &&
+               eligible() && TryReadShaderBytesBeforePagePublication(address,raw.data(),bytes,false,true) &&
+               eligible() &&
+               LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) &&
+               before==after) {
+                output.push_back(raw);
+                static thread_local uint64_t completed=0;
+                const auto n=++completed;
+                if(n<=8||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+                    "[DS_SHARED_SRT] mode=completed_sampler count={} shader={:016x} address=0x{:x} writer={} current={}\n",
+                    n,shader,address,writer,m_scheduler.CurrentTick()));
+                return true;
+            }
+        }
         if(DemonsSrtHot::Enabled() && address==0x20ed7fdf0ull && shader==0xced3513fca739c65ull) {
             static thread_local uint64_t rejected=0;
             const auto n=++rejected;

@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "noshadowmaps",
+  "name": "Desativar mapas de sombra (experimental)",
+  "description": "Desativa ShadowmapsEnable e TransparencyShadowmapsEnable nas cópias de configuração e na preparação confirmada de sombras. Independente da plateia; não desativa sombras planares nem modifica a lógica da luta. Ganho em combate precisa ser medido.",
+  "launch": {
+    "gamePatch": "ufc6_shadowmaps_off.json"
+  }
+}

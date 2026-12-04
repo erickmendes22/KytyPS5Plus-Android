@@ -52,5 +52,25 @@ int main() {
             }
         }
     }
+    // Exercise all 2048 subsets of the new group; only the complete
+    // shadow group is valid, alone or alongside a complete prior group.
+    for(unsigned sub=0;sub<2048;++sub) {
+        auto w=Make(sub<<9);
+        assert(Validate("PPSA23566","eboot.bin","@ufc6-shadowmaps-signatures-v1",1,w)==(sub==2047));
+        ++cases;
+        for(unsigned old:{0x0fu,0x3fu,0x7fu,0x180u,0x18fu,0x1bfu,0x1ffu}) {
+            auto combined=Make(old|(sub<<9));
+            unsigned mods=old>=0x180u&&old!=0x180u?3u:2u;
+            assert(Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v2",mods,combined)==(sub==2047));
+            ++cases;
+        }
+    }
+    auto shadow=Make(Shadowmaps);
+    for(auto& w:shadow)for(bool on:{false,true}) {
+        auto& bytes=on?w.on:w.off;
+        for(auto& byte:bytes){byte^=1;assert(!Validate("PPSA23566","eboot.bin","@ufc6-shadowmaps-signatures-v1",1,shadow));byte^=1;++cases;}
+    }
+    assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v2",2,Make(Shadowmaps|0x1u)));
+    assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v2",3,Make(Shadowmaps|0x0fu)));
     std::printf("UFC6 effect guard: %u cases passed\n",cases);
 }

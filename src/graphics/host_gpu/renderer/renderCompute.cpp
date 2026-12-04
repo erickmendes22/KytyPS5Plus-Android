@@ -6845,6 +6845,15 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
     const auto& snapshot=*bindings.runtime->resources;
     if(program.shader_hash!=ExactSmallProducer::Shader || snapshot.user_data.size()!=12)return;
     const auto report=[&](bool admitted,const char* reason,uint32_t period=0) {
+        const auto target=Kernel::AddressFold::Fold((uint64_t{snapshot.user_data[5]&0xffffu}<<32u)|snapshot.user_data[4]);
+        if (DemonsSrtHot::Enabled() && (target==0x20ed7fcb0ull || target==DemonsSrtHot::MatrixBegin)) {
+            static thread_local uint64_t counts[2][2]{};
+            auto& count=counts[target==DemonsSrtHot::MatrixBegin][admitted];
+            const auto n=++count;
+            if(n<=24||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+                "[DS_SHARED_SRT] mode=arm_target admitted={} count={} reason={} target=0x{:x} tick={} words={} period={}\n",
+                admitted,n,reason,target,context.GetCommandScheduler().CurrentTick(),snapshot.user_data[2],period));
+        }
         if (DemonsSrtHot::dispatch_read_reports < DemonsSrtHot::DispatchReadBudget) {
             const auto target = (uint64_t{snapshot.user_data[5] & 0xffffu} << 32u) | snapshot.user_data[4];
             if (Kernel::AddressFold::Fold(target) == 0x20ed7fcb0ull) {
