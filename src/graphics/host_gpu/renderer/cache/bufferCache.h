@@ -19,6 +19,7 @@
 #include "graphics/host_gpu/renderer/demonsReadbackLead.h"
 #include "graphics/host_gpu/renderer/ExactWriterTickMap.h"
 #include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
+#include "graphics/host_gpu/renderer/demonsSamplerWitness.h"
 #include "graphics/host_gpu/renderer/LocalDirtyProofEpoch.h"
 
 #include <atomic>
@@ -91,6 +92,12 @@ public:
 	[[nodiscard]] std::shared_ptr<const NativeSrtSnapshot> CaptureNativeShaderTable(uint64_t vaddr,
 	                                                                              uint64_t size);
 	[[nodiscard]] bool CanCaptureNativeShaderWord(uint64_t address);
+    DemonsSamplerWitness::Ticket BeginHotSamplerWitness(uint64_t target);
+    void CaptureHotSamplerWitness(DemonsSamplerWitness::Ticket ticket,const ExactSmallProducer::Shape& shape,
+        const std::array<vk::DescriptorBufferInfo,3>& bound,const std::array<uint32_t,3>& adjustments);
+    void ReportHotSamplerArm(DemonsSamplerWitness::Ticket ticket,const char* reason);
+    void NoteHotSamplerRead(uint64_t address,const char* refusal,const ProducerSamplerDomain::Samplers& raw);
+    void NoteHotSamplerPublication(uint64_t address,const void* data,uint64_t bytes);
     [[nodiscard]] bool CopyExactProducerInput(uint64_t address, uint64_t bytes,
         const vk::DescriptorBufferInfo& bound, uint32_t adjustment, std::span<uint32_t> output);
     [[nodiscard]] bool ArmExactProducer(const ExactSmallProducer::Shape& shape,
@@ -350,6 +357,9 @@ private:
 	// changes take the lock exclusively, the front's queries shared (record-thread reads need none).
 	RangeSet                                          m_gpu_modified_ranges;
     ExactSmallProducer::ReadTable m_exact_producer_reads;
+    DemonsSamplerWitness::Tracker m_sampler_witness;
+    ExactSmallProducer::MappingStamp m_sampler_witness_mapping{};
+    unsigned m_sampler_witness_missing=0;
 	// Unique across BufferCache lifetimes and topology expansions. Guarded by
 	// m_gpu_modified_mutex; distinct from the existing write generation.
 	inline static std::atomic<uint64_t>                s_dirty_gap_epoch {1};

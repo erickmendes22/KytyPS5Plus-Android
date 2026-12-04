@@ -136,6 +136,10 @@ void BufferCache::WriteDataBuffer(Buffer& buffer, uint64_t address, const void* 
 }
 
 void BufferCache::Register(BufferId id) {
+    if (m_sampler_witness.active) {
+        const auto& b=m_slot_buffers[id];
+        m_sampler_witness.Mutate(b.CpuAddress(),b.Size(),"owner_register");
+    }
     // A new native owner invalidates only overlapping producer certificates.
     // No proof may outlive reuse of its actual destination range.
     if(m_exact_producer_reads.Active()) {
@@ -146,6 +150,10 @@ void BufferCache::Register(BufferId id) {
 }
 
 void BufferCache::Unregister(BufferId id) {
+    if (m_sampler_witness.active) {
+        const auto& b=m_slot_buffers[id];
+        m_sampler_witness.Mutate(b.CpuAddress(),b.Size(),"owner_unregister");
+    }
     if(m_exact_producer_reads.Active()) {
         const auto& buffer=m_slot_buffers[id];
         m_exact_producer_reads.Invalidate(buffer.CpuAddress(),buffer.Size());
@@ -320,6 +328,18 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 		if (profile_srt) {
 			exact_writer = WriterTick(vaddr, vaddr + size);
 			read_tick = m_scheduler.CurrentTick();
+            if(m_sampler_witness.pending && vaddr==DemonsSamplerWitness::Address &&
+               Common::PerfStats::CurrentTraceShader()==DemonsSamplerWitness::Reader &&
+               m_readback_reader==0x15u){
+                const auto a=DemonsSamplerWitness::Address;
+                const bool copied=std::ranges::any_of(copies,[&](const auto& copy){
+                    const auto begin=buffer_address+copy.srcOffset;
+                    return a>=begin && copy.size>=16 && a-begin<=copy.size-16;
+                });
+                const auto w=WriterTick(a,a+16);
+                const bool exact=HasExactWriterCoverage(m_write_ticks,m_pending_writes,read_tick,a,a+16,w);
+                (void)m_sampler_witness.BeginPublication(w,read_tick,copied,exact);
+            }
 			if (DemonsSrtHot::dispatch_read_pending && vaddr == DemonsSrtHot::DispatchReadAddress && size == 4) {
 				const auto copied = [&](uint64_t bytes) {
 					return std::ranges::any_of(copies, [&](const auto& copy) {
@@ -474,6 +494,7 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			if constexpr (!async) {
 				DemonsSrtHot::NoteDispatchPublication(buffer_address + copy.srcOffset,
 				                                     mapped + (copy.dstOffset - offset), copy.size);
+                NoteHotSamplerPublication(buffer_address+copy.srcOffset,mapped+(copy.dstOffset-offset),copy.size);
 			}
 			Libs::LibKernel::Memory::WriteBacking(buffer_address + copy.srcOffset,
 			                                      mapped + (copy.dstOffset - offset), copy.size);
@@ -555,6 +576,7 @@ BufferCache::ReadBackInPlace(Buffer& buffer, const std::vector<std::pair<uint64_
 	const auto buffer_address = buffer.CpuAddress();
 	for (const auto& [offset, size]: ranges) {
 		DemonsSrtHot::NoteDispatchPublication(buffer_address + offset, view.data() + offset, size);
+        NoteHotSamplerPublication(buffer_address+offset,view.data()+offset,size);
 		Libs::LibKernel::Memory::WriteBacking(buffer_address + offset, view.data() + offset, size);
 		WalkFan::NoteBackingWrite(Kernel::AddressFold::Fold(buffer_address + offset), size);
 	}
@@ -604,6 +626,7 @@ bool BufferCache::ConsumeReadbackLead() {
 }
 
 void BufferCache::MarkWritten(uint64_t vaddr, uint64_t size) {
+    if(m_sampler_witness.active)m_sampler_witness.Mutate(vaddr,size,"gpu_write");
     if (m_exact_producer_reads.Active()) m_exact_producer_reads.InvalidateWritten(vaddr,size);
 	PipelineProbe::OnGpuWrite(vaddr, size);
 	if (!m_targeted_readback && !Common::PerfStats::Enabled() &&
@@ -1110,6 +1133,138 @@ bool BufferCache::HasExactProducerWriter(uint64_t address, uint64_t bytes, uint6
                                address, address + bytes, writer);
 }
 
+// This acquisition is separate from the read certificate and never
+// participates in admission. Freeze actual bound inputs and output on the
+// already-recorded dispatch, in the existing command buffer.
+DemonsSamplerWitness::Ticket BufferCache::BeginHotSamplerWitness(uint64_t target) {
+    using namespace DemonsSamplerWitness;
+    if(target!=Table || !DemonsSrtHot::Enabled() || !GuestGpu::IsGpuThread() ||
+       GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr ||
+       !m_scheduler.Active() || m_scheduler.Current().IsInvalid())return {};
+    return m_sampler_witness.Begin(m_scheduler.CurrentTick());
+}
+void BufferCache::ReportHotSamplerArm(DemonsSamplerWitness::Ticket ticket,const char* reason) {
+    if(m_sampler_witness.Arm(ticket,reason))Log::WriteToConsoleAndLog(fmt::format(
+        "[DS_HOT_SAMPLER_WITNESS] kind=arm id={} writer={} reason={}\n",ticket.serial,ticket.tick,reason));
+}
+void BufferCache::CaptureHotSamplerWitness(DemonsSamplerWitness::Ticket ticket,const ExactSmallProducer::Shape& shape,
+        const std::array<vk::DescriptorBufferInfo,3>& bound,const std::array<uint32_t,3>& adjustments) {
+    using namespace DemonsSamplerWitness;
+    if(!m_sampler_witness.Same(ticket,m_scheduler.CurrentTick()) || !shape.Valid() ||
+       shape.destination.address!=Table || shape.words!=Words)return;
+    const std::array<ExactSmallProducer::Range,3> ranges{shape.source,shape.destination,shape.params};
+    std::array<uint64_t,3> offsets{};
+    for(size_t i=0;i<3;++i){
+        const auto& b=bound[i];const auto& range=ranges[i];
+        if(!b.buffer || b.range==VK_WHOLE_SIZE || adjustments[i]>b.range ||
+           range.bytes>b.range-adjustments[i] || b.offset>UINT64_MAX-adjustments[i])return;
+        offsets[i]=b.offset+adjustments[i];
+        if((offsets[i]&3u)||range.bytes>UINT64_MAX-offsets[i])return;
+        bool found=false;
+        for(auto* stream:{&m_stream_buffer,m_stream_buffer_cached.get()}){
+            if(stream && stream->Handle()==b.buffer && i!=1 &&
+               offsets[i]<=stream->Size() && range.bytes<=stream->Size()-offsets[i])found=true;
+        }
+        if(!found){
+            const auto* id=m_page_table.Find(range.address>>PageTable::kPageBits);
+            if(!id||!*id||IsBufferInvalid(*id))return;
+            const auto& owner=m_slot_buffers[*id];
+            if(owner.Handle()!=b.buffer||!owner.IsInBounds(range.address,range.bytes)||
+               owner.Offset(range.address)!=offsets[i])return;
+        }
+        for(size_t j=0;j<i;++j)if(bound[j].buffer==b.buffer &&
+            offsets[j]<offsets[i]+range.bytes && offsets[i]<offsets[j]+ranges[j].bytes)return;
+    }
+    if(!HasExactProducerWriter(Table,shape.destination.bytes,ticket.tick) ||
+       !LibKernel::Memory::GetShaderResourceMappingStamp(m_sampler_witness_mapping.backing,
+            m_sampler_witness_mapping.virtual_mapping))return;
+    constexpr uint64_t capture_bytes=CapturedWords*sizeof(uint32_t);
+    auto staging=std::make_unique<Buffer>(m_graphics,m_scheduler,MemoryUsage::Download,0,
+        vk::BufferUsageFlagBits::eTransferDst,capture_bytes);
+    if(staging->Mapped().size()<capture_bytes)return;
+    m_scheduler.EndRendering(PassEnd::Buffer);
+    const auto command=m_scheduler.Current().Handle();
+    vk::MemoryBarrier before{};
+    before.srcAccessMask=vk::AccessFlagBits::eMemoryWrite|vk::AccessFlagBits::eHostWrite;
+    before.dstAccessMask=vk::AccessFlagBits::eTransferRead;
+    command.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands|vk::PipelineStageFlagBits::eHost,
+        vk::PipelineStageFlagBits::eTransfer,{},1,&before,0,nullptr,0,nullptr);
+    const std::array<vk::BufferCopy,3> copies{{
+        {offsets[0],0,Words*4u},
+        {offsets[1]+320,(Words+4)*4u,16},
+        {offsets[2],Words*4u,16}}};
+    for(size_t i=0;i<3;++i)command.copyBuffer(bound[i].buffer,staging->Handle(),1,&copies[i]);
+    vk::MemoryBarrier after{};
+    after.srcAccessMask=vk::AccessFlagBits::eTransferRead|vk::AccessFlagBits::eTransferWrite;
+    after.dstAccessMask=vk::AccessFlagBits::eHostRead|vk::AccessFlagBits::eMemoryRead|vk::AccessFlagBits::eMemoryWrite;
+    command.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+        vk::PipelineStageFlagBits::eAllCommands|vk::PipelineStageFlagBits::eHost,{},1,&after,0,nullptr,0,nullptr);
+    (void)m_sampler_witness.SetSnapshot(ticket);
+    m_scheduler.DeferOperation([staging=std::move(staging),ticket,shape]() mutable {
+        constexpr uint64_t bytes=DemonsSamplerWitness::CapturedWords*sizeof(uint32_t);
+        staging->Invalidate(0,bytes);
+        std::array<uint32_t,DemonsSamplerWitness::CapturedWords> words{};
+        std::memcpy(words.data(),staging->Mapped().data(),bytes);
+        Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_HOT_SAMPLER_WITNESS] kind=snapshot id={} writer={} source=0x{:x} dest=0x{:x} params=0x{:x}\n",
+            ticket.serial,ticket.tick,shape.source.address,shape.destination.address,shape.params.address));
+        for(size_t i=0;i<words.size();i+=16){
+            std::string raw;
+            for(size_t j=i;j<std::min(i+16,words.size());++j)
+                raw+=fmt::format("{}{:08x}",j==i?"":",",words[j]);
+            Log::WriteToConsoleAndLog(fmt::format(
+                "[DS_HOT_SAMPLER_WITNESS] kind=data id={} writer={} offset={} words={}\n",
+                ticket.serial,ticket.tick,i,raw));
+        }
+    });
+}
+void BufferCache::NoteHotSamplerRead(uint64_t address,const char* refusal,const ProducerSamplerDomain::Samplers& raw){
+    using namespace DemonsSamplerWitness;
+    if(address!=Address || Common::PerfStats::CurrentTraceShader()!=Reader ||
+       Common::PerfStats::CurrentPm4Opcode()!=0x15u || !DemonsSrtHot::Enabled())return;
+    const auto writer=WriterTick(Address,Address+16);
+    const auto current=m_scheduler.CurrentTick();
+    ExactSmallProducer::MappingStamp mapping{};
+    const bool exact=m_sampler_witness.snapshot &&
+        LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) &&
+        mapping==m_sampler_witness_mapping && LibKernel::Memory::IsMappedRange(Address,16) &&
+        HasExactProducerWriter(Address,16,writer) &&
+        !HasPendingBackingPublication(Address,16) && !IsRegionCpuModified(Address,16) &&
+        !m_scheduler.HasOutstandingPriorityBackingWrite(Address,16) &&
+        !m_texture_cache.HasCachedImageOverlap(Address,16);
+    const auto ticket=m_sampler_witness.Observe(writer,current,exact,refusal!=nullptr);
+    if(!ticket){
+        if(!m_sampler_witness.observed && m_sampler_witness_missing<96){
+            ++m_sampler_witness_missing;
+            Log::WriteToConsoleAndLog(fmt::format(
+                "[DS_HOT_SAMPLER_WITNESS] kind=missing id=0 writer={} current={} reason={} active={} snapshot={} exact={} refusal={}\n",
+                writer,current,m_sampler_witness.reason,m_sampler_witness.active.serial,
+                m_sampler_witness.snapshot,exact,refusal?refusal:"none"));
+        }
+        return;
+    }
+    std::string value="missing";
+    if(raw.size()==1)value=fmt::format("{:08x},{:08x},{:08x},{:08x}",
+        raw[0][0],raw[0][1],raw[0][2],raw[0][3]);
+    Log::WriteToConsoleAndLog(fmt::format(
+        "[DS_HOT_SAMPLER_WITNESS] kind=read id={} writer={} current={} exact=true refused={} reason={} raw={}\n",
+        ticket.serial,ticket.tick,current,refusal!=nullptr,refusal?refusal:"none",value));
+}
+void BufferCache::NoteHotSamplerPublication(uint64_t address,const void* data,uint64_t bytes) {
+    if(!m_sampler_witness.publication || !data)return;
+    ExactSmallProducer::MappingStamp mapping{};
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
+       !(mapping==m_sampler_witness_mapping)){
+        m_sampler_witness.Mutate(0,0,"mapping_changed");return;
+    }
+    DemonsSamplerWitness::Raw raw{};
+    const auto ticket=m_sampler_witness.Publish(address,
+        std::span(static_cast<const uint8_t*>(data),static_cast<size_t>(bytes)),raw);
+    if(ticket)Log::WriteToConsoleAndLog(fmt::format(
+        "[DS_HOT_SAMPLER_WITNESS] kind=publication id={} writer={} raw={:08x},{:08x},{:08x},{:08x}\n",
+        ticket.serial,ticket.tick,raw[0],raw[1],raw[2],raw[3]));
+}
+
 bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
         const vk::DescriptorBufferInfo& bound,uint32_t adjustment,std::span<uint32_t> output) {
     if (output.size_bytes()!=bytes || output.size()>ExactSmallProducer::MaxWords || !bytes ||
@@ -1427,6 +1582,7 @@ bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDoma
                LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) &&
                before==after) {
                 output.push_back(raw);
+                NoteHotSamplerRead(address,nullptr,output);
                 static thread_local uint64_t completed=0;
                 const auto n=++completed;
                 if(n<=8||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
@@ -1435,6 +1591,7 @@ bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDoma
                 return true;
             }
         }
+        NoteHotSamplerRead(address,failure?failure:"unknown",output);
         if(DemonsSrtHot::Enabled() && address==0x20ed7fdf0ull && shader==0xced3513fca739c65ull) {
             static thread_local uint64_t rejected=0;
             const auto n=++rejected;
@@ -1444,6 +1601,7 @@ bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDoma
         }
         return false;
     }
+    NoteHotSamplerRead(address,nullptr,output);
     static thread_local uint64_t admissions=0;
     const auto n=++admissions;
     if(n<=8||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
@@ -1821,7 +1979,8 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 		if (is_write && !IsRegionRegistered(vaddr, size)) {
 			return;
 		}
-		if(is_write && m_exact_producer_reads.Active())m_exact_producer_reads.Invalidate(vaddr,size);
+		if(is_write && m_sampler_witness.active)m_sampler_witness.Mutate(vaddr,size,"cpu_write");
+        if(is_write && m_exact_producer_reads.Active())m_exact_producer_reads.Invalidate(vaddr,size);
 		const UfcPerf::ScopedDownloadReader download_reader(reader);
 		m_readback_reader = reader;
 		auto& buffer = m_slot_buffers[FindBuffer(vaddr, size)];

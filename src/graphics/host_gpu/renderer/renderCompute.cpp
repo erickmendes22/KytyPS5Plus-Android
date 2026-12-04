@@ -6844,7 +6844,11 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
     const auto& program=*bindings.runtime->program;
     const auto& snapshot=*bindings.runtime->resources;
     if(program.shader_hash!=ExactSmallProducer::Shader || snapshot.user_data.size()!=12)return;
+    auto& witness_cache=context.GetBufferCache();
+    const auto ticket=witness_cache.BeginHotSamplerWitness(Kernel::AddressFold::Fold(
+        (uint64_t{snapshot.user_data[5]&0xffffu}<<32u)|snapshot.user_data[4]));
     const auto report=[&](bool admitted,const char* reason,uint32_t period=0) {
+        witness_cache.ReportHotSamplerArm(ticket,reason);
         const auto target=Kernel::AddressFold::Fold((uint64_t{snapshot.user_data[5]&0xffffu}<<32u)|snapshot.user_data[4]);
         if (DemonsSrtHot::Enabled() && (target==0x20ed7fcb0ull || target==DemonsSrtHot::MatrixBegin)) {
             static thread_local uint64_t counts[2][2]{};
@@ -6914,6 +6918,8 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
     if(std::ranges::find(slots,UINT32_MAX)!=slots.end()){
         report(false,"missing_binding");return;
     }
+    if(ticket)witness_cache.CaptureHotSamplerWitness(ticket,shape,
+        {bindings.buffers[slots[0]],bindings.buffers[slots[1]],bindings.buffers[slots[2]]},adjustments);
     ExactSmallProducer::MappingStamp mapping{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping)){
         report(false,"mapping");return;
