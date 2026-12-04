@@ -21,6 +21,8 @@ void Expect(bool condition,const char* why) {
 }
 
 int main() {
+    static_assert(CaveOffset == 0x08000000 && CaveSize == 0x4000);
+    static_assert(CameraCaveOffset == 0x08004000 && CaveOffset+CaveSize == CameraCaveOffset);
     static_assert(UseIdleBackoff(true, true, nullptr));
     static_assert(!UseIdleBackoff(true, false, nullptr));
     static_assert(!UseIdleBackoff(false, true, nullptr));

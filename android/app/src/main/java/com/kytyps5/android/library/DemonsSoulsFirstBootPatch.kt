@@ -62,29 +62,36 @@ object DemonsSoulsFirstBootPatch {
         Site("Desativar passes de partículas 4", 0xa9c7f5L, 16, "80b870080000010f858501000080b882", 0, hexBytes("803dd41b990101")),
     )
 
-    // Normal camera only: replace the finalization call, not the pitch resets
-    // or early smoothing. Reorient the completed basis after collision and
-    // native look-at; preserve position, yaw, native pitch and input state.
-    private const val CAMERA_CAVE = 0x08000000L
+    // Preserve the actual look-at target and native collision solver. Change
+    // the desired orbit before distance/collision; use the native direct-update
+    // branch only when the resolved eye is already at 35 degrees and no clamp
+    // or transition is required. Never rotate the final view basis separately.
+    // The idle poll thunk owns [0x08000000,0x08004000).
+    private const val CAMERA_CAVE = 0x08004000L
     private val cameraSites = listOf(
-        Site("Camera: orientacao final 35 graus", 0x196ffdL, 5,
-             "e87e9cffff", 0, hexBytes("e8fe8fe607")),
+        Site("Camera: orbita relativa ao personagem 35 graus", 0x18db5eL, 9,
+             "c5f05cd0c5fa104a0c", 0, hexBytes("e99d64e70790909090")),
+        Site("Camera: atualizacao nativa direta quando segura", 0x18f106L, 13,
+             "80ba2c010000000f8552080000", 0, hexBytes("e9f54fe7079090909090909090")),
     )
-    // Assembled from tests/manual/ds_camera_pitch_patch.S; the external cave
-    // tail-calls the original finalizer. No additional sqrt/div/trig.
-    private val cameraCode = hexBytes("f64775020f8411010000f64774080f8507010000f78720010000ffffff7f0f85f7000000488b0780b860020000000f85e700000080b863020000000f85da00000080b82c010000000f85cd000000f78004030000ffffff7f0f85bd000000c5fa1005ee000000c5f82e80d40100000f8aa70000000f87a1000000c5f82e80d80100000f82930000008b48140b481cf7c1ffffff7f0f8581000000c5f8104010c5f8c6d0aac5fa59d8c4e269b9dac5f82e1da30000007264c5f82e1d9d000000775ac5f8105820c5e0c2db03c5f8106030c5d8c2e403c5e056dcc4e2790edb753bc5f8c6c0c6c5f8570533000000c5f8590d3b000000c5f8591543000000c4e371210d3900000018c4e36921153f00000018c5f8114820c5f8115030e9600b19f800000080000000000000000000000000e8d5123f00000000e8d5123f00000000f3b3513f00000000f3b3513f00000000e8d512bfaa611c3f77be7f3fc520803f")
+    // Assembled from tests/manual/ds_camera_pitch_patch.S.
+    private val cameraCode = hexBytes("c5f05cd0f64775020f84d6000000f64774080f85cc000000f78720010000ffffff7f0f85bc00000080b82c010000000f85af0000006683b860020000000f85a10000006683b862020000000f8593000000f78004030000ffffff7f0f8583000000c5fa102d87000000c5f82ea8d40100007a71776fc5f82ea8d80100007265c5e8c2ea03c4e2790eed7559c4c37917d0014181e0ffffff7f4181f80000807f7343c4c37917d00341f7c0ffffff7f7534c5e8c6eaaac5ea59f2c4e251b9f5c5f82e3532000000721cc5f82e352c0000007712c5ca51f6c5ca593516000000c4e36921d610c5fa104a0ce9799a18f86690aa611c3fcd40333fbd37863520bcbe4c80ba2c010000000f852f01000041f64675020f842901000041f64674080f851e01000041f78620010000ffffff7f0f850d0100006683ba60020000000f85ff0000006683ba62020000000f85f1000000f78204030000ffffff7f0f85e100000080ba98020000000f85d4000000c5fa108aa4010000c5f82e8aa80100000f8abe0000000f87b8000000c5fa108ab8010000c5f82e8abc0100000f8aa20000000f879c000000c5fa100d43ffffffc5f82e8ad40100000f8a860000000f8780000000c5f82e8ad80100007276c5f85c8ac0000000c5f0c2d103c4e2790ed27562c4e37917c803a9ffffff7f7555c5f0c6d1aac5f259d9c4e269b9dac5f82e1df6feffff723dc5f82e1df0feffff7733c5fa16d1c5d857e4c5f82ed47625c5ea59d2c5e2592528000000c5f82ed47213c5e259251e000000c5f82ed47705e924b718f8e9cdae18f8662e0f1f84000000000088d8f13edd3f023f")
 
-    // Exact witnesses for normal/special paths, native basis producer, manual
-    // axis, blend countdown, finalizer and subsequent NaN recovery.
+    // Witnesses: target producer, collision, native direct branch, look-at,
+    // input, transition and unmodified finalizer.
     private val cameraWitnesses = listOf(
         Ps5ExecutableMapping.Probe(0x196f3bL, hexBytes("4889dfe89d64ffff4889dfe8e56bffff4889dfe8cd6effff4889dfe87581ffff")),
-        Ps5ExecutableMapping.Probe(0x18f974L, hexBytes("488d7a10a808480f44ce4881c2c0000000c5f81001c5f8114590e86d020000")),
-        Ps5ExecutableMapping.Probe(0x18fc00L, hexBytes("554889e5415741564154534881eca0000000")),
-        Ps5ExecutableMapping.Probe(0x190c80L, hexBytes("554889e54156534883ec10488b1d2e165402488b03488945e8488b")),
-        Ps5ExecutableMapping.Probe(0x190dd0L, hexBytes("488d0579363802488b0fc5f057c9c5f970004ec5f4c25110")),
+        Ps5ExecutableMapping.Probe(0x18db42L, hexBytes("c5f81080c0000000c5f81088e0000000c5fa6f22c5fa7e5a048b4a08")),
+        Ps5ExecutableMapping.Probe(0x18de04L, hexBytes("c5f81180f00000005b415c415e415f5d")),
+        Ps5ExecutableMapping.Probe(0x18de46L, hexBytes("49c787c8020000000000008b4774a801750d41c687980200")),
+        Ps5ExecutableMapping.Probe(0x18e96bL, hexBytes("c68198020000014531f6e995")),
+        Ps5ExecutableMapping.Probe(0x18f15aL, hexBytes("c5fa1082a4010000c5f82e82a80100007608c5fa1182a8010000c5fa1082b8010000c5f8")),
+        Ps5ExecutableMapping.Probe(0x18f974L, hexBytes("488d7a10a808480f44ce4881c2c0000000c5f81001c5f8114590e86d020000c5")),
+        Ps5ExecutableMapping.Probe(0x18fc00L, hexBytes("554889e5415741564154534881eca00000")),
+        Ps5ExecutableMapping.Probe(0x196f82L, hexBytes("48837b10007469f643758074634c")),
+        Ps5ExecutableMapping.Probe(0x196ffdL, hexBytes("e87e9cffff")),
         Ps5ExecutableMapping.Probe(0x18d0d3L, hexBytes("c5f2598b20010000c5fa598324010000")),
-        Ps5ExecutableMapping.Probe(0x18fac9L, hexBytes("c5fa108b04030000c5f82ec80f")),
-        Ps5ExecutableMapping.Probe(0x196eddL, hexBytes("e80e91ffff84c00f8518010000")),
+        Ps5ExecutableMapping.Probe(0x18fac9L, hexBytes("c5fa108b04030000c5f82ec80f86f300")),
     )
 
     private val resolutionData = listOf(
@@ -152,7 +159,7 @@ object DemonsSoulsFirstBootPatch {
                         require(mapping.virtualBase == 0L) { "Unexpected camera code base" }
                         val write = JSONObject().put("offset", CAMERA_CAVE.toString(16))
                             .put("off", "00".repeat(cameraCode.size)).put("on", toHex(cameraCode))
-                        patches.put(JSONObject().put("name", "Camera: base final 35 graus sem recalculo de inclinacao")
+                        patches.put(JSONObject().put("name", "Camera: orbita nativa e pagina exclusiva")
                             .put("enabled", true).put("memory", JSONArray().put(write)))
                     }
                 }

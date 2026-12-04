@@ -1,4 +1,5 @@
 #include "loader/gamePatch.h"
+#include "loader/demonsSoulsIdle.h"
 #include "loader/ufc6EffectPatch.h"
 
 #include "common/assert.h"
@@ -143,8 +144,15 @@ bool TranslateAndValidate(Plan* plan, const Program& program, uint64_t source_ba
 		Translate(program, source_base, write.source_address, &write.target_address);
 		// The DS camera helper must be in a separately allocated executable page.
 		// Refuse even an otherwise matching module if its reserved span grew.
-		if (plan->title_id == "PPSA01341" && write.source_address == 0x08000000ull &&
-		    IsZero(write.off) && IsInsideProgram(program, write.target_address, write.off.size())) return false;
+		if (plan->title_id == "PPSA01341" && IsZero(write.off)) {
+			// Reserve the complete idle-worker page, including the legacy
+			// camera location. The new camera page must remain external.
+			if (write.source_address >= DemonsSoulsIdle::CaveOffset &&
+			    write.source_address < DemonsSoulsIdle::CameraCaveOffset) return false;
+			if (write.source_address == DemonsSoulsIdle::CameraCaveOffset &&
+			    (write.off.size() > DemonsSoulsIdle::CaveSize ||
+			     source_base != 0 || program.mapped_size > DemonsSoulsIdle::CameraCaveOffset)) return false;
+		}
 		if (!IsZero(write.off) &&
 		    (!IsInsideProgram(program, write.target_address, write.off.size()) ||
 		     std::memcmp(reinterpret_cast<const void*>(write.target_address), write.off.data(),

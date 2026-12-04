@@ -20,17 +20,22 @@ class DemonsSoulsFirstBootPatchTest {
         0x7c930cL to "488d35e520b402b8011f0afa488d55cc488945cce8ab946100",
     )
     private val cameraSites = listOf(
-        0x196ffdL to "e87e9cffff",
+        0x18db5eL to "c5f05cd0c5fa104a0c",
+        0x18f106L to "80ba2c010000000f8552080000",
     )
     private val cameraWitnesses = listOf(
         0x196f3bL to "4889dfe89d64ffff4889dfe8e56bffff4889dfe8cd6effff4889dfe87581ffff",
-        0x18f974L to "488d7a10a808480f44ce4881c2c0000000c5f81001c5f8114590e86d020000",
-        0x18fc00L to "554889e5415741564154534881eca0000000",
-        0x190c80L to "554889e54156534883ec10488b1d2e165402488b03488945e8488b",
-        0x190dd0L to "488d0579363802488b0fc5f057c9c5f970004ec5f4c25110",
+        0x18db42L to "c5f81080c0000000c5f81088e0000000c5fa6f22c5fa7e5a048b4a08",
+        0x18de04L to "c5f81180f00000005b415c415e415f5d",
+        0x18de46L to "49c787c8020000000000008b4774a801750d41c687980200",
+        0x18e96bL to "c68198020000014531f6e995",
+        0x18f15aL to "c5fa1082a4010000c5f82e82a80100007608c5fa1182a8010000c5fa1082b8010000c5f8",
+        0x18f974L to "488d7a10a808480f44ce4881c2c0000000c5f81001c5f8114590e86d020000c5",
+        0x18fc00L to "554889e5415741564154534881eca00000",
+        0x196f82L to "48837b10007469f643758074634c",
+        0x196ffdL to "e87e9cffff",
         0x18d0d3L to "c5f2598b20010000c5fa598324010000",
-        0x18fac9L to "c5fa108b04030000c5f82ec80f",
-        0x196eddL to "e80e91ffff84c00f8518010000",
+        0x18fac9L to "c5fa108b04030000c5f82ec80f86f300",
     )
     private val codeLength = 0x7cb000L
 
@@ -135,15 +140,22 @@ class DemonsSoulsFirstBootPatchTest {
             val result = DemonsSoulsFirstBootPatch.prepare(folder, out, firstBoot = false, cameraDown = true)
             assertNull(result.error)
             val mods = JSONObject(requireNotNull(result.path).readText()).getJSONArray("mods")
-            assertEquals(2, mods.length())
+            assertEquals(3, mods.length())
             fun write(i: Int) = mods.getJSONObject(i).getJSONArray("memory").getJSONObject(0)
-            assertEquals("196ffd", write(0).getString("offset"))
-            assertEquals("e87e9cffff", write(0).getString("off"))
-            assertEquals("e8fe8fe607", write(0).getString("on"))
-            assertEquals("8000000", write(1).getString("offset"))
-            assertEquals(704, write(1).getString("on").length)
-            assertEquals("00".repeat(352), write(1).getString("off"))
-            assertTrue(result.verifiedMapping!!.contains("9 verified code signatures"))
+            assertEquals("18db5e", write(0).getString("offset"))
+            assertEquals("c5f05cd0c5fa104a0c", write(0).getString("off"))
+            assertEquals("e99d64e70790909090", write(0).getString("on"))
+            assertEquals("18f106", write(1).getString("offset"))
+            assertEquals("80ba2c010000000f8552080000", write(1).getString("off"))
+            assertEquals("e9f54fe7079090909090909090", write(1).getString("on"))
+            assertEquals("8004000", write(2).getString("offset"))
+            assertEquals(1200, write(2).getString("on").length)
+            assertEquals("00".repeat(600), write(2).getString("off"))
+            assertTrue(result.verifiedMapping!!.contains("14 verified code signatures"))
+            val idlePage = 0x8000000L
+            val cameraPage = write(2).getString("offset").toLong(16)
+            assertEquals(idlePage + 0x4000L, cameraPage)
+            assertFalse((0 until mods.length()).any { write(it).getString("offset") == "196ffd" })
             // Refuse when an input producer changes even if patch bytes still match.
             RandomAccessFile(eboot, "rw").use { raf ->
                 raf.seek(0xfe50L + 0x18f974L)
@@ -155,7 +167,7 @@ class DemonsSoulsFirstBootPatchTest {
             assertTrue(original.contentEquals(eboot.readBytes()))
             // A mismatched hook is not partially applied.
             RandomAccessFile(eboot, "rw").use { raf ->
-                raf.seek(0xfe50L + 0x196ffdL)
+                raf.seek(0xfe50L + 0x18db5eL)
                 raf.writeByte(0)
             }
             assertNull(DemonsSoulsFirstBootPatch.prepare(folder, File(folder, "bad"),
