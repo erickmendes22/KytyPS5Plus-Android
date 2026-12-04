@@ -62,33 +62,29 @@ object DemonsSoulsFirstBootPatch {
         Site("Desativar passes de partículas 4", 0xa9c7f5L, 16, "80b870080000010f858501000080b882", 0, hexBytes("803dd41b990101")),
     )
 
-    // Exact PPSA01341 v1.07 free-camera pitch sites. +35° is down in the
-    // guest's forward-vector convention. Only replace the two ordinary zero
-    // reset targets, and hook the final pitch consumer after original smoothing.
+    // Normal camera only: replace the finalization call, not the pitch resets
+    // or early smoothing. Reorient the completed basis after collision and
+    // native look-at; preserve position, yaw, native pitch and input state.
     private const val CAMERA_CAVE = 0x08000000L
     private val cameraSites = listOf(
-        Site("Camera: inclinacao inicial 35 graus", 0x18c802L, 18,
-             "c7803001000000000000c5fa108034010000", 6, hexBytes("aa611c3f")),
-        Site("Camera: alvo de recentralizacao 35 graus", 0x18c888L, 18,
-             "c7806c02000000000000c5fa108070020000", 6, hexBytes("aa611c3f")),
-        Site("Camera: inclinacao estavel e adaptativa sem entrada vertical", 0x18d49cL, 12,
-             "488d5d904889dfe8489bfeff", 0, hexBytes("e95f2be7079090")),
+        Site("Camera: orientacao final 35 graus", 0x196ffdL, 5,
+             "e87e9cffff", 0, hexBytes("e8fe8fe607")),
     )
-    // x86-64 AVX, relative branches; source and native execution oracle in
-    // tests/manual/ds_camera_pitch_patch_test.py. The cave is allocated outside
-    // the module, never used as a destination for a blind in-module zero write.
-    private val cameraCode = hexBytes("41f64675020f84b701000041f64674080f85ac01000080b860020000000f859f01000080b863020000000f859201000041f78620010000ffffff7f0f8581010000c5fa1088d4010000c5f97ec981e1ffffff7f81f90000807f0f83630100008b88d801000081e1ffffff7f81f90000807f0f834b010000c5f82e88d80100000f8a3d0100000f8237010000c4c17a109610010000c5f97ed181e1ffffff7f81f90000807f0f8318010000c4c17a105e44c5f97ed981e1ffffff7f81f90000807f0f83fc000000c5d857e4c5f82edc0f86ee000000c5fa100d04010000c5f810a090000000c4c1585ca660020000c5fa16ecc5d8c6f4aac5da59e4c4e249b9e6c5f97ee181e1ffffff7f81f90000807f7368c5f97ee981e1ffffff7f81f90000807f7356c5da51e4c5f82e25c90000007748c5d0543597000000c5f82e35b70000007736c5e25935a5000000c5ca5f35a1000000c5f82ee67220c5d25eecc5d2592d87000000c5d25f2d7b000000c5d25d2d6f000000c5f25ccdc5f25d88d4010000c5f25f88d8010000c5e2591d6b000000c5e25d1d67000000c5f25ccac4e26999cbc5f25d80d4010000c5fa5f80d8010000c5fa118030010000c5fa118040010000488d5d904889dfe9d5d218f86690ffffff7fffffff7fffffff7fffffff7faa611c3f920a863ec2b832be3333b33e0000003f0ad7a33b00000040000080400000803f")
+    // Assembled from tests/manual/ds_camera_pitch_patch.S; the external cave
+    // tail-calls the original finalizer. No additional sqrt/div/trig.
+    private val cameraCode = hexBytes("f64775020f8411010000f64774080f8507010000f78720010000ffffff7f0f85f7000000488b0780b860020000000f85e700000080b863020000000f85da00000080b82c010000000f85cd000000f78004030000ffffff7f0f85bd000000c5fa1005ee000000c5f82e80d40100000f8aa70000000f87a1000000c5f82e80d80100000f82930000008b48140b481cf7c1ffffff7f0f8581000000c5f8104010c5f8c6d0aac5fa59d8c4e269b9dac5f82e1da30000007264c5f82e1d9d000000775ac5f8105820c5e0c2db03c5f8106030c5d8c2e403c5e056dcc4e2790edb753bc5f8c6c0c6c5f8570533000000c5f8590d3b000000c5f8591543000000c4e371210d3900000018c4e36921153f00000018c5f8114820c5f8115030e9600b19f800000080000000000000000000000000e8d5123f00000000e8d5123f00000000f3b3513f00000000f3b3513f00000000e8d512bfaa611c3f77be7f3fc520803f")
 
-    // Read-only probes of the producer/consumer contract. The previous-frame
-    // pitch and subject displacement must belong to this exact camera layout.
+    // Exact witnesses for normal/special paths, native basis producer, manual
+    // axis, blend countdown, finalizer and subsequent NaN recovery.
     private val cameraWitnesses = listOf(
-        Ps5ExecutableMapping.Probe(0x196dd4L, hexBytes("c5fb108030010000c5fb118310010000")),
-        Ps5ExecutableMapping.Probe(0x196e4dL, hexBytes("c5f8108090000000c5f8118360020000")),
-        Ps5ExecutableMapping.Probe(0x18b4b6L, hexBytes("c5fa7fa890000000")),
-        Ps5ExecutableMapping.Probe(0x18c4daL, hexBytes("c5f8108090000000c5f85c8360020000c4e279189b9000")),
-        Ps5ExecutableMapping.Probe(0x18bef5L, hexBytes("44888318010000899320010000898b24010000")),
+        Ps5ExecutableMapping.Probe(0x196f3bL, hexBytes("4889dfe89d64ffff4889dfe8e56bffff4889dfe8cd6effff4889dfe87581ffff")),
+        Ps5ExecutableMapping.Probe(0x18f974L, hexBytes("488d7a10a808480f44ce4881c2c0000000c5f81001c5f8114590e86d020000")),
+        Ps5ExecutableMapping.Probe(0x18fc00L, hexBytes("554889e5415741564154534881eca0000000")),
+        Ps5ExecutableMapping.Probe(0x190c80L, hexBytes("554889e54156534883ec10488b1d2e165402488b03488945e8488b")),
+        Ps5ExecutableMapping.Probe(0x190dd0L, hexBytes("488d0579363802488b0fc5f057c9c5f970004ec5f4c25110")),
         Ps5ExecutableMapping.Probe(0x18d0d3L, hexBytes("c5f2598b20010000c5fa598324010000")),
-        Ps5ExecutableMapping.Probe(0x18c8f8L, hexBytes("4c89f7c5fa118030010000c5fa108034010000")),
+        Ps5ExecutableMapping.Probe(0x18fac9L, hexBytes("c5fa108b04030000c5f82ec80f")),
+        Ps5ExecutableMapping.Probe(0x196eddL, hexBytes("e80e91ffff84c00f8518010000")),
     )
 
     private val resolutionData = listOf(
@@ -156,7 +152,7 @@ object DemonsSoulsFirstBootPatch {
                         require(mapping.virtualBase == 0L) { "Unexpected camera code base" }
                         val write = JSONObject().put("offset", CAMERA_CAVE.toString(16))
                             .put("off", "00".repeat(cameraCode.size)).put("on", toHex(cameraCode))
-                        patches.put(JSONObject().put("name", "Camera: inclinacao estavel 35 graus com compensacao de desnível")
+                        patches.put(JSONObject().put("name", "Camera: base final 35 graus sem recalculo de inclinacao")
                             .put("enabled", true).put("memory", JSONArray().put(write)))
                     }
                 }

@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
-"""Assemble and execute the exact guest camera cave, not a mathematical substitute.
-Linux x86_64 + AVX/FMA, Python 3, GNU binutils. No guest executable needed."""
-import ctypes
+"""Execute exact assembled camera patch on x86-64; optional original SELF oracle.
+Linux x86-64 AVX/FMA + GNU binutils. Pass local decrypted eboot.bin to verify
+native look-at, finalization, signatures and original invalid-matrix recovery.
+The game executable is not bundled and never modified on disk.
+"""
+import ctypes as C
+import hashlib
 import math
 import mmap
 import pathlib
@@ -9,114 +13,115 @@ import random
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-KOTLIN = ROOT / "android/app/src/main/java/com/kytyps5/android/library/DemonsSoulsFirstBootPatch.kt"
-CAMERA = 0x8000000
-HOOK = 0x18d49c
-TAIL = HOOK + 7
-ASM = pathlib.Path(__file__).with_name("ds_camera_pitch_patch.S").read_text()
+KOTLIN = ROOT / 'android/app/src/main/java/com/kytyps5/android/library/DemonsSoulsFirstBootPatch.kt'
+CAMERA, HOOK, FINAL, VALIDATE = 0x8000000, 0x196ffd, 0x190c80, 0x190dd0
+with tempfile.TemporaryDirectory() as tmp:
+    p = pathlib.Path(tmp)
+    subprocess.run(['as','--64','-o',str(p/'a.o'),str(pathlib.Path(__file__).with_name('ds_camera_pitch_patch.S'))],check=True)
+    subprocess.run(['ld','-Ttext',hex(CAMERA),'--defsym=native_finalize='+hex(FINAL),'-o',str(p/'a.elf'),str(p/'a.o')],check=True)
+    subprocess.run(['objcopy','-O','binary','-j','.text',str(p/'a.elf'),str(p/'a.bin')],check=True)
+    code = (p/'a.bin').read_bytes()
+hook = b'\xe8'+struct.pack('<i', CAMERA-HOOK-5)
+src=KOTLIN.read_text()
+assert code == bytes.fromhex(re.search(r'private val cameraCode = hexBytes\("([0-9a-f]+)"\)',src)[1])
+assert hook.hex() in src
+mm=mmap.mmap(-1,CAMERA+8192,prot=mmap.PROT_READ|mmap.PROT_WRITE|mmap.PROT_EXEC)
+base=C.addressof(C.c_char.from_buffer(mm))
+native=next((pathlib.Path(a) for a in sys.argv[1:] if not a.startswith('--')),None)
+if native:
+    data=native.read_bytes()
+    assert hashlib.sha256(data).hexdigest()=='d499226cdc4b074eb8ec72ac03ad469bb80f48e580164c08157e6fd0c608c2c5'
+    for off,va,n in [(0xfe50,0,0x1e7848c),(0x1e8ba80,0x1e7c000,0x6f2af7),(0x257f0e0,0x2570000,0x16a130),(0x26e9790,0x26dc000,0xaf648)]:
+        mm[va:va+n]=data[off:off+n]
+    assert mm[HOOK:HOOK+5]==bytes.fromhex('e87e9cffff')
+    for va, sig in re.findall(r'Ps5ExecutableMapping.Probe\(0x([0-9a-f]+)L, hexBytes\("([0-9a-f]+)"\)\)',src.split('private val cameraWitnesses = listOf(')[1].split('private val resolutionData')[0]):
+        a=int(va,16); assert mm[a:a+len(sig)//2]==bytes.fromhex(sig),va
+    struct.pack_into('<Q',mm,0x26d22c0,base+CAMERA+4096)
+    look=C.CFUNCTYPE(None,C.c_void_p,C.c_void_p,C.c_void_p)(base+0x18fc00)
+    validate=C.CFUNCTYPE(C.c_uint8,C.c_void_p)(base+VALIDATE)
+else:
+    # Standalone ABI oracle: return 1 without touching the input context.
+    mm[FINAL:FINAL+3]=bytes.fromhex('b001c3')
+mm[CAMERA:CAMERA+len(code)]=code
+# Real CALL rel32, aligned as in guest; original finalizer returns to wrapper.
+# sub rsp,8 ; call cave ; add rsp,8 ; ret
+mm[HOOK-4:HOOK]=bytes.fromhex('4883ec08')
+mm[HOOK:HOOK+5]=hook
+mm[HOOK+5:HOOK+10]=bytes.fromhex('4883c408c3')
+run=C.CFUNCTYPE(C.c_uint8,C.c_void_p)(base+HOOK-4)
+original=C.CFUNCTYPE(C.c_uint8,C.c_void_p)(base+FINAL)
+F=C.c_float*4
+rng=random.Random(934)
+S=math.sin(math.radians(35)); K=math.cos(math.radians(35))
+def put(buf,off,*vals): struct.pack_into('<'+'f'*len(vals),buf,off,*vals)
+def addr(b): return C.addressof(C.c_char.from_buffer(b))
+def floats(buf,off,n): return struct.unpack_from('<'+'f'*n,buf,off)
+def close(got,want): assert max(abs(a-b) for a,b in zip(got,want))<2e-5,(got,want)
 
-def assemble(source, address, symbol, target):
-    with tempfile.TemporaryDirectory() as d:
-        p = pathlib.Path(d)
-        (p / "a.S").write_text(source)
-        subprocess.run(["as", "--64", "-o", str(p/"a.o"), str(p/"a.S")], check=True)
-        subprocess.run(["ld", "-Ttext", hex(address), "-o", str(p/"a.elf"),
-                        str(p/"a.o"), "--defsym="+symbol+"="+hex(target)], check=True)
-        subprocess.run(["objcopy", "-O", "binary", "-j", ".text",
-                        str(p/"a.elf"), str(p/"a.bin")], check=True)
-        return (p/"a.bin").read_bytes()
-
-camera = assemble(ASM, CAMERA, "tail_continue", TAIL)
-source = KOTLIN.read_text()
-assert camera == bytes.fromhex(re.search(r'private val cameraCode = hexBytes\("([0-9a-f]+)"\)', source)[1])
-hook = b"\xe9" + struct.pack("<i", CAMERA-(HOOK+5)) + b"\x90\x90"
-assert hook.hex() in source
-wrapper = assemble(r""".intel_syntax noprefix
-.global _start
-_start:
- push rbp
- mov rbp,rsp
- push rbx
- push r14
- sub rsp,0x80
- mov r14,rdi
- mov rax,[r14]
- vmovss xmm0,dword ptr [rax+0x130]
- jmp hook_entry
-""", HOOK-0x100, "hook_entry", HOOK)
-tail = bytes.fromhex("4881c480000000415e5b5dc3")
-mm = mmap.mmap(-1, CAMERA+4096, prot=mmap.PROT_READ|mmap.PROT_WRITE|mmap.PROT_EXEC)
-mm[HOOK-0x100:HOOK-0x100+len(wrapper)] = wrapper
-mm[HOOK:HOOK+len(hook)] = hook
-mm[TAIL:TAIL+len(tail)] = tail
-mm[CAMERA:CAMERA+len(camera)] = camera
-base = ctypes.addressof(ctypes.c_char.from_buffer(mm))
-run = ctypes.CFUNCTYPE(ctypes.c_float, ctypes.c_void_p)(base+HOOK-0x100)
-def f32(x): return struct.unpack("<f", struct.pack("<f", x))[0]
-def clamp(x, lo, hi): return min(hi, max(lo, x))
-def put(buf, off, x): struct.pack_into("<f", buf, off, x)
-def get(buf, off): return struct.unpack_from("<f", buf, off)[0]
-ANGLE = f32(math.radians(35))
-
-def case(previous, native, dt, delta=(0,0,0), lo=-1.2, hi=1.2, mode=0, origin=(10,20,30)):
-    # 0x110 is the previous pitch copied at 196dd4 before native recomputation.
-    ctx, obj = bytearray(0x300), bytearray(0x300)
-    struct.pack_into("<Q", ctx, 0, ctypes.addressof(ctypes.c_char.from_buffer(obj)))
-    ctx[0x75]=2
-    put(ctx,0x110,previous);put(ctx,0x44,dt)
-    put(obj,0x130,native);put(obj,0x140,.234);put(obj,0x134,.456)
-    put(obj,0x1d4,hi);put(obj,0x1d8,lo)
-    for i,(p,d) in enumerate(zip(origin,delta)):
-        put(ctx,0x260+4*i,p);put(obj,0x90+4*i,p+d)
-    if mode==1:put(ctx,0x120,.25)
-    elif mode==2:ctx[0x75]=0
-    elif mode==3:ctx[0x74]=8
-    elif mode==4:obj[0x260]=1
-    elif mode==5:obj[0x263]=1
-    elif mode==6:ctx[0x118]=1;put(ctx,0x124,.8)
-    elif mode==7:put(ctx,0x120,-0.)
-    elif mode==8:put(ctx,0x120,-.9)
-    elif mode==9:put(ctx,0x120,float('nan'))
-    before, cbefore = bytes(obj), bytes(ctx)
-    out = run(ctypes.addressof(ctypes.c_char.from_buffer(ctx)))
-    last,dt,lo,hi=get(ctx,0x110),get(ctx,0x44),get(obj,0x1d8),get(obj,0x1d4)
-    if mode in (0,6,7) and all(map(math.isfinite,(last,dt,lo,hi))) and lo<=hi and dt>0:
-        dx,dy,dz=(f32(get(obj,0x90+4*i)-get(ctx,0x260+4*i)) for i in range(3))
-        h=math.hypot(dx,dz);target=ANGLE
-        if math.isfinite(h) and math.isfinite(dy) and h<=2 and abs(dy)<=2 and h>=max(.005,.5*dt):
-            target-=clamp(.35*dy/h,-math.radians(10),math.radians(15))
-        expected=clamp(last+(clamp(target,lo,hi)-last)*min(1,4*dt),lo,hi)
-        assert abs(out-expected)<3e-7,(out,expected,mode,dt,delta)
-        assert get(obj,0x130)==out==get(obj,0x140)
-        assert obj[:0x130]==before[:0x130] and obj[0x134:0x140]==before[0x134:0x140] and obj[0x144:]==before[0x144:]
+def case(yaw,pitch,eye,mode=0):
+    obj=bytearray(0x400); ctx=bytearray(0x400)
+    ctx[0x75]=2; put(obj,0x1d4,1.4); put(obj,0x1d8,-1.4)
+    put(obj,0x130,pitch); put(obj,0x140,pitch)
+    put(ctx,0x180,0,0,0,1)
+    h=(math.sin(yaw),0,math.cos(yaw),0)
+    r=(h[2],0,-h[0],0)
+    p=math.sin(pitch); c=math.cos(pitch)
+    if native:
+        target=tuple(eye[i]+v for i,v in enumerate((5*c*h[0],-5*p,5*c*h[2],0)))
+        look(addr(obj)+0x10,F(*eye),F(*target))
     else:
-        assert bytes(obj)==before and out==get(obj,0x130)
-    assert bytes(ctx)==cbefore
-    return out
+        put(obj,0x10,*r);put(obj,0x20,p*h[0],c,p*h[2],0);put(obj,0x30,c*h[0],-p,c*h[2],0);put(obj,0x40,*eye)
+    if mode==1: put(ctx,0x120,.8)
+    elif mode==2: ctx[0x75]=0
+    elif mode==3: ctx[0x74]=8
+    elif mode==4: obj[0x260]=1
+    elif mode==5: obj[0x263]=1
+    elif mode==6: put(ctx,0x124,-.8)
+    elif mode==7: put(ctx,0x120,-0.)
+    elif mode==8: put(ctx,0x120,-.9)
+    elif mode==9: put(ctx,0x120,float('nan'))
+    elif mode==10: put(obj,0x304,.2)
+    elif mode==11: obj[0x12c]=1
+    elif mode==12: put(obj,0x1d4,.2)
+    elif mode==13: put(obj,0x1d8,.9)
+    elif mode==14: put(obj,0x14,.02)
+    elif mode==15: put(obj,0x10,0,0,0,0)
+    elif mode==16: put(obj,0x20,float('nan'))
+    elif mode==17: put(obj,0x30,float('nan'))
+    elif mode==18: put(obj,0x1d4,float('nan'))
+    elif mode==19: put(obj,0x1d8,float('nan'))
+    elif mode==20: put(obj,0x10,float('inf'))
+    elif mode==21: put(obj,0x10,float('nan'))
+    elif mode==22: put(obj,0x1c,.1)
+    expected=bytearray(obj); refctx=bytearray(ctx)
+    struct.pack_into('<Q',ctx,0,addr(obj)); struct.pack_into('<Q',refctx,0,addr(expected))
+    # Preserve an original valid pose for invalid-matrix recovery comparison.
+    put(ctx,0x1f0,1,0,0,0,0,1,0,0,0,0,1,0,*eye)
+    refctx[0x1f0:0x230]=ctx[0x1f0:0x230]
+    ret=original(addr(refctx)); got=run(addr(ctx)); assert got==ret
+    if mode in (0,6,7):
+        rx,ry,rz,rw=floats(expected,0x10,4); h=(-rz,0,rx,0)
+        close(floats(obj,0x20,4),(S*h[0],K,S*h[2],0)); close(floats(obj,0x30,4),(K*h[0],-S,K*h[2],0))
+        close(floats(obj,0x30,4),(K*math.sin(yaw),-S,K*math.cos(yaw),0))
+        assert obj[:0x20]==expected[:0x20] and obj[0x40:]==expected[0x40:]
+        if native: assert validate(addr(ctx))==1
+    else:
+        assert obj==expected,mode
+        if native:
+            assert validate(addr(ctx))==validate(addr(refctx)),mode
+            assert obj==expected,mode
+    assert ctx[8:]==refctx[8:],mode
 
-rng=random.Random(933)
 for i in range(12000):
-    lo,hi=sorted((rng.uniform(-1.3,.8),rng.uniform(-.8,1.5)))
-    case(rng.uniform(-1.3,1.3),rng.uniform(lo,hi),rng.uniform(.0001,.5),tuple(rng.uniform(-.7,.7) for _ in range(3)),lo,hi,i%10)
-for dt in (0.,-1.,float('nan'),float('inf')):case(0.5,.2,dt)
-for last in (float('nan'),float('inf')):case(last,.2,.1)
-for lo,hi in ((.4,.2),(-float('inf'),1),(0,float('nan'))):case(.5,.2,.1,lo=lo,hi=hi)
-for delta in ((0,1,0),(4,1,1),(float('nan'),0,0),(0,float('inf'),1)):
-    assert abs(case(ANGLE,.0,.1,delta)-ANGLE)<1e-6
-# Flat movement with deliberately different native recomputation every frame.
+    case(rng.uniform(-math.pi,math.pi),rng.uniform(-1.2,1.2),(rng.uniform(-30,30),rng.uniform(-10,30),rng.uniform(-30,30),1),i%23)
+# Walking/running, climbing and descending steps: varying native pitch and
+# camera translation may not change neutral output pitch; preserve yaw.
 for fps in (7,10,15,30,60):
-    dt=1/fps; p=ANGLE
-    for i in range(4*fps):
-        p=case(p,rng.uniform(-.6,.9),dt,(2*dt,0,0),mode=6 if i%2 else 0)
-        assert abs(p-ANGLE)<1e-6
-    for name,slope,target in [('up',.9,math.radians(20)),('down',-.9,math.radians(45)),('flat',0,ANGLE)]:
-        for i in range(3*fps):p=case(p,rng.uniform(-.6,.9),dt,(2*dt,2*dt*slope,0))
-        assert abs(p-target)<0.0001,(fps,name,math.degrees(p),math.degrees(target))
-    p=case(p,-.5,dt,mode=8)
-    assert p==-.5
-    for i in range(3*fps):p=case(p,rng.uniform(-.6,.9),dt,(2*dt,0,0))
-    assert abs(p-ANGLE)<1e-4
-print("PASS: 12000 native cases + invalid inputs + flat movement, stairs, release at 7/10/15/30/60 FPS")
+    for i in range(12*fps):
+        t=i/fps
+        case(.2*t, .7*math.sin(t*9), (2*t, 2+math.sin(t*3)+.4*t, 5+t,1),6 if i%2 else 0)
+print('PASS: 12000 randomized and 1464 movement cases; '+('original SELF look-at, finalizer and recovery' if native else 'standalone call ABI')+'; '+str(len(code))+' cave bytes')

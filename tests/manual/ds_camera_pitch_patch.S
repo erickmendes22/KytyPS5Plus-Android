@@ -1,104 +1,70 @@
 .intel_syntax noprefix
 .global _start
 _start:
- test byte ptr [r14+0x75],2
+ # Normal camera path, after native position, collision and look-at updates.
+ # Vertical input retains the original camera; horizontal input is allowed.
+ test byte ptr [rdi+0x75],2
  jz done
- test byte ptr [r14+0x74],8
+ test byte ptr [rdi+0x74],8
  jnz done
+ test dword ptr [rdi+0x120],0x7fffffff
+ jnz done
+ mov rax,[rdi]
  cmp byte ptr [rax+0x260],0
  jne done
  cmp byte ptr [rax+0x263],0
  jne done
- # +118 means either camera axis is active, not vertical input.
- # +120 is the actual vertical input consumed at 18d0d3.
- test dword ptr [r14+0x120],0x7fffffff
+ cmp byte ptr [rax+0x12c],0
+ jne done
+ test dword ptr [rax+0x304],0x7fffffff
  jnz done
- vmovss xmm1,dword ptr [rax+0x1d4]
- vmovd ecx,xmm1
- and ecx,0x7fffffff
- cmp ecx,0x7f800000
- jae done
- mov ecx,dword ptr [rax+0x1d8]
- and ecx,0x7fffffff
- cmp ecx,0x7f800000
- jae done
- vucomiss xmm1,dword ptr [rax+0x1d8]
+ # Honor the native pitch bounds, even though the internal angle is untouched.
+ vmovss xmm0,dword ptr [rip+angle]
+ vucomiss xmm0,dword ptr [rax+0x1d4]
  jp done
+ ja done
+ vucomiss xmm0,dword ptr [rax+0x1d8]
  jb done
- # Previous frame angle copied at 196dd4, BEFORE pose reconstruction.
- vmovss xmm2,dword ptr [r14+0x110]
- vmovd ecx,xmm2
- and ecx,0x7fffffff
- cmp ecx,0x7f800000
- jae done
- vmovss xmm3,dword ptr [r14+0x44]
- vmovd ecx,xmm3
- and ecx,0x7fffffff
- cmp ecx,0x7f800000
- jae done
- vxorps xmm4,xmm4,xmm4
- vucomiss xmm3,xmm4
- jbe done
- vmovss xmm1,dword ptr [rip+base_angle]
- # Subject translation: current obj+90 and prior context+260.
- # The game itself uses this displacement to translate the camera at 18c4e2.
- vmovups xmm4,xmmword ptr [rax+0x90]
- vsubps xmm4,xmm4,xmmword ptr [r14+0x260]
- vmovshdup xmm5,xmm4
- vshufps xmm6,xmm4,xmm4,0xaa
- vmulss xmm4,xmm4,xmm4
- vfmadd231ss xmm4,xmm6,xmm6
- # reject nonfinite displacement or implausibly large jumps
- vmovd ecx,xmm4
- and ecx,0x7fffffff
- cmp ecx,0x7f800000
- jae target_ready
- vmovd ecx,xmm5
- and ecx,0x7fffffff
- cmp ecx,0x7f800000
- jae target_ready
- vsqrtss xmm4,xmm4,xmm4
- vucomiss xmm4,dword ptr [rip+max_step]
- ja target_ready
- vandps xmm6,xmm5,xmmword ptr [rip+abs_mask]
- vucomiss xmm6,dword ptr [rip+max_step]
- ja target_ready
- # Ignore stationary and nearly vertical motion. Minimum horizontal
- # displacement is proportional to dt to avoid frame-rate dependence.
- vmulss xmm6,xmm3,dword ptr [rip+min_speed]
- vmaxss xmm6,xmm6,dword ptr [rip+min_step]
- vucomiss xmm4,xmm6
- jb target_ready
- vdivss xmm5,xmm5,xmm4
- vmulss xmm5,xmm5,dword ptr [rip+slope_weight]
- vmaxss xmm5,xmm5,dword ptr [rip+down_limit]
- vminss xmm5,xmm5,dword ptr [rip+up_limit]
- vsubss xmm1,xmm1,xmm5
-target_ready:
- vminss xmm1,xmm1,dword ptr [rax+0x1d4]
- vmaxss xmm1,xmm1,dword ptr [rax+0x1d8]
- # Rate-limited interpolation from the pre-update angle rather than the
- # recomputed current pitch. Clamp the final result too (limits can change).
- vmulss xmm3,xmm3,dword ptr [rip+return_rate]
- vminss xmm3,xmm3,dword ptr [rip+one]
- vsubss xmm1,xmm1,xmm2
- vfmadd132ss xmm1,xmm2,xmm3
- vminss xmm0,xmm1,dword ptr [rax+0x1d4]
- vmaxss xmm0,xmm0,dword ptr [rax+0x1d8]
- vmovss dword ptr [rax+0x130],xmm0
- vmovss dword ptr [rax+0x140],xmm0
+ # The native look-at right row is horizontal and unit length. Do not
+ # apply to a rolled/degenerate basis or conceal a NaN from the native guard.
+ mov ecx,[rax+0x14]
+ or ecx,[rax+0x1c]
+ test ecx,0x7fffffff
+ jnz done
+ vmovups xmm0,xmmword ptr [rax+0x10]
+ vshufps xmm2,xmm0,xmm0,0xaa
+ vmulss xmm3,xmm0,xmm0
+ vfmadd231ss xmm3,xmm2,xmm2
+ vucomiss xmm3,dword ptr [rip+norm_min]
+ jb done
+ vucomiss xmm3,dword ptr [rip+norm_max]
+ ja done
+ vmovups xmm3,xmmword ptr [rax+0x20]
+ vcmpunordps xmm3,xmm3,xmm3
+ vmovups xmm4,xmmword ptr [rax+0x30]
+ vcmpunordps xmm4,xmm4,xmm4
+ vorps xmm3,xmm3,xmm4
+ vtestps xmm3,xmm3
+ jnz done
+ # H=(-R.z,0,R.x,0), U=(sin35*H.x,cos35,sin35*H.z,0),
+ # F=(cos35*H.x,-sin35,cos35*H.z,0). Position and yaw stay native.
+ # No angle recomputation, divide, sqrt, frame history or helper calls.
+ vshufps xmm0,xmm0,xmm0,0xc6
+ vxorps xmm0,xmm0,xmmword ptr [rip+neg_x]
+ vmulps xmm1,xmm0,xmmword ptr [rip+sin_vec]
+ vmulps xmm2,xmm0,xmmword ptr [rip+cos_vec]
+ vinsertps xmm1,xmm1,dword ptr [rip+cos_vec],0x18
+ vinsertps xmm2,xmm2,dword ptr [rip+minus_sin],0x18
+ vmovups xmmword ptr [rax+0x20],xmm1
+ vmovups xmmword ptr [rax+0x30],xmm2
 done:
- lea rbx,[rbp-0x70]
- mov rdi,rbx
- jmp tail_continue
-.align 16
-abs_mask: .long 0x7fffffff,0x7fffffff,0x7fffffff,0x7fffffff
-base_angle: .long 0x3f1c61aa
-up_limit: .float 0.261799387799
- down_limit: .float -0.174532925199
-slope_weight: .float 0.35
-min_speed: .float 0.5
-min_step: .float 0.005
-max_step: .float 2.0
-return_rate: .float 4.0
-one: .float 1.0
+ # Same ABI and return address as the original call at 0x196ffd.
+ jmp native_finalize
+.p2align 4
+neg_x: .long 0x80000000,0,0,0
+sin_vec: .float 0.573576436351046,0,0.573576436351046,0
+cos_vec: .float 0.819152044288992,0,0.819152044288992,0
+minus_sin: .float -0.573576436351046
+angle: .float 0.610865238198015
+norm_min: .float 0.999
+norm_max: .float 1.001
