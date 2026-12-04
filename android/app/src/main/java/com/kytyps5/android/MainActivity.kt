@@ -631,6 +631,12 @@ class MainActivity : Activity() {
             if (!fog.ok) {
                 Log.w("KytyDSFogRollback", fog.message)
                 showMessage(fog.message)
+                AlertDialog.Builder(this)
+                    .setTitle("Não foi possível restaurar a névoa")
+                    .setMessage(fog.message + "\nOs arquivos não serão sobrescritos. O jogo não será iniciado com uma configuração de névoa desconhecida.")
+                    .setPositiveButton("OK", null)
+                    .show()
+                return
             }
             val display = DemonsSoulsDisplayMode.configure(File(game.path),
                 perGame.demonsSouls1080p || perGame.demonsSouls720p,
@@ -639,13 +645,16 @@ class MainActivity : Activity() {
                 shadows = perGame.dsNoSpotShadows, particles = perGame.dsNoParticles,
                 fog = false, ambient = perGame.dsNoAmbient, bloom = perGame.dsNoBloom)
             if (!display.ok) {
-                // The original files must be left untouched if the backup was
-                // modified or filesystem access fails. Don't prevent game boot.
+                // Never boot with an old managed fog cut when restoration
+                // cannot be verified; preserve unknown user edits and explain why.
                 Log.w("KytyDSDisplay", display.message)
                 showMessage(display.message)
-                if (perGame.demonsSouls720p || perGame.demonsSoulsLitePostFx ||
-                    perGame.demonsSoulsLiteLighting || perGame.demonsSoulsLiteGeometry || effects ||
-                    perGame.dsNoAmbient || perGame.dsNoBloom) return
+                AlertDialog.Builder(this)
+                    .setTitle("Configuração gráfica não aplicada")
+                    .setMessage(display.message + "\nOs arquivos originais foram preservados. Verifique os arquivos do jogo antes de iniciar.")
+                    .setPositiveButton("OK", null)
+                    .show()
+                return
             } else {
                 Log.i("KytyDSDisplay", display.message)
             }
