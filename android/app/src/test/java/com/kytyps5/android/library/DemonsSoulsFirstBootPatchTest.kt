@@ -21,9 +21,13 @@ class DemonsSoulsFirstBootPatchTest {
     )
     private val cameraSites = listOf(
         0x18db5eL to "c5f05cd0c5fa104a0c",
+        0x18dce4L to "c5fa10a07c010000",
         0x18f106L to "80ba2c010000000f8552080000",
+        0x18fa5dL to "c4e279188874010000",
     )
     private val cameraWitnesses = listOf(
+        0x18c4daL to "c5f8108090000000c5f85c8360020000c4e279189b90000000c5f81088e0000000c5f8c6d0e8c5f8c6c0edc5e859d3c5f859c3c5f0c6d9e8c5f0c6c9edc5e014c0c5e814c9c5f858c1c5f81180e0000000",
+        0x18db30L to "5541574156415453488b07488d150e693802c5",
         0x196f3bL to "4889dfe89d64ffff4889dfe8e56bffff4889dfe8cd6effff4889dfe87581ffff",
         0x18db42L to "c5f81080c0000000c5f81088e0000000c5fa6f22c5fa7e5a048b4a08",
         0x18de04L to "c5f81180f00000005b415c415e415f5d",
@@ -146,20 +150,26 @@ class DemonsSoulsFirstBootPatchTest {
             val result = DemonsSoulsFirstBootPatch.prepare(folder, out, firstBoot = false, cameraDown = true)
             assertNull(result.error)
             val mods = JSONObject(requireNotNull(result.path).readText()).getJSONArray("mods")
-            assertEquals(3, mods.length())
+            assertEquals(5, mods.length())
             fun write(i: Int) = mods.getJSONObject(i).getJSONArray("memory").getJSONObject(0)
             assertEquals("18db5e", write(0).getString("offset"))
             assertEquals("c5f05cd0c5fa104a0c", write(0).getString("off"))
             assertEquals("e99d64e70790909090", write(0).getString("on"))
-            assertEquals("18f106", write(1).getString("offset"))
-            assertEquals("80ba2c010000000f8552080000", write(1).getString("off"))
-            assertEquals("e9f54fe7079090909090909090", write(1).getString("on"))
-            assertEquals("8004000", write(2).getString("offset"))
-            assertEquals(2152, write(2).getString("on").length)
-            assertEquals("00".repeat(1076), write(2).getString("off"))
-            assertTrue(result.verifiedMapping!!.contains("20 verified code signatures"))
+            assertEquals("18dce4", write(1).getString("offset"))
+            assertEquals("c5fa10a07c010000", write(1).getString("off"))
+            assertEquals("c57829fc90909090", write(1).getString("on"))
+            assertEquals("18f106", write(2).getString("offset"))
+            assertEquals("80ba2c010000000f8552080000", write(2).getString("off"))
+            assertEquals("e93550e7079090909090909090", write(2).getString("on"))
+            assertEquals("18fa5d", write(3).getString("offset"))
+            assertEquals("c4e279188874010000", write(3).getString("off"))
+            assertEquals("e91e49e70790909090", write(3).getString("on"))
+            assertEquals("8004000", write(4).getString("offset"))
+            assertEquals(2296, write(4).getString("on").length)
+            assertEquals("00".repeat(1148), write(4).getString("off"))
+            assertTrue(result.verifiedMapping!!.contains("24 verified code signatures"))
             val idlePage = 0x8000000L
-            val cameraPage = write(2).getString("offset").toLong(16)
+            val cameraPage = write(4).getString("offset").toLong(16)
             assertEquals(idlePage + 0x4000L, cameraPage)
             assertFalse((0 until mods.length()).any { write(it).getString("offset") == "196ffd" })
             // Refuse when an input producer changes even if patch bytes still match.

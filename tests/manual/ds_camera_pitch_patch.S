@@ -3,6 +3,9 @@
 _start:
  # Original 18db5e: desired eye minus the actual look-at target.
  vsubps xmm2,xmm1,xmm0
+ # Read-only radius for native sphere solver. xmm15 is otherwise unused
+ # in the entire leaf routine 18db30..18de14.
+ vmovss xmm15,dword ptr [rax+0x17c]
  # Do not touch the special camera, lock-on, transition or vertical input.
  test byte ptr [rdi+0x75],2
  jz orbit_done
@@ -43,7 +46,14 @@ _start:
  jb orbit_done
  vucomiss xmm6,dword ptr [rip+max_h2]
  ja orbit_done
- jmp stable_orbit
+ # Preserve XZ azimuth. Native 18db30 normalizes, computes radius and writes
+ # f0, then 18de20 applies the original collision solver to that desired eye.
+ vsqrtss xmm6,xmm6,xmm6
+ vmulss xmm6,xmm6,dword ptr [rip+tan_angle]
+ vinsertps xmm2,xmm2,xmm6,0x10
+ # Preserve all native target/history fields. Only cap the radius when the
+ # native focus is strictly inside the smaller sphere, with a margin.
+ jmp cap_desired
 orbit_done:
  vmovss xmm1,dword ptr [rdx+0xc]
  jmp orbit_tail
@@ -52,7 +62,7 @@ angle: .float 0.6108652381980153
 tan_angle: .float 0.7002075382097097
 min_h2: .float 0.000001
 max_h2: .float 100000000.0
-.org 0x100,0x90
+.org 0x140,0x90
 .global select_entry
 select_entry:
  # Original branch at 18f106; f0 has already been copied to stack.
@@ -131,66 +141,73 @@ slow:
 .p2align 4
 slope_min2: .float 0.4723551160563522
 slope_max2: .float 0.5087870007099218
+
 .org 0x300,0x90
-# Native subject pivot: ctx+180 is copied from obj+b0 at 18b66e.
-# In normal neutral camera, remove the dynamic dolly relative to this pivot.
-# Desired eye and look-at share the same anchor; leave collision afterwards.
-stable_orbit:
- vmovups xmm5,xmmword ptr [rdi+0x180]
- vsubps xmm7,xmm5,xmm0
+cap_desired:
+ # The native solver uses ctx+160 minus ctx+180 for the offset.
+ # If the offset is not small enough, retain the native radius.
+ vucomiss xmm15,dword ptr [rip+radius]
+ jbe orbit_done
+ vucomiss xmm15,dword ptr [rip+max_radius]
+ ja orbit_done
+ vmovups xmm7,xmmword ptr [rdi+0x160]
+ vsubps xmm7,xmm7,xmmword ptr [rdi+0x180]
  vextractps r8d,xmm7,3
  test r8d,0x7fffffff
- jnz orbit_angle
- vandps xmm8,xmm7,xmmword ptr [rip+abs_mask]
- vcmpleps xmm8,xmm8,xmmword ptr [rip+offset_limit]
- vmovmskps r8d,xmm8
- cmp r8d,15
- jne orbit_angle
- # Keep the source radius guard: only ordinary positive finite distances.
- vmovss xmm7,dword ptr [rax+0x17c]
- vucomiss xmm7,dword ptr [rip+min_radius]
- jb orbit_angle
- vucomiss xmm7,dword ptr [rip+max_radius]
- ja orbit_angle
- # Cap the native desired radius at 3.0 (never extend a shorter native radius).
- # Fixed 3.0-unit sphere for ordinary 4.0+ profiles. One sqrt and div,
- # rather than the original direction normalization + sphere intersection.
- vminss xmm9,xmm7,dword ptr [rip+radius]
- vsqrtss xmm6,xmm6,xmm6
- vmulss xmm7,xmm9,dword ptr [rip+cos_angle]
- vdivss xmm7,xmm7,xmm6
- vbroadcastss xmm7,xmm7
- vmulps xmm8,xmm2,xmm7
- vmulss xmm7,xmm9,dword ptr [rip+sin_angle]
- vinsertps xmm8,xmm8,xmm7,0x10
- # Translate the original desired direction, not the view matrix. Keep all
- # native focus copies coherent for the following collision/interpolation.
- vaddps xmm7,xmm5,xmm2
- vmovups xmmword ptr [rax+0xe0],xmm7
- vmovups xmmword ptr [rax+0xc0],xmm5
- vmovups xmmword ptr [rax+0xd0],xmm5
- vmovups xmmword ptr [rdi+0x160],xmm5
- vmovss dword ptr [rax+0x17c],xmm9
- # The native radial override at 18fa5d must not zoom out past the new radius.
- # Preserve every nearer value (collision or fadeback), NaN, and special modes.
- vmovss xmm7,dword ptr [rax+0x174]
- vucomiss xmm7,xmm9
- jbe capped
- vmovss dword ptr [rax+0x174],xmm9
-capped:
- vaddps xmm0,xmm5,xmm8
- jmp orbit_store
-orbit_angle:
- # Retain #936 pitch-only behavior when the subject pivot is invalid.
- vsqrtss xmm6,xmm6,xmm6
- vmulss xmm6,xmm6,dword ptr [rip+tan_angle]
- vinsertps xmm2,xmm2,xmm6,0x10
+ jnz orbit_done
+ vdpps xmm8,xmm7,xmm7,0x71
+ vucomiss xmm8,dword ptr [rip+offset_max2]
+ jp orbit_done
+ ja orbit_done
+ vmovss xmm15,dword ptr [rip+radius]
  jmp orbit_done
+.org 0x380,0x90
+.global radial_entry
+radial_entry:
+ # Original radial read (18fa5d). Preserve its inputs and original fields;
+ # never feed a modified radius back into the next frame's state.
+ vmovss xmm1,dword ptr [rax+0x174]
+ test byte ptr [r14+0x75],2
+ jz radial_done
+ test byte ptr [r14+0x74],8
+ jnz radial_done
+ test dword ptr [r14+0x120],0x7fffffff
+ jnz radial_done
+ cmp byte ptr [rax+0x12c],0
+ jne radial_done
+ cmp byte ptr [rax+0x260],0
+ jne radial_done
+ cmp word ptr [rax+0x262],0
+ jne radial_done
+ test dword ptr [rax+0x304],0x7fffffff
+ jnz radial_done
+ cmp byte ptr [rax+0x298],0
+ jne radial_done
+ vmovss xmm7,dword ptr [rip+angle]
+ vucomiss xmm7,dword ptr [rax+0x1d4]
+ jp radial_done
+ ja radial_done
+ vucomiss xmm7,dword ptr [rax+0x1d8]
+ jb radial_done
+ vucomiss xmm1,dword ptr [rip+radius]
+ jbe radial_done
+ vucomiss xmm1,dword ptr [rip+max_radius]
+ ja radial_done
+ vmovups xmm7,xmmword ptr [r14+0x160]
+ vsubps xmm7,xmm7,xmmword ptr [r14+0x180]
+ vextractps ecx,xmm7,3
+ test ecx,0x7fffffff
+ jnz radial_done
+ vdpps xmm7,xmm7,xmm7,0x71
+ vucomiss xmm7,dword ptr [rip+offset_max2]
+ jp radial_done
+ ja radial_done
+ vmovss xmm1,dword ptr [rip+radius]
+radial_done:
+ vbroadcastss xmm1,xmm1
+ jmp radial_tail
 .p2align 4
-abs_mask: .long 0x7fffffff,0x7fffffff,0x7fffffff,0x7fffffff
-offset_limit: .float 8,8,8,0
-cos_angle: .float 0.819152044288992
-sin_angle: .float 0.573576436351046
 radius: .float 3.0
-min_radius: .float 0.25
 max_radius: .float 64.0
+# 2.75 squared: keep a positive intersection margin for the native solver.
+offset_max2: .float 7.5625

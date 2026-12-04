@@ -82,7 +82,7 @@ class GameSettingsDialog(
         val noWind = patch("Desativar simulação visual do vento", current.dsNoWind)
         val noWater = patch("Desativar simulação da superfície da água", current.dsNoWater)
         val geometry = patch("Tesselação: reduzir distância de detalhe", current.demonsSoulsLiteGeometry)
-        val cameraDown = patch("Câmera próxima e estável 35° (experimental)", current.dsCameraDown)
+        val cameraDown = patch("Câmera próxima 35° sem alterar foco nativo (experimental)", current.dsCameraDown)
         val env = EditText(activity).apply {
             setText(EnvVars.format(current.envVars))
             hint = "TU_DEBUG=sysmem"
