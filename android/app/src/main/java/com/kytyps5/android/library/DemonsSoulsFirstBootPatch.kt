@@ -62,6 +62,23 @@ object DemonsSoulsFirstBootPatch {
         Site("Desativar passes de partículas 4", 0xa9c7f5L, 16, "80b870080000010f858501000080b882", 0, hexBytes("803dd41b990101")),
     )
 
+    // Exact PPSA01341 v1.07 free-camera pitch sites. +35° is down in the
+    // guest's forward-vector convention. Only replace the two ordinary zero
+    // reset targets, and hook the final pitch consumer after original smoothing.
+    private const val CAMERA_CAVE = 0x08000000L
+    private val cameraSites = listOf(
+        Site("Camera: inclinacao inicial 35 graus", 0x18c802L, 18,
+             "c7803001000000000000c5fa108034010000", 6, hexBytes("aa611c3f")),
+        Site("Camera: alvo de recentralizacao 35 graus", 0x18c888L, 18,
+             "c7806c02000000000000c5fa108070020000", 6, hexBytes("aa611c3f")),
+        Site("Camera: retorno suave sem entrada vertical", 0x18d49cL, 12,
+             "488d5d904889dfe8489bfeff", 0, hexBytes("e95f2be7079090")),
+    )
+    // x86-64 AVX, relative branches; source and native execution oracle in
+    // tests/manual/ds_camera_pitch_patch_test.py. The cave is allocated outside
+    // the module, never used as a destination for a blind in-module zero write.
+    private val cameraCode = hexBytes("41f64675020f84b400000041f64674080f85a900000080b860020000000f859c00000080b863020000000f858f0000004180be18010000010f848100000041f78620010000ffffff7f7574c5fa1088d4010000c5f82e88d80100007a627260c5f82ec07a5ac4c17a105644c5f82ed27a4eb9aa611c3fc5f96ec9c5f25d88d4010000c5f25f88d8010000c5f25cc8c5ea58d2c5ea58d2c5e057dbc5ea5fd3c5ea5d1525000000c4e27999cac5f828c1c5fa118030010000c5fa118040010000488d5d904889dfe9d8d318f80000803f")
+
     private val resolutionData = listOf(
         Ps5ExecutableMapping.Probe(0x24f4b70L, hexBytes("00050000d0020000")),
         Ps5ExecutableMapping.Probe(0x24f9230L, hexBytes("4006000084030000")),
@@ -74,11 +91,12 @@ object DemonsSoulsFirstBootPatch {
 
     fun prepare(gameDir: File, outputDir: File, firstBoot: Boolean = true,
                 internal720p: Boolean = false, noSpotShadows: Boolean = false,
-                noParticles: Boolean = false): Result {
+                noParticles: Boolean = false, cameraDown: Boolean = false): Result {
         val sites = (if (firstBoot) firstBootSites else emptyList()) +
             (if (internal720p) internal720Sites else emptyList()) +
             (if (noSpotShadows) sombrasSites else emptyList()) +
-            (if (noParticles) particulasSites else emptyList())
+            (if (noParticles) particulasSites else emptyList()) +
+            (if (cameraDown) cameraSites else emptyList())
         if (sites.isEmpty()) return Result(error = "No selected Demon's Souls memory patches")
         val candidates = listOf(File(gameDir, "decrypted/eboot.bin"), File(gameDir, "eboot.bin"))
         val errors = mutableListOf<String>()
@@ -120,6 +138,13 @@ object DemonsSoulsFirstBootPatch {
                             .put("off", toHex(original)).put("on", toHex(modified))
                         patches.put(JSONObject().put("name", site.label).put("enabled", true)
                             .put("memory", JSONArray().put(write)))
+                    }
+                    if (cameraDown) {
+                        require(mapping.virtualBase == 0L) { "Unexpected camera code base" }
+                        val write = JSONObject().put("offset", CAMERA_CAVE.toString(16))
+                            .put("off", "00".repeat(cameraCode.size)).put("on", toHex(cameraCode))
+                        patches.put(JSONObject().put("name", "Camera: codigo neutro 35 graus")
+                            .put("enabled", true).put("memory", JSONArray().put(write)))
                     }
                 }
                 outputDir.mkdirs()

@@ -141,6 +141,10 @@ bool IsZero(const std::vector<uint8_t>& bytes) {
 bool TranslateAndValidate(Plan* plan, const Program& program, uint64_t source_base) {
 	for (auto& write: plan->writes) {
 		Translate(program, source_base, write.source_address, &write.target_address);
+		// The DS camera helper must be in a separately allocated executable page.
+		// Refuse even an otherwise matching module if its reserved span grew.
+		if (plan->title_id == "PPSA01341" && write.source_address == 0x08000000ull &&
+		    IsZero(write.off) && IsInsideProgram(program, write.target_address, write.off.size())) return false;
 		if (!IsZero(write.off) &&
 		    (!IsInsideProgram(program, write.target_address, write.off.size()) ||
 		     std::memcmp(reinterpret_cast<const void*>(write.target_address), write.off.data(),

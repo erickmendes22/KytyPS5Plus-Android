@@ -1,0 +1,15 @@
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <utility>
+
+// Independent header-only counters shared by the resource walker and the
+// UFC perf reporter. Standalone wait-attribution tests need not link the IR.
+namespace Common::UfcPureSrtStats {
+inline std::atomic<uint64_t> hits {0}, walks {0};
+inline void Hit() { hits.fetch_add(1, std::memory_order_relaxed); }
+inline void Walk() { walks.fetch_add(1, std::memory_order_relaxed); }
+inline std::pair<uint64_t,uint64_t> Take() {
+    return {hits.exchange(0,std::memory_order_relaxed), walks.exchange(0,std::memory_order_relaxed)};
+}
+}

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <ctime>
 #include "graphics/host_gpu/renderer/submitStats.h"
+#include "common/ufcPureSrtStats.h"
 #include <fmt/format.h>
 
 namespace Libs::Graphics::UfcPerf {
@@ -646,6 +647,10 @@ void ReportMaybe() {
         return counts[index] ? static_cast<double>(total[index]) / counts[index] / 1000.0 : 0.0;
     };
     if (EnvEnabled("KYTY_DS_PERF")) Log::WriteToConsoleAndLog(FormatWaitAttribution(wait_snapshot, seconds));
+    if (EnvEnabled("KYTY_UFC6_PERF")) {
+        const auto [hits, walks] = ::Common::UfcPureSrtStats::Take();
+        Log::WriteToConsoleAndLog(fmt::format("[UFC6_PURE_SRT] dt={:.2f}s hits={} capture_walks={}\n", seconds, hits, walks));
+    }
     Log::WriteToConsoleAndLog(fmt::format(
         "[{}] dt={:.2f}s pm4_cpu={:.1f}ms/s blocked={:.1f}ms/s "
         "submit_driver={:.1f}ms/s({:.1f}/s) submit_drain={:.1f}ms/s "

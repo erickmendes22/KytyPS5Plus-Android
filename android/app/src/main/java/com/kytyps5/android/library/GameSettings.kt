@@ -46,6 +46,7 @@ data class GameSettings(
     val demonsSoulsDepthEqualRelax: Int = 0, // 0=guest, 1=LE (optional), 2=GE (optional), 3=guest
     val dsNoSpotShadows: Boolean = false,
     val dsNoParticles: Boolean = false,
+    val dsCameraDown: Boolean = false,
     val dsNoBloom: Boolean = false,
     val dsNoDecals: Boolean = false,
     val dsNoWind: Boolean = false,
@@ -107,6 +108,7 @@ data class GameSettings(
         .put("demonsSouls1080p", demonsSouls1080p)
         .put("dsNoSpotShadows", dsNoSpotShadows)
         .put("dsNoParticles", dsNoParticles)
+        .put("dsCameraDown", dsCameraDown)
         .put("dsNoBloom", dsNoBloom)
         .put("dsNoDecals", dsNoDecals)
         .put("dsNoWind", dsNoWind)
@@ -223,6 +225,7 @@ data class GameSettings(
                     demonsSouls1080p = obj.optBoolean("demonsSouls1080p", true),
                     dsNoSpotShadows = obj.optBoolean("dsNoSpotShadows", false),
                     dsNoParticles = obj.optBoolean("dsNoParticles", false),
+                    dsCameraDown = obj.optBoolean("dsCameraDown", false),
                     dsNoBloom = obj.optBoolean("dsNoBloom", false),
                     dsNoDecals = obj.optBoolean("dsNoDecals", false),
                     dsNoWind = obj.optBoolean("dsNoWind", false),

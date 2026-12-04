@@ -2820,7 +2820,45 @@ static void TestUnusedIndirectFillAndMemoPolicy() {
         direct.flattened_srt == indirect.flattened_srt, "unused fill changed shader resources or specialization");
 }
 
+static void TestPureResourceMemo() {
+  using namespace Libs::Graphics::ShaderRecompiler::IR;
+  auto plan = UserDataBufferPlan();
+  std::array<uint32_t, 2> ud{0x1000u, 5u};
+  SrtRuntime runtime{.user_data = ud};
+  ResourceMemo memo;
+  ResourceSnapshot actual, direct;
+  ResourceSpecialization actual_spec, direct_spec;
+  (void)ResourceMemo::TakePureStats();
+  for (unsigned i = 0; i < 256; ++i) {
+    ud = {0x1000u + 0x1000u * (i % 3), i};
+    Check(MaterializeResources(plan, runtime, direct, direct_spec) &&
+          memo.MaterializePure(plan, runtime, actual, actual_spec),
+          "pure memo failed");
+    Check(actual.buffers == direct.buffers && actual.flattened_srt == direct.flattened_srt &&
+          actual.user_data == direct.user_data && actual_spec == direct_spec, "pure memo differs from reference");
+  }
+  const auto [hits, walks] = ResourceMemo::TakePureStats();
+  Check(hits == 253 && walks == 3, "pure memo did not eliminate repeated walks");
+  // Memory changes with identical SGPRs must remain visible, including mapping changes.
+  std::array<uint32_t, 2> memory{0x11111111, 0x22222222};
+  auto memory_plan = ExtractResourcePlan(SrtProgram(reinterpret_cast<uint64_t>(memory.data())));
+  ResourceMemo memory_memo;
+  SrtRuntime memory_runtime{.user_data = ud, .mapped = +[](uint64_t,uint64_t) { return g_memo_mapped; }};
+  g_memo_mapped = true;
+  for (uint32_t word: {0x11111111u, 0x33333333u, 0x55555555u}) {
+    memory[0] = word;
+    Check(memory_memo.MaterializePure(memory_plan, memory_runtime, actual, actual_spec) &&
+          actual.flattened_srt == std::vector<uint32_t>{word}, "pure memo reused memory-dependent data");
+  }
+  g_memo_mapped = false;
+  Check(memory_memo.MaterializePure(memory_plan, memory_runtime, actual, actual_spec) &&
+        actual.flattened_srt == std::vector<uint32_t>{0u}, "pure memo ignored mapping change");
+  g_memo_mapped = true;
+  Check(ResourceMemo::TakePureStats().first == 0, "memory-dependent walk was cached");
+}
+
 int main() {
+  TestPureResourceMemo();
   TestUnusedIndirectFillAndMemoPolicy();
   TestMappedSrtUsesDirectReaderByDefault();
   TestNullPageSrtReadsZero();

@@ -1,4 +1,5 @@
 #include "graphics/shader/recompiler/ir/passes/ResourceMemo.h"
+#include "common/ufcPureSrtStats.h"
 #include "graphics/shader/recompiler/ir/passes/ExactMemoKey.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMemoRebase.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
@@ -9,6 +10,7 @@
 #include <atomic>
 #include <bit>
 #include <cstdlib>
+#include <cstring>
 
 namespace Libs::Graphics::ShaderRecompiler::IR {
 
@@ -330,10 +332,93 @@ void ResourceMemo::Forget(uint32_t index) {
 	entry.clean_refusals = 0;
 }
 
+// Restrict the path to serial, ordinary graphics/resource walks. The read log
+// records ordinary reads, strict reads, branches, host reads and mapped probes.
+// A nonempty or incomplete log is never cached. No memory version assumption,
+// rebase, skipped GPU readback, or speculative thread is involved.
+bool ResourceMemo::MaterializePure(const ResourcePlan& plan, const SrtRuntime& runtime,
+                                  ResourceSnapshot& snapshot, ResourceSpecialization& specialization) {
+    m_retained_slot = NoSlot;
+    if (m_pure_plan != &plan) {
+        m_pure_plan = &plan;
+        m_pure_entries.clear();
+        m_pure_hand = m_pure_cooldown = m_pure_misses = 0;
+    }
+    const auto direct = [&] { return MaterializeResources(plan, runtime, snapshot, specialization); };
+    if (!plan.resource_tracking_complete || !plan.srt_plan_complete || !plan.source_reads.empty() ||
+        runtime.read_clean_memory || runtime.read_scalar_run || runtime.read_clean_run ||
+        runtime.compare_clean_batch || runtime.read_completed_ordinary || runtime.capture_native_srt ||
+        runtime.capture_mixed_srt || runtime.can_native_word || runtime.native_words ||
+        runtime.get_producer_sampler_mirror || runtime.producer_sampler_uses ||
+        runtime.current_resource_branch || runtime.allow_write_descriptor_gate ||
+        runtime.elide_invariant_guards || runtime.preserve_guard_specialization_reads ||
+        DemonsCausalMatrix::Mode() == DemonsCausalMatrix::Trace || SrtThreadReaderActive())
+        return direct();
+    uint64_t mask = UINT64_MAX;
+    if (runtime.user_data.size() < 64u) {
+        const auto present = (uint64_t{1} << runtime.user_data.size()) - 1u;
+        const auto used = plan.resource_user_data_mask & present;
+        if (used != present) mask = used;
+    }
+    const ExactMemoKey key{runtime.user_data, runtime.shader_base, runtime.indirect_args_address,
+        runtime.workgroup_counts, mask, runtime.skip_uniform_fill ? 1u : 0u};
+    for (const auto& entry : m_pure_entries) {
+        if (!key.Matches(entry.key)) continue;
+        snapshot = entry.snapshot;
+        specialization = entry.specialization;
+        // The result also carries raw SGPRs used by the actual guest shader.
+        snapshot.user_data.assign(runtime.user_data.begin(), runtime.user_data.end());
+        m_pure_misses = 0;
+        ::Common::UfcPureSrtStats::Hit();
+        return true;
+    }
+    if (m_pure_cooldown) {
+        --m_pure_cooldown;
+        return direct();
+    }
+    SrtReadLog log;
+    log.max_value_bytes = 64;
+    log.capture_exact_user_data = true;
+    std::vector<uint32_t> saved_key;
+    key.Assign(saved_key);
+    bool ok;
+    {
+        const ScopedSrtReadLog scope(log, runtime, true);
+        ok = MaterializeResources(plan, scope.Runtime(), snapshot, specialization);
+    }
+    ::Common::UfcPureSrtStats::Walk();
+    const bool eligible = ok && log.complete && log.entries.empty() && !snapshot.native_srt &&
+        (log.exact_user_data_mask & ~mask) == 0;
+    if (eligible) {
+        PureEntry next{std::move(saved_key), snapshot, specialization};
+        if (m_pure_entries.size() < 4u) m_pure_entries.push_back(std::move(next));
+        else {
+            m_pure_entries[m_pure_hand] = std::move(next);
+            m_pure_hand = (m_pure_hand + 1u) % 4u;
+        }
+    }
+    // Bound the cost of unique SGPR keys or memory-dependent shaders.
+    if (!eligible || ++m_pure_misses >= 8u) {
+        m_pure_cooldown = 128u;
+        m_pure_misses = 0;
+    }
+    return ok;
+}
+
+std::pair<uint64_t, uint64_t> ResourceMemo::TakePureStats() {
+    return ::Common::UfcPureSrtStats::Take();
+}
+
 bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runtime,
                                ResourceSnapshot& snapshot, ResourceSpecialization& specialization,
                                Output output) {
 	const auto last_output = std::exchange(m_retained_slot, NoSlot);
+	static const bool ufc_pure = [] {
+		const char* title = std::getenv("KYTY_UFC6_PERF");
+		const char* setting = std::getenv("KYTY_UFC6_PURE_SRT");
+		return title && std::strcmp(title, "1") == 0 && (!setting || std::strcmp(setting, "0") != 0);
+	}();
+	if (!Enabled() && ufc_pure) return MaterializePure(plan, runtime, snapshot, specialization);
 	// Linked call sources read their code through source_reads, outside the log.
 	// F needs the actual address-to-value read log for this draw; rebasing a
 	// previous snapshot would preserve values but make its addresses stale.

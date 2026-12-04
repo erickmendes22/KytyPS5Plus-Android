@@ -82,6 +82,7 @@ class GameSettingsDialog(
         val noWind = patch("Desativar simulação visual do vento", current.dsNoWind)
         val noWater = patch("Desativar simulação da superfície da água", current.dsNoWater)
         val geometry = patch("Tesselação: reduzir distância de detalhe", current.demonsSoulsLiteGeometry)
+        val cameraDown = patch("Câmera inclinada 35° (experimental)", current.dsCameraDown)
         val env = EditText(activity).apply {
             setText(EnvVars.format(current.envVars))
             hint = "TU_DEBUG=sysmem"
@@ -138,6 +139,7 @@ class GameSettingsDialog(
                 addView(lighting)
                 addView(post)
                 addView(geometry)
+                addView(cameraDown)
                 addView(label("Névoa atmosférica original preservada. Otimizações de CPU e SRT aplicadas automaticamente.", secondary = true))
             } else if (nativeResolution) {
                 addView(label("Resolução interna gerenciada pelo próprio jogo.", secondary = true))
@@ -214,6 +216,7 @@ class GameSettingsDialog(
                     demonsSouls720p = isDs && dsResolution.selectedItemPosition == 2,
                     dsNoSpotShadows = isDs && shadows.isChecked,
                     dsNoParticles = isDs && particles.isChecked,
+                    dsCameraDown = isDs && cameraDown.isChecked,
                     dsNoDecals = isDs && noDecals.isChecked,
                     dsNoWind = isDs && noWind.isChecked,
                     dsNoWater = isDs && noWater.isChecked,

@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <utility>
 
 namespace Libs::Graphics::ShaderRecompiler::IR {
 
@@ -46,6 +47,12 @@ public:
 	                 ResourceSpecialization& specialization, Output output = Output::Copy);
 	void InvalidateOutput() { m_retained_slot = NoSlot; }
 
+	// UFC6: cache only materializations with a complete, empty external-read log.
+	// Public for the direct-vs-cached regression oracle.
+	bool MaterializePure(const ResourcePlan& plan, const SrtRuntime& runtime,
+	                     ResourceSnapshot& snapshot, ResourceSpecialization& specialization);
+	static std::pair<uint64_t, uint64_t> TakePureStats();
+
 	[[nodiscard]] size_t Size() const { return m_entries.size(); }
 
 	static void  SetEnabled(bool enabled);
@@ -65,6 +72,14 @@ public:
 	static std::string TakeMissReport();
 
 private:
+	struct PureEntry {
+		std::vector<uint32_t> key;
+		ResourceSnapshot snapshot;
+		ResourceSpecialization specialization;
+	};
+	std::vector<PureEntry> m_pure_entries;
+	const ResourcePlan* m_pure_plan = nullptr;
+	uint32_t m_pure_hand = 0, m_pure_cooldown = 0, m_pure_misses = 0;
 	struct Entry {
 		uint64_t               hash = 0;
 		std::vector<uint32_t>  key;

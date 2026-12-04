@@ -19,6 +19,11 @@ class DemonsSoulsFirstBootPatchTest {
         0x7c9254L to "c7430c2d000000498b07483b45d8",
         0x7c930cL to "488d35e520b402b8011f0afa488d55cc488945cce8ab946100",
     )
+    private val cameraSites = listOf(
+        0x18c802L to "c7803001000000000000c5fa108034010000",
+        0x18c888L to "c7806c02000000000000c5fa108070020000",
+        0x18d49cL to "488d5d904889dfe8489bfeff",
+    )
     private val codeLength = 0x7cb000L
 
     private fun le64(number: Long): ByteArray =
@@ -64,7 +69,7 @@ class DemonsSoulsFirstBootPatchTest {
             raf.write(le64(codeLength)) // p_memsz
             raf.write(le64(0x4000))
             if (valid) {
-                for ((va, signature) in sites) {
+                for ((va, signature) in sites + cameraSites) {
                     raf.seek(dataStart + va)
                     raf.write(signature.chunked(2).map { it.toInt(16).toByte() }.toByteArray())
                 }
@@ -108,6 +113,38 @@ class DemonsSoulsFirstBootPatchTest {
             val eboot = File(folder, "eboot.bin")
             createExecutable(eboot, self = false)
             verifyPatch(eboot, File(folder, "patches"), "decrypted ELF", "0x4000")
+        } finally { folder.deleteRecursively() }
+    }
+
+    @Test
+    fun cameraOnlyRequiresAllThreeSignaturesAndAllocatesSeparateCave() {
+        val folder = Files.createTempDirectory("kyty-ds-camera").toFile()
+        try {
+            val eboot = File(folder, "eboot.bin")
+            createExecutable(eboot, self = true)
+            val out = File(folder, "patches")
+            val original = eboot.readBytes()
+            val result = DemonsSoulsFirstBootPatch.prepare(folder, out, firstBoot = false, cameraDown = true)
+            assertNull(result.error)
+            val mods = JSONObject(requireNotNull(result.path).readText()).getJSONArray("mods")
+            assertEquals(4, mods.length())
+            fun write(i: Int) = mods.getJSONObject(i).getJSONArray("memory").getJSONObject(0)
+            assertEquals("c78030010000aa611c3fc5fa108034010000", write(0).getString("on"))
+            assertEquals("c7806c020000aa611c3fc5fa108070020000", write(1).getString("on"))
+            assertEquals("e95f2be7079090e8489bfeff", write(2).getString("on"))
+            assertEquals("8000000", write(3).getString("offset"))
+            assertEquals(414, write(3).getString("on").length)
+            assertEquals("00".repeat(207), write(3).getString("off"))
+            assertTrue(original.contentEquals(eboot.readBytes()))
+            // A mismatched hook is not partially applied.
+            RandomAccessFile(eboot, "rw").use { raf ->
+                raf.seek(0xfe50L + 0x18d49cL)
+                raf.writeByte(0)
+            }
+            assertNull(DemonsSoulsFirstBootPatch.prepare(folder, File(folder, "bad"),
+                firstBoot = false, cameraDown = true).path)
+            assertNull(DemonsSoulsFirstBootPatch.prepare(folder, File(folder, "off"),
+                firstBoot = false, cameraDown = false).path)
         } finally { folder.deleteRecursively() }
     }
 

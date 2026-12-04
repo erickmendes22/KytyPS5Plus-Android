@@ -659,11 +659,11 @@ class MainActivity : Activity() {
         // title-scoped, managed guest engine config block which is reversible.
         if (game.titleId.equals("PPSA01341", ignoreCase = true)) {
             val firstBoot = perGame.demonsSoulsSkipPrompts && !perGame.demonsSoulsNexusRoute
-            val effects = perGame.dsNoSpotShadows || perGame.dsNoParticles
+            val effects = perGame.dsNoSpotShadows || perGame.dsNoParticles || perGame.dsCameraDown
             if (firstBoot || perGame.demonsSouls720p || effects) {
                 val prepared = DemonsSoulsFirstBootPatch.prepare(File(game.path),
                     File(filesDir, "game-patches"), firstBoot, perGame.demonsSouls720p,
-                    perGame.dsNoSpotShadows, perGame.dsNoParticles)
+                    perGame.dsNoSpotShadows, perGame.dsNoParticles, cameraDown = perGame.dsCameraDown)
                 dsPatchFile = prepared.path
                 if (dsPatchFile == null) {
                     val reason = "Demon's Souls memory patch not applied: " +
