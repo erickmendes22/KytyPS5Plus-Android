@@ -380,6 +380,10 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			                      : ReadBackInPlace(buffer, ranges, writer);
 			if (mode != Common::PerfStats::ReadbackMode::Count) {
 				const auto elapsed = static_cast<uint64_t>(Common::PerfStats::Detail::MonotonicNs() - start_ns);
+				if (m_ufc_color_metadata && mode == Common::PerfStats::ReadbackMode::InPlaceFlush &&
+				    Common::PerfStats::CurrentWaitSite() == Common::PerfStats::Wait::SemMetadata &&
+				    GuestGpu::IsGpuThread() && !GpuPipeline::Enabled() && GpuPipeline::BackIfCreated() == nullptr)
+					m_color_lead.Observe(vaddr, size, writer, elapsed, UINT64_MAX);
 				if (learn && mode == Common::PerfStats::ReadbackMode::InPlaceFlush)
 					m_readback_lead.Observe(vaddr, size, writer, elapsed);
 				if (profile_srt) UfcPerf::NoteSrtSlowRead(m_readback_reader, vaddr, size,
@@ -504,6 +508,10 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 		publish();
 		if (start_ns != 0) {
 			const auto elapsed = static_cast<uint64_t>(Common::PerfStats::Detail::MonotonicNs() - start_ns);
+			if (m_ufc_color_metadata && writer == tick && GuestGpu::IsGpuThread() && !GpuPipeline::Enabled() &&
+			    GpuPipeline::BackIfCreated() == nullptr &&
+			    Common::PerfStats::CurrentWaitSite() == Common::PerfStats::Wait::SemMetadata)
+				m_color_lead.Observe(vaddr, size, writer, elapsed, UINT64_MAX);
 			if (profile_srt) UfcPerf::NoteSrtSlowRead(m_readback_reader, vaddr, size,
 			    exact_writer, writer, read_tick, elapsed);
 			DemonsSrtHot::CompleteDispatchDownload(vaddr, size, elapsed);
@@ -600,12 +608,22 @@ bool BufferCache::ConsumeReadbackLead() {
 	const bool safe = GuestGpu::IsGpuThread() && !GpuPipeline::Enabled() &&
 	    GpuPipeline::BackIfCreated() == nullptr && m_scheduler.Active() &&
 	    !m_scheduler.Current().IsInvalid() && !m_scheduler.Current().IsRendering();
-	return m_readback_lead.Consume(tick, safe);
+	const bool color = m_ufc_color_metadata && m_color_lead.Consume(tick, safe);
+	if (color && (m_color_lead_reports++ % 64u) == 0)
+		LOGF("[UFC6_COLOR_LEAD] submits=%u writer_op=0x%x tick=%llu\n",
+		     m_color_lead_reports, m_color_writer_opcode, static_cast<unsigned long long>(tick));
+	const bool other = m_readback_lead.Consume(tick, safe);
+	return color || other;
 }
 
 void BufferCache::MarkWritten(uint64_t vaddr, uint64_t size) {
     if (m_exact_producer_reads.Active()) m_exact_producer_reads.Invalidate(vaddr,size);
 	PipelineProbe::OnGpuWrite(vaddr, size);
+	if (m_ufc_color_metadata && GuestGpu::IsGpuThread() && !GpuPipeline::Enabled() &&
+	    GpuPipeline::BackIfCreated() == nullptr && !m_color_lead.HasPending()) {
+		m_color_lead.NoteWrite(vaddr, size, m_scheduler.CurrentTick());
+		if (m_color_lead.HasPending()) m_color_writer_opcode = Common::PerfStats::CurrentPm4Opcode();
+	}
 	if (!m_targeted_readback && !Common::PerfStats::Enabled() &&
 	    !ShaderWriteRetickEnabled()) {
 		return;
@@ -879,6 +897,8 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
       m_download_buffer(graphics, scheduler, MemoryUsage::Download, 64 * MiB),
       m_device_buffer(graphics, scheduler, MemoryUsage::DeviceLocal, 128 * MiB),
       m_texture_cache(texture_cache), m_targeted_readback(Config::TargetedReadbackEnabled()) {
+	const char* ufc = std::getenv("KYTY_UFC6_PERF");
+	m_ufc_color_metadata = ufc && std::strcmp(ufc, "1") == 0;
 	const char* lead = std::getenv("KYTY_DS_READBACK_LEAD");
 	const char* matrix = std::getenv("KYTY_DS_MATRIX");
 	m_readback_lead_enabled = m_targeted_readback && lead && std::strcmp(lead, "1") == 0 &&

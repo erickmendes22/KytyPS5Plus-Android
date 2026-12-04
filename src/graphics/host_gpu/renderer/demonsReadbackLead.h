@@ -8,8 +8,9 @@ namespace Libs::Graphics {
 class DemonsReadbackLead {
 public:
     static constexpr uint64_t MinWaitNs = 2'000'000, MaxAge = 8192, MinSubmitGap = 16;
-    void Observe(uint64_t address, uint64_t size, uint64_t tick, uint64_t wait_ns) {
-        if (!Valid(address, size) || size > 64 || !tick || wait_ns < MinWaitNs) return;
+    void Observe(uint64_t address, uint64_t size, uint64_t tick, uint64_t wait_ns,
+                 uint64_t max_bytes = 64) {
+        if (!Valid(address, size) || size > max_bytes || !tick || wait_ns < MinWaitNs) return;
         for (auto& entry : entries) {
             if (entry.begin != address || entry.end != address + size || !entry.last) continue;
             if (tick <= entry.last) return;

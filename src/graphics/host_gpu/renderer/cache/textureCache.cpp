@@ -1891,11 +1891,31 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
 	}
 	// Finish native metadata writes before reading backing bytes. This can submit the scheduler,
 	// so discovery runs before final draw uploads and never holds the texture lock across it.
-	if (m_buffer_cache.IsRegionGpuModified(range.address, range.size)) {
-		const Common::PerfStats::ScopedWaitSite site(Common::PerfStats::Wait::SemMetadata);
-		m_buffer_cache.ReadMemory(range.address, range.size, false);
-	}
+	static const bool ufc = [] {
+		const char* value = std::getenv("KYTY_UFC6_PERF");
+		return value && std::strcmp(value, "1") == 0;
+	}();
 	const auto slice_size = range.size / layers;
+	if (ufc && desc.info.metadata.kind == ImageMetadataKind::Cmask) {
+		// Zero is the only CMASK byte the decoder can materialize.
+		vk::ClearColorValue candidate{};
+		if (!DecodeColorClear(desc, 0, candidate)) return;
+	}
+	if (count == 0) return;
+	const auto read_address = ufc ? range.address + slice_size * first : range.address;
+	const auto read_size = ufc ? slice_size * count : range.size;
+	if (m_buffer_cache.IsRegionGpuModified(read_address, read_size)) {
+		const Common::PerfStats::ScopedWaitSite site(Common::PerfStats::Wait::SemMetadata);
+		m_buffer_cache.ReadMemory(read_address, read_size, false);
+		if (ufc) {
+			static thread_local uint32_t reads = 0;
+			if ((reads++ % 64u) == 0)
+				LOGF("[UFC6_COLOR_READ] reads=%u kind=%s view_bytes=%llu surface_bytes=%llu layers=%u first=%u count=%u\n",
+				     reads, desc.info.metadata.kind == ImageMetadataKind::Dcc ? "dcc" : "cmask",
+				     static_cast<unsigned long long>(read_size), static_cast<unsigned long long>(range.size),
+				     unsigned(layers), unsigned(first), unsigned(count));
+		}
+	}
 	for (uint32_t slice = 0; slice < count; slice++) {
 		const auto address = range.address + slice_size * (first + slice);
 		uint8_t code = 0;

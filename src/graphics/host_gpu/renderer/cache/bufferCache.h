@@ -241,7 +241,8 @@ public:
 	void RetagShaderWrite(uint64_t vaddr, uint64_t size, uint64_t preparation_tick);
 	// At completed serial packet boundaries, after stamping all writes.
 	[[nodiscard]] bool ShouldLeadReadbackSubmit() {
-		return m_readback_lead_enabled && m_readback_lead.HasPending() && ConsumeReadbackLead();
+		return ((m_readback_lead_enabled && m_readback_lead.HasPending()) ||
+		        (m_ufc_color_metadata && m_color_lead.HasPending())) && ConsumeReadbackLead();
 	}
 	void StampPendingWrites() {
 		if (!m_pending_writes.empty()) {
@@ -422,6 +423,10 @@ private:
 	std::vector<std::pair<uint64_t, uint64_t>> m_pending_writes;
 	uint32_t                                   m_readback_reader = 0;
 	bool m_readback_lead_enabled = false;
+	bool m_ufc_color_metadata = false;
+	DemonsReadbackLead m_color_lead;
+	uint32_t m_color_writer_opcode = 0;
+	uint32_t m_color_lead_reports = 0;
 	DemonsReadbackLead m_readback_lead;
 };
 
