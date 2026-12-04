@@ -16,50 +16,7 @@ KOTLIN = ROOT / "android/app/src/main/java/com/kytyps5/android/library/DemonsSou
 CAMERA = 0x8000000
 HOOK = 0x18d49c
 TAIL = HOOK + 7
-ASM = r""".intel_syntax noprefix
-.global _start
-_start:
- test byte ptr [r14+0x75],2
- jz done
- test byte ptr [r14+0x74],8
- jnz done
- cmp byte ptr [rax+0x260],0
- jne done
- cmp byte ptr [rax+0x263],0
- jne done
- cmp byte ptr [r14+0x118],1
- je done
- test dword ptr [r14+0x120],0x7fffffff
- jnz done
- vmovss xmm1,dword ptr [rax+0x1d4]
- vucomiss xmm1,dword ptr [rax+0x1d8]
- jp done
- jb done
- vucomiss xmm0,xmm0
- jp done
- vmovss xmm2,dword ptr [r14+0x44]
- vucomiss xmm2,xmm2
- jp done
- mov ecx,0x3f1c61aa
- vmovd xmm1,ecx
- vminss xmm1,xmm1,dword ptr [rax+0x1d4]
- vmaxss xmm1,xmm1,dword ptr [rax+0x1d8]
- vsubss xmm1,xmm1,xmm0
- vaddss xmm2,xmm2,xmm2
- vaddss xmm2,xmm2,xmm2
- vxorps xmm3,xmm3,xmm3
- vmaxss xmm2,xmm2,xmm3
- vminss xmm2,xmm2,dword ptr [rip+one]
- vfmadd132ss xmm1,xmm0,xmm2
- vmovaps xmm0,xmm1
- vmovss dword ptr [rax+0x130],xmm0
- vmovss dword ptr [rax+0x140],xmm0
-done:
- lea rbx,[rbp-0x70]
- mov rdi,rbx
- jmp tail_continue
-one: .long 0x3f800000
-"""
+ASM = pathlib.Path(__file__).with_name("ds_camera_pitch_patch.S").read_text()
 
 def assemble(source, address, symbol, target):
     with tempfile.TemporaryDirectory() as d:
@@ -98,36 +55,68 @@ mm[TAIL:TAIL+len(tail)] = tail
 mm[CAMERA:CAMERA+len(camera)] = camera
 base = ctypes.addressof(ctypes.c_char.from_buffer(mm))
 run = ctypes.CFUNCTYPE(ctypes.c_float, ctypes.c_void_p)(base+HOOK-0x100)
-rng = random.Random(930)
-for i in range(4000):
-    ctx, obj = bytearray(0x200), bytearray(0x300)
+def f32(x): return struct.unpack("<f", struct.pack("<f", x))[0]
+def clamp(x, lo, hi): return min(hi, max(lo, x))
+def put(buf, off, x): struct.pack_into("<f", buf, off, x)
+def get(buf, off): return struct.unpack_from("<f", buf, off)[0]
+ANGLE = f32(math.radians(35))
+
+def case(previous, native, dt, delta=(0,0,0), lo=-1.2, hi=1.2, mode=0, origin=(10,20,30)):
+    # 0x110 is the previous pitch copied at 196dd4 before native recomputation.
+    ctx, obj = bytearray(0x300), bytearray(0x300)
     struct.pack_into("<Q", ctx, 0, ctypes.addressof(ctypes.c_char.from_buffer(obj)))
-    ctx[0x75] = 2
-    lo, hi = sorted([rng.uniform(-1.3, .8),rng.uniform(-.8,1.5)])
-    pitch, dt = rng.uniform(lo, hi), rng.uniform(0,.3)
-    for a,v in [(0x130,pitch),(0x140,rng.random()),(0x134,rng.random()),(0x1d4,hi),(0x1d8,lo)]:
-        struct.pack_into("<f",obj,a,v)
-    struct.pack_into("<f",ctx,0x44,dt)
-    mode = i%8
-    if mode==1: struct.pack_into("<f",ctx,0x120,rng.choice([-1.,1.,.00001]))
-    if mode==2: ctx[0x75]=0
-    if mode==3: ctx[0x74]=8
-    if mode==4: obj[0x260]=1
-    if mode==5: obj[0x263]=1
-    if mode==6: ctx[0x118]=1
-    if mode==7: struct.pack_into("<f",ctx,0x120,-0.)
-    before, ctxbefore = bytes(obj), bytes(ctx)
-    old = struct.unpack_from("<f",before,0x130)[0]
-    result = run(ctypes.addressof(ctypes.c_char.from_buffer(ctx)))
-    new = struct.unpack_from("<f",obj,0x130)[0]
-    if mode in (0,7):
-        lo=struct.unpack_from("<f",before,0x1d8)[0]
-        hi=struct.unpack_from("<f",before,0x1d4)[0]
-        dt=struct.unpack_from("<f",ctx,0x44)[0]
-        expected=old+(max(lo,min(hi,math.radians(35)))-old)*min(1,4*dt)
-        assert abs(new-expected)<2e-7 and new==result==struct.unpack_from("<f",obj,0x140)[0]
+    ctx[0x75]=2
+    put(ctx,0x110,previous);put(ctx,0x44,dt)
+    put(obj,0x130,native);put(obj,0x140,.234);put(obj,0x134,.456)
+    put(obj,0x1d4,hi);put(obj,0x1d8,lo)
+    for i,(p,d) in enumerate(zip(origin,delta)):
+        put(ctx,0x260+4*i,p);put(obj,0x90+4*i,p+d)
+    if mode==1:put(ctx,0x120,.25)
+    elif mode==2:ctx[0x75]=0
+    elif mode==3:ctx[0x74]=8
+    elif mode==4:obj[0x260]=1
+    elif mode==5:obj[0x263]=1
+    elif mode==6:ctx[0x118]=1;put(ctx,0x124,.8)
+    elif mode==7:put(ctx,0x120,-0.)
+    elif mode==8:put(ctx,0x120,-.9)
+    elif mode==9:put(ctx,0x120,float('nan'))
+    before, cbefore = bytes(obj), bytes(ctx)
+    out = run(ctypes.addressof(ctypes.c_char.from_buffer(ctx)))
+    last,dt,lo,hi=get(ctx,0x110),get(ctx,0x44),get(obj,0x1d8),get(obj,0x1d4)
+    if mode in (0,6,7) and all(map(math.isfinite,(last,dt,lo,hi))) and lo<=hi and dt>0:
+        dx,dy,dz=(f32(get(obj,0x90+4*i)-get(ctx,0x260+4*i)) for i in range(3))
+        h=math.hypot(dx,dz);target=ANGLE
+        if math.isfinite(h) and math.isfinite(dy) and h<=2 and abs(dy)<=2 and h>=max(.005,.5*dt):
+            target-=clamp(.35*dy/h,-math.radians(10),math.radians(15))
+        expected=clamp(last+(clamp(target,lo,hi)-last)*min(1,4*dt),lo,hi)
+        assert abs(out-expected)<3e-7,(out,expected,mode,dt,delta)
+        assert get(obj,0x130)==out==get(obj,0x140)
         assert obj[:0x130]==before[:0x130] and obj[0x134:0x140]==before[0x134:0x140] and obj[0x144:]==before[0x144:]
     else:
-        assert bytes(obj)==before and result==old
-    assert bytes(ctx)==ctxbefore
-print("DS camera: 4000 native execution comparisons passed")
+        assert bytes(obj)==before and out==get(obj,0x130)
+    assert bytes(ctx)==cbefore
+    return out
+
+rng=random.Random(933)
+for i in range(12000):
+    lo,hi=sorted((rng.uniform(-1.3,.8),rng.uniform(-.8,1.5)))
+    case(rng.uniform(-1.3,1.3),rng.uniform(lo,hi),rng.uniform(.0001,.5),tuple(rng.uniform(-.7,.7) for _ in range(3)),lo,hi,i%10)
+for dt in (0.,-1.,float('nan'),float('inf')):case(0.5,.2,dt)
+for last in (float('nan'),float('inf')):case(last,.2,.1)
+for lo,hi in ((.4,.2),(-float('inf'),1),(0,float('nan'))):case(.5,.2,.1,lo=lo,hi=hi)
+for delta in ((0,1,0),(4,1,1),(float('nan'),0,0),(0,float('inf'),1)):
+    assert abs(case(ANGLE,.0,.1,delta)-ANGLE)<1e-6
+# Flat movement with deliberately different native recomputation every frame.
+for fps in (7,10,15,30,60):
+    dt=1/fps; p=ANGLE
+    for i in range(4*fps):
+        p=case(p,rng.uniform(-.6,.9),dt,(2*dt,0,0),mode=6 if i%2 else 0)
+        assert abs(p-ANGLE)<1e-6
+    for name,slope,target in [('up',.9,math.radians(20)),('down',-.9,math.radians(45)),('flat',0,ANGLE)]:
+        for i in range(3*fps):p=case(p,rng.uniform(-.6,.9),dt,(2*dt,2*dt*slope,0))
+        assert abs(p-target)<0.0001,(fps,name,math.degrees(p),math.degrees(target))
+    p=case(p,-.5,dt,mode=8)
+    assert p==-.5
+    for i in range(3*fps):p=case(p,rng.uniform(-.6,.9),dt,(2*dt,0,0))
+    assert abs(p-ANGLE)<1e-4
+print("PASS: 12000 native cases + invalid inputs + flat movement, stairs, release at 7/10/15/30/60 FPS")

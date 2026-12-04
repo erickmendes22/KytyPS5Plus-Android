@@ -24,6 +24,15 @@ class DemonsSoulsFirstBootPatchTest {
         0x18c888L to "c7806c02000000000000c5fa108070020000",
         0x18d49cL to "488d5d904889dfe8489bfeff",
     )
+    private val cameraWitnesses = listOf(
+        0x196dd4L to "c5fb108030010000c5fb118310010000",
+        0x196e4dL to "c5f8108090000000c5f8118360020000",
+        0x18b4b6L to "c5fa7fa890000000",
+        0x18c4daL to "c5f8108090000000c5f85c8360020000c4e279189b9000",
+        0x18bef5L to "44888318010000899320010000898b24010000",
+        0x18d0d3L to "c5f2598b20010000c5fa598324010000",
+        0x18c8f8L to "4c89f7c5fa118030010000c5fa108034010000",
+    )
     private val codeLength = 0x7cb000L
 
     private fun le64(number: Long): ByteArray =
@@ -69,7 +78,7 @@ class DemonsSoulsFirstBootPatchTest {
             raf.write(le64(codeLength)) // p_memsz
             raf.write(le64(0x4000))
             if (valid) {
-                for ((va, signature) in sites + cameraSites) {
+                for ((va, signature) in sites + cameraSites + cameraWitnesses) {
                     raf.seek(dataStart + va)
                     raf.write(signature.chunked(2).map { it.toInt(16).toByte() }.toByteArray())
                 }
@@ -117,7 +126,7 @@ class DemonsSoulsFirstBootPatchTest {
     }
 
     @Test
-    fun cameraOnlyRequiresAllThreeSignaturesAndAllocatesSeparateCave() {
+    fun cameraOnlyRequiresAllSignaturesAndAllocatesSeparateCave() {
         val folder = Files.createTempDirectory("kyty-ds-camera").toFile()
         try {
             val eboot = File(folder, "eboot.bin")
@@ -133,8 +142,17 @@ class DemonsSoulsFirstBootPatchTest {
             assertEquals("c7806c020000aa611c3fc5fa108070020000", write(1).getString("on"))
             assertEquals("e95f2be7079090e8489bfeff", write(2).getString("on"))
             assertEquals("8000000", write(3).getString("offset"))
-            assertEquals(414, write(3).getString("on").length)
-            assertEquals("00".repeat(207), write(3).getString("off"))
+            assertEquals(1032, write(3).getString("on").length)
+            assertEquals("00".repeat(516), write(3).getString("off"))
+            assertTrue(result.verifiedMapping!!.contains("10 verified code signatures"))
+            // Refuse when an input producer changes even if patch bytes still match.
+            RandomAccessFile(eboot, "rw").use { raf ->
+                raf.seek(0xfe50L + 0x196dd4L)
+                raf.writeByte(0)
+            }
+            assertNull(DemonsSoulsFirstBootPatch.prepare(folder, File(folder, "bad-producer"),
+                firstBoot = false, cameraDown = true).path)
+            createExecutable(eboot, self = true)
             assertTrue(original.contentEquals(eboot.readBytes()))
             // A mismatched hook is not partially applied.
             RandomAccessFile(eboot, "rw").use { raf ->

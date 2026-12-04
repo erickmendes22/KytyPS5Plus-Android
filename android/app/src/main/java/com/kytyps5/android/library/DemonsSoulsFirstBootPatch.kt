@@ -71,13 +71,25 @@ object DemonsSoulsFirstBootPatch {
              "c7803001000000000000c5fa108034010000", 6, hexBytes("aa611c3f")),
         Site("Camera: alvo de recentralizacao 35 graus", 0x18c888L, 18,
              "c7806c02000000000000c5fa108070020000", 6, hexBytes("aa611c3f")),
-        Site("Camera: retorno suave sem entrada vertical", 0x18d49cL, 12,
+        Site("Camera: inclinacao estavel e adaptativa sem entrada vertical", 0x18d49cL, 12,
              "488d5d904889dfe8489bfeff", 0, hexBytes("e95f2be7079090")),
     )
     // x86-64 AVX, relative branches; source and native execution oracle in
     // tests/manual/ds_camera_pitch_patch_test.py. The cave is allocated outside
     // the module, never used as a destination for a blind in-module zero write.
-    private val cameraCode = hexBytes("41f64675020f84b400000041f64674080f85a900000080b860020000000f859c00000080b863020000000f858f0000004180be18010000010f848100000041f78620010000ffffff7f7574c5fa1088d4010000c5f82e88d80100007a627260c5f82ec07a5ac4c17a105644c5f82ed27a4eb9aa611c3fc5f96ec9c5f25d88d4010000c5f25f88d8010000c5f25cc8c5ea58d2c5ea58d2c5e057dbc5ea5fd3c5ea5d1525000000c4e27999cac5f828c1c5fa118030010000c5fa118040010000488d5d904889dfe9d8d318f80000803f")
+    private val cameraCode = hexBytes("41f64675020f84b701000041f64674080f85ac01000080b860020000000f859f01000080b863020000000f859201000041f78620010000ffffff7f0f8581010000c5fa1088d4010000c5f97ec981e1ffffff7f81f90000807f0f83630100008b88d801000081e1ffffff7f81f90000807f0f834b010000c5f82e88d80100000f8a3d0100000f8237010000c4c17a109610010000c5f97ed181e1ffffff7f81f90000807f0f8318010000c4c17a105e44c5f97ed981e1ffffff7f81f90000807f0f83fc000000c5d857e4c5f82edc0f86ee000000c5fa100d04010000c5f810a090000000c4c1585ca660020000c5fa16ecc5d8c6f4aac5da59e4c4e249b9e6c5f97ee181e1ffffff7f81f90000807f7368c5f97ee981e1ffffff7f81f90000807f7356c5da51e4c5f82e25c90000007748c5d0543597000000c5f82e35b70000007736c5e25935a5000000c5ca5f35a1000000c5f82ee67220c5d25eecc5d2592d87000000c5d25f2d7b000000c5d25d2d6f000000c5f25ccdc5f25d88d4010000c5f25f88d8010000c5e2591d6b000000c5e25d1d67000000c5f25ccac4e26999cbc5f25d80d4010000c5fa5f80d8010000c5fa118030010000c5fa118040010000488d5d904889dfe9d5d218f86690ffffff7fffffff7fffffff7fffffff7faa611c3f920a863ec2b832be3333b33e0000003f0ad7a33b00000040000080400000803f")
+
+    // Read-only probes of the producer/consumer contract. The previous-frame
+    // pitch and subject displacement must belong to this exact camera layout.
+    private val cameraWitnesses = listOf(
+        Ps5ExecutableMapping.Probe(0x196dd4L, hexBytes("c5fb108030010000c5fb118310010000")),
+        Ps5ExecutableMapping.Probe(0x196e4dL, hexBytes("c5f8108090000000c5f8118360020000")),
+        Ps5ExecutableMapping.Probe(0x18b4b6L, hexBytes("c5fa7fa890000000")),
+        Ps5ExecutableMapping.Probe(0x18c4daL, hexBytes("c5f8108090000000c5f85c8360020000c4e279189b9000")),
+        Ps5ExecutableMapping.Probe(0x18bef5L, hexBytes("44888318010000899320010000898b24010000")),
+        Ps5ExecutableMapping.Probe(0x18d0d3L, hexBytes("c5f2598b20010000c5fa598324010000")),
+        Ps5ExecutableMapping.Probe(0x18c8f8L, hexBytes("4c89f7c5fa118030010000c5fa108034010000")),
+    )
 
     private val resolutionData = listOf(
         Ps5ExecutableMapping.Probe(0x24f4b70L, hexBytes("00050000d0020000")),
@@ -107,7 +119,8 @@ object DemonsSoulsFirstBootPatch {
                 var verifiedMapping = ""
                 RandomAccessFile(eboot, "r").use { raf ->
                     val mapping = Ps5ExecutableMapping.locate(
-                        raf, sites.map { Ps5ExecutableMapping.Probe(it.va, hexBytes(it.signature)) }
+                        raf, sites.map { Ps5ExecutableMapping.Probe(it.va, hexBytes(it.signature)) } +
+                            (if (cameraDown) cameraWitnesses else emptyList())
                     )
                     val constants = buildList {
                         if (noSpotShadows) add(Ps5ExecutableMapping.Probe(0x24c621bL, "SpotShadows\u0000".toByteArray()))
@@ -116,7 +129,7 @@ object DemonsSoulsFirstBootPatch {
                     if (constants.isNotEmpty()) Ps5ExecutableMapping.locate(raf, constants, 4L)
                     if (internal720p) Ps5ExecutableMapping.locate(raf, resolutionData, 4L)
                     verifiedMapping = mapping.format + ", executable file base 0x" +
-                        mapping.fileBase.toString(16) + " (${sites.size} verified code signatures" +
+                        mapping.fileBase.toString(16) + " (${sites.size + if (cameraDown) cameraWitnesses.size else 0} verified code signatures" +
                         (if (internal720p) ", five verified resolution/table data signatures)" else ")")
                     for (site in sites) {
                         val offset = mapping.fileOffset(site.va)
@@ -143,7 +156,7 @@ object DemonsSoulsFirstBootPatch {
                         require(mapping.virtualBase == 0L) { "Unexpected camera code base" }
                         val write = JSONObject().put("offset", CAMERA_CAVE.toString(16))
                             .put("off", "00".repeat(cameraCode.size)).put("on", toHex(cameraCode))
-                        patches.put(JSONObject().put("name", "Camera: codigo neutro 35 graus")
+                        patches.put(JSONObject().put("name", "Camera: inclinacao estavel 35 graus com compensacao de desnível")
                             .put("enabled", true).put("memory", JSONArray().put(write)))
                     }
                 }
