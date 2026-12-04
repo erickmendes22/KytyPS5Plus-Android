@@ -54,7 +54,7 @@ std::vector<uint64_t> g_applied_cave_pages;
 
 // Versioned, bounded #940 camera acquisition. Guest owns one sampled
 // transaction until this callback returns; no asynchronous guest-memory reads.
-constexpr size_t kCameraTraceOffset = 0x1000;
+constexpr uint64_t kCameraTraceDataOffset = 0x08008000ull;
 constexpr size_t kCameraTraceHeader = 64;
 constexpr size_t kCameraTraceStride = 320;
 constexpr size_t kCameraTraceSize = kCameraTraceHeader + 8 * kCameraTraceStride;
@@ -92,12 +92,15 @@ static void KYTY_SYSV_ABI ReportCameraTrace(uint64_t address) {
 	std::fflush(stdout);
 }
 
+bool IsCameraTraceData(const Write& write) {
+	return write.source_address == kCameraTraceDataOffset &&
+	    write.on.size() == kCameraTraceSize &&
+	    std::equal(kCameraTraceMagic.begin(), kCameraTraceMagic.end(), write.on.begin());
+}
+
 void BindCameraTrace(const Write& write) {
-	if (write.source_address != DemonsSoulsIdle::CameraCaveOffset ||
-	    write.on.size() != kCameraTraceOffset+kCameraTraceSize ||
-	    !std::equal(kCameraTraceMagic.begin(), kCameraTraceMagic.end(),
-	                write.on.begin()+kCameraTraceOffset)) return;
-	const auto address = write.target_address + kCameraTraceOffset;
+	if (!IsCameraTraceData(write)) return;
+	const auto address = write.target_address;
 	const uint64_t callback = GuestHost::AddressOf<&ReportCameraTrace>("DS camera causal sample 940");
 	if (!callback) return;
 	std::lock_guard lock(g_camera_trace_mutex);
@@ -211,6 +214,9 @@ bool TranslateAndValidate(Plan* plan, const Program& program, uint64_t source_ba
 			if (write.source_address == DemonsSoulsIdle::CameraCaveOffset &&
 			    (write.off.size() > DemonsSoulsIdle::CaveSize ||
 			     source_base != 0 || program.mapped_size > DemonsSoulsIdle::CameraCaveOffset)) return false;
+			if (write.source_address == kCameraTraceDataOffset &&
+			    (!IsCameraTraceData(write) || source_base != 0 ||
+			     program.mapped_size > kCameraTraceDataOffset)) return false;
 		}
 		if (!IsZero(write.off) &&
 		    (!IsInsideProgram(program, write.target_address, write.off.size()) ||
@@ -285,9 +291,14 @@ bool AllocateCave(Plan* plan, const Program& program, std::string* error) {
 	}
 
 	for (const auto page: pages) {
+		const bool trace_data = plan->title_id == "PPSA01341" &&
+		    std::any_of(plan->writes.begin(), plan->writes.end(), [&](const Write& w) {
+		        return IsCameraTraceData(w) && w.target_address == page;
+		    });
 		const auto allocated = Libs::LibKernel::Memory::AllocateRuntimeMemory(
-		    page, kPageSize, Common::VirtualMemory::Mode::ExecuteReadWrite, "game_cheat_code_cave",
-		    true);
+		    page, kPageSize, trace_data ? Common::VirtualMemory::Mode::ReadWrite :
+		        Common::VirtualMemory::Mode::ExecuteReadWrite,
+		    trace_data ? "ds_camera_trace_data" : "game_cheat_code_cave", true);
 		if (allocated != page) {
 			if (allocated != 0) {
 				Libs::LibKernel::Memory::FreeGuestMemory(allocated, kPageSize);
@@ -313,7 +324,10 @@ bool ApplyWrites(Plan* plan, const Program& program, std::string* error) {
 			}
 			std::memcpy(reinterpret_cast<void*>(write.target_address), write.on.data(),
 			            write.on.size());
-			if (external && plan->title_id == "PPSA01341") BindCameraTrace(write);
+			if (external && plan->title_id == "PPSA01341" && IsCameraTraceData(write)) {
+				BindCameraTrace(write);
+				continue; // data page is not executable
+			}
 			if (!Common::VirtualMemory::FlushInstructionCache(write.target_address,
 			                                                  write.on.size())) {
 				return Fail(error, "could not finalize cheat write");

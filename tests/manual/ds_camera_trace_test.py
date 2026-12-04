@@ -4,7 +4,7 @@ No game code is bundled. Run on x86-64 Linux with AVX/FMA and binutils.
 """
 import ctypes as C, mmap, struct, pathlib, math, hashlib, re, subprocess, sys, tempfile
 ROOT=pathlib.Path(__file__).resolve().parent
-CAM=0x8004000; TRACE=CAM+0x800; DATA=CAM+0x1000
+CAM=0x8004000; TRACE=CAM+0x800; DATA=CAM+0x4000
 source=(ROOT.parents[1]/'android/app/src/main/java/com/kytyps5/android/library/DemonsSoulsFirstBootPatch.kt').read_text()
 old=bytes.fromhex(re.search(r'private val cameraCode = hexBytes\("([a-f0-9]+)"\)',source)[1])
 names=['native_setup','native_orbit','native_collision','native_view','native_finalize','native_update','native_output']
@@ -15,12 +15,12 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['ld','-Ttext',hex(TRACE),*[f'--defsym={k}={v:#x}' for k,v in zip(names,natives)],'-o',str(tmp/'trace.elf'),str(tmp/'trace.o')],check=True)
     subprocess.run(['objcopy','-O','binary','--only-section=.text',str(tmp/'trace.elf'),str(tmp/'trace.bin')],check=True)
     code=(tmp/'trace.bin').read_bytes()
-assert len(code)==4672 and len(old)==1580
-assert bytes.fromhex(re.search(r'private val cameraTraceCode = hexBytes\("([a-f0-9]+)"\)',source)[1])==code[:0x800].rstrip(b'\x90')
-assert code[0x800:0x808]==b'DSCAM940' and code[0x808:]==bytes(64+8*320-8)
-mm=mmap.mmap(-1,CAM+0x4000,prot=mmap.PROT_READ|mmap.PROT_WRITE|mmap.PROT_EXEC)
+assert len(code)==16960 and len(old)==1580
+assert bytes.fromhex(re.search(r'private val cameraTraceCode = hexBytes\("([a-f0-9]+)"\)',source)[1])==code[:0x3800].rstrip(b'\x90')
+assert code[0x3800:0x3808]==b'DSCAM940' and code[0x3808:]==bytes(64+8*320-8)
+mm=mmap.mmap(-1,CAM+0x8000,prot=mmap.PROT_READ|mmap.PROT_WRITE|mmap.PROT_EXEC)
 base=C.addressof(C.c_char.from_buffer(mm))
-mm[CAM:CAM+len(old)]=old;mm[TRACE:TRACE+len(code)]=code
+mm[CAM:CAM+len(old)]=old;mm[TRACE:TRACE+770]=code[:770];mm[DATA:DATA+2624]=code[0x3800:]
 entries=[TRACE,TRACE+0x60,TRACE+0x90,TRACE+0xb0,TRACE+0xd0,TRACE+0xf0,TRACE+0x110]
 sites=[0x191db5,0x196f46,0x196f4e,0x196f56,0x196ffd,0x191dcd,0x191e2a]
 def call(src,dst):return b'\xe8'+struct.pack('<i',dst-src-5)

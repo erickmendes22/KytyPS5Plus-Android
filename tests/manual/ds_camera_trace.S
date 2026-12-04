@@ -148,7 +148,7 @@ snapshot:
  bts dword ptr [rip+mask],ecx
 snapshot_done:
  ret
-.org 0x800,0x90
+.org 0x3800,0x90
 trace_data:
  .ascii "DSCAM940"
 callback: .quad 0
