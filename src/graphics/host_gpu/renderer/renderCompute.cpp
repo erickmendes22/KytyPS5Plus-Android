@@ -6912,17 +6912,27 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
     auto& cache=context.GetBufferCache();
     std::array<uint32_t,ExactSmallProducer::MaxWords> source{};
     std::array<uint32_t,4> params{};
+    ExactSmallProducer::SourceAvailability availability{};
     if(!cache.CopyExactProducerInput(shape.source.address,shape.source.bytes,
         bindings.buffers[slots[0]],adjustments[0],std::span(source).first(shape.words))){
-        report(false,"source_not_authoritative");return;
+        // #946: one unproved input span used to discard every independently
+        // available S# on the shared 180-DWORD table.
+        if(!DemonsSrtHot::Enabled() || shape.destination.address!=0x20ed7fcb0ull || shape.words!=180 ||
+           !ExactSmallProducer::CaptureSparse180(std::span(source).first(shape.words),availability,
+               [&](size_t first,std::span<uint32_t> words) {
+                   return cache.CopyExactProducerInput(shape.source.address+first*4,words.size_bytes(),
+                       bindings.buffers[slots[0]],adjustments[0]+uint32_t(first*4),words);
+               })) {
+            report(false,"source_not_authoritative");return;
+        }
     }
     if(!cache.CopyExactProducerInput(shape.params.address,shape.params.bytes,
         bindings.buffers[slots[2]],adjustments[2],params)){
         report(false,"params_not_authoritative");return;
     }
     const bool admitted=cache.ArmExactProducer(shape,std::span(source).first(shape.words),params,
-        mapping,bindings.buffers[slots[1]],adjustments[1]);
-    report(admitted,admitted?"exact_snapshot":"output_or_params_guard",params[1]);
+        mapping,bindings.buffers[slots[1]],adjustments[1],availability);
+    report(admitted,admitted?(availability.complete?"exact_snapshot":"exact_partial_snapshot"):"output_or_params_guard",params[1]);
 }
 
 const char* RenderExecutor::TryRecordDsNativeBufferClear(CommandBuffer& buffer, const ShaderParams& params,

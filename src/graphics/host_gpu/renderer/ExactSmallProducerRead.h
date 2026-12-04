@@ -1,5 +1,6 @@
 #pragma once
 #include "ExactModuloCertificate.h"
+#include "ExactProducerSourceMask.h"
 #include "ProducerSamplerDomain.h"
 #include <algorithm>
 #include <array>
@@ -89,6 +90,7 @@ struct ReadRecord {
     uint64_t writer=0, unregister_epoch=0;
     ExactModuloCertificate::Proof proof{};
     std::array<uint32_t,MaxWords> source{};
+    SourceAvailability source_availability{};
     uint32_t successful_reads=0;
     // Keyed by the descriptor's actual first DWORD. No fixed 180-word/offset restriction.
     std::map<uint32_t, ProducerSamplerDomain::Samplers> sampler_mirrors;
@@ -102,8 +104,9 @@ struct ReadRecord {
         const auto first=uint32_t((address-destination.address)/4);
         if(auto found=sampler_mirrors.find(first);found!=sampler_mirrors.end())return found->second;
         const auto words=uint32_t(destination.bytes/4);
-        auto values=ProducerSamplerDomain::Mirror(std::span(source).first(words),
-            ProducerSamplerDomain::Get(proof.period,first,words));
+        const auto& domain=ProducerSamplerDomain::Get(proof.period,first,words);
+        if(!source_availability.CoversDomain(domain,ProducerSamplerDomain::Zero))return {};
+        auto values=ProducerSamplerDomain::Mirror(std::span(source).first(words),domain);
         return sampler_mirrors.emplace(first,std::move(values)).first->second;
     }
     [[nodiscard]] bool Covers(uint64_t address, uint64_t bytes) const {
@@ -114,7 +117,9 @@ struct ReadRecord {
         if(!Covers(address,4))return false;
         const auto index=uint32_t((address-destination.address)/4);
         if(proof.Certifies(index)) {
-            value=source[index%proof.period];
+            const auto input=index%proof.period;
+            if(!source_availability.Has(input))return false;
+            value=source[input];
             return true;
         }
         // Even when the modulo identity is not certified, the actual
@@ -131,7 +136,7 @@ struct ReadRecord {
             auto i = index - proof.period*static_cast<uint32_t>(q);
             if(i>=proof.period)i-=proof.period;
             if(i>=proof.period)i-=proof.period;
-            if(i>=count)return false;
+            if(i>=count || !source_availability.Has(i))return false;
             if(!first && source[i]!=result)return false;
             result=source[i];first=false;
         }
@@ -151,8 +156,9 @@ public:
         }
     }
     bool Arm(const Shape& shape,std::span<const uint32_t> source,
-             std::span<const uint32_t> params,MappingStamp mapping,uint64_t writer,uint64_t unregister_epoch) {
-        if(!shape.Valid() || source.size()!=shape.words || params.size()!=4 ||
+             std::span<const uint32_t> params,MappingStamp mapping,uint64_t writer,uint64_t unregister_epoch,
+             const SourceAvailability& availability = {}) {
+        if(!shape.Valid() || source.size()!=shape.words || params.size()!=4 || !availability.Any() ||
            params[0]!=shape.words || params[1]<2 || params[1]>shape.words || !mapping.Valid() || !writer)return false;
         auto proof=ExactModuloCertificate::Lookup(params[1]);
         if(!proof.Valid())return false;
@@ -169,7 +175,7 @@ public:
         auto& r = *slot;
         ++m_active;
         r.destination=shape.destination;r.mapping=mapping;r.writer=writer;r.unregister_epoch=unregister_epoch;
-        r.proof=proof;r.successful_reads=0;
+        r.proof=proof;r.successful_reads=0;r.source_availability=availability;
         std::copy(source.begin(),source.end(),r.source.begin());
         // Only materialize mirrors for actually consumed S# descriptors.
         r.sampler_mirrors.clear();

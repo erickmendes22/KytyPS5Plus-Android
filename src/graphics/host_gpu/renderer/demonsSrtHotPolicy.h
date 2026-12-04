@@ -234,6 +234,11 @@ inline constexpr uint64_t MatrixProducerShader = 0x22e0328668b00aa3ull;
 inline constexpr uint64_t MatrixBegin = 0x208880010ull;
 inline constexpr uint64_t MatrixBytes = 3184;
 inline constexpr uint64_t MatrixHotWord = MatrixBegin + 192;
+// Scope only: the caller must prove its writer, mapping, native owner and SSA leaf.
+constexpr bool SharedMatrixLeaf(uint64_t shader,uint32_t opcode,uint64_t address) {
+    return shader && (opcode==0x15u || opcode==0x25u || opcode==0x2du || opcode==0x35u || opcode==0x38u) &&
+        !(address&3u) && address>=MatrixBegin && address-MatrixBegin<=MatrixBytes-4;
+}
 constexpr bool MatrixRun(uint64_t shader,uint32_t opcode,uint64_t address,uint64_t bytes) {
     return shader == MatrixReaderShader && opcode == 0x35u && bytes && bytes <= 64 &&
         !((address | bytes) & 3u) && address >= MatrixBegin &&

@@ -21,6 +21,15 @@ int main() {
     assert(!CanRetryNative(8,true));
     assert(!CanRetryNative(0,true));
     namespace Hot = Libs::Graphics::DemonsSrtHot;
+    for (auto op : {0x15u,0x25u,0x2du,0x35u,0x38u}) {
+        assert(Hot::SharedMatrixLeaf(0xced3513fca739c65ull,op,Hot::MatrixBegin));
+        assert(Hot::SharedMatrixLeaf(0xd95ac098a977da71ull,op,Hot::MatrixBegin+Hot::MatrixBytes-4));
+        assert(!Hot::SharedMatrixLeaf(1,op,Hot::MatrixBegin-4));
+        assert(!Hot::SharedMatrixLeaf(1,op,Hot::MatrixBegin+Hot::MatrixBytes));
+        assert(!Hot::SharedMatrixLeaf(1,op,Hot::MatrixBegin+1));
+        assert(!Hot::SharedMatrixLeaf(0,op,Hot::MatrixBegin));
+    }
+    assert(!Hot::SharedMatrixLeaf(1,0x16,Hot::MatrixBegin));
     // Reproduce the captured 0x35 writer identity. Historical host-page
     // use must not block the exact current writer, but no other reader,
     // opcode, interval, absent, ambiguous or stale claim can pass.

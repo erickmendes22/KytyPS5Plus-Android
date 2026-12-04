@@ -38,6 +38,8 @@ inline bool WritableCandidate(const ExactSmallProducer::ReadRecord& record, uint
     if (!record.proof.Valid() || record.proof.period != Words ||
         record.destination.bytes != Words * 4 || !record.CoversSampler(address) ||
         address - record.destination.address != FirstWord * 4) return false;
+    for(size_t i=FirstWord;i<FirstWord+descriptor.size();++i)
+        if(!record.source_availability.Has(i))return false;
     std::copy_n(record.source.begin() + FirstWord, descriptor.size(), descriptor.begin());
     // Unswizzled four-byte records, R32_UINT, DstSelX=R, ordinary buffer OOB rules.
     return descriptor[1] >> 16 == 4 && descriptor[2] != 0 && descriptor[3] == 0x00014004 &&

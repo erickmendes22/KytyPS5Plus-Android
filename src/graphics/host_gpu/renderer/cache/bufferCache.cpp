@@ -1204,7 +1204,7 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
 bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
         std::span<const uint32_t> source,std::span<const uint32_t> params,
         ExactSmallProducer::MappingStamp mapping,const vk::DescriptorBufferInfo& bound,
-        uint32_t adjustment) {
+        uint32_t adjustment,const ExactSmallProducer::SourceAvailability& availability) {
     const auto address=shape.destination.address,bytes=shape.destination.bytes;
     if(!shape.Valid() || !mapping.Valid() || !GuestGpu::IsGpuThread() ||
        GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr ||
@@ -1224,7 +1224,7 @@ bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
     ExactSmallProducer::MappingStamp current{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(current.backing,current.virtual_mapping) ||
        !(current==mapping))return false;
-    return m_exact_producer_reads.Arm(shape,source,params,mapping,tick,UnregisterEpoch());
+    return m_exact_producer_reads.Arm(shape,source,params,mapping,tick,UnregisterEpoch(),availability);
 }
 
 bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t bytes,uint64_t shader,
@@ -1383,11 +1383,24 @@ const char* BufferCache::PrepareNativeDsBufferClear(uint64_t address, uint64_t r
 
 // Prepare the possible Vulkan samplers from the certified writer, as the PC heap path does.
 bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDomain::Samplers& output) {
-    auto* record = CertifiedProducerDescriptor(address);
-    if (!record) return false;
-    const auto mirror=record->SamplerMirror(address);
-    output.assign(mirror.begin(),mirror.end());
-    if(output.empty())return false;
+    const char* failure=nullptr;
+    auto* record = CertifiedProducerDescriptor(address,&failure);
+    if(record) {
+        const auto mirror=record->SamplerMirror(address);
+        output.assign(mirror.begin(),mirror.end());
+        if(output.empty()) failure=record->source_availability.complete?"domain":"partial_domain";
+    }
+    if(!record || output.empty()) {
+        const auto shader=Common::PerfStats::CurrentTraceShader();
+        if(DemonsSrtHot::Enabled() && address==0x20ed7fdf0ull && shader==0xced3513fca739c65ull) {
+            static thread_local uint64_t rejected=0;
+            const auto n=++rejected;
+            if(n<=16||(n&(n-1u))==0)Log::WriteToConsoleAndLog(fmt::format(
+                "[DS_SHARED_SRT] mode=sampler_refused count={} reason={} address=0x{:x} writer={} current={}\n",
+                n,failure?failure:"unknown",address,WriterTick(address,address+4),m_scheduler.CurrentTick()));
+        }
+        return false;
+    }
     static thread_local uint64_t admissions=0;
     const auto n=++admissions;
     if(n<=8||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
@@ -1405,8 +1418,9 @@ uint64_t BufferCache::GetProducerWritableCandidate(uint64_t address, std::array<
     const auto first = uint32_t((live_address - record->destination.address) / 4);
     const auto words = uint32_t(record->destination.bytes / 4);
     ProducerSamplerDomain::Descriptor raw{};
-    if (!ProducerSamplerDomain::NullOrUnique(std::span(record->source).first(words),
-        ProducerSamplerDomain::Get(record->proof.period, first, words), raw)) return 0;
+    const auto& domain=ProducerSamplerDomain::Get(record->proof.period,first,words);
+    if (!record->source_availability.CoversDomain(domain,ProducerSamplerDomain::Zero) ||
+        !ProducerSamplerDomain::NullOrUnique(std::span(record->source).first(words),domain,raw)) return 0;
     if (raw[1] >> 16 != 4 || raw[2] == 0 || raw[2] >= (1u << 28) ||
         raw[3] != 0x00014004 || (raw[0] & 3u)) return 0;
 
@@ -1618,13 +1632,23 @@ bool BufferCache::CanCaptureCurrentMatrixLeaf(uint64_t guest) {
     uint64_t address=0;
     const auto shader=Common::PerfStats::CurrentTraceShader();
     const auto opcode=Common::PerfStats::CurrentPm4Opcode();
-    if(shader!=DemonsSrtHot::MatrixReaderShader || opcode!=0x35u ||
-       !NativeSrtWordSource(guest,address))return false;
+    if(!DemonsSrtHot::Enabled() || !NativeSrtWordSource(guest,address) ||
+       !DemonsSrtHot::SharedMatrixLeaf(shader,opcode,address))return false;
     const auto tick=m_scheduler.CurrentTick();
-    // A hint cannot establish native authority: require exact coverage for
-    // the still-open writer, in addition to NativeSrtWordSource's guards.
-    return DemonsSrtHot::MatrixCurrentProducer(shader,opcode,address,WriterTick(address,address+4),tick) &&
-        HasExactProducerWriter(address,4,tick);
+    const auto writer=WriterTick(address,address+4);
+    // Preserve the #946 open-writer witness even if its CPU input refused.
+    if(DemonsSrtHot::MatrixCurrentProducer(shader,opcode,address,writer,tick) &&
+        HasExactProducerWriter(address,4,tick))return true;
+    // For other consumers, require the actual certified producer record,
+    // its live mapping, and exact current byte ownership. The materializer
+    // still admits only GPU-only leaves proved by the SSA walk.
+    const auto* record=m_exact_producer_reads.Find(address,4);
+    if(!record || !writer || writer>tick || record->writer!=writer ||
+       record->destination.address!=DemonsSrtHot::MatrixBegin ||
+       record->destination.bytes!=DemonsSrtHot::MatrixBytes)return false;
+    ExactSmallProducer::MappingStamp mapping{};
+    return LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) &&
+        record->mapping==mapping && HasExactProducerWriter(address,4,writer);
 }
 std::shared_ptr<const NativeSrtSnapshot> BufferCache::CaptureNativeShaderWords(
         std::span<const uint32_t> flat,std::span<const NativeSrtWord> words) {

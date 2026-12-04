@@ -35,7 +35,46 @@ void CheckInterleavedProducers(std::array<uint32_t,12> sgprs) {
     assert(!table.FindSamplerMirror(shapes[0].destination.address + 192));
 }
 
+static void CheckSparseSource() {
+    const Shape shape{{0x2003005e0ull,720},{0x20ed7fcb0ull,720},{0x216ffe810ull,16},180,3};
+    std::array<uint32_t,180> values{};
+    SourceAvailability mask{};
+    ReadTable table;
+    constexpr uint64_t dest=0x20ed7fcb0ull;
+    for(unsigned unavailable=0;unavailable<180;++unavailable) {
+        values.fill(0xdeadbeef);
+        unsigned calls=0;
+        assert(CaptureSparse180(values,mask,[&](size_t first,std::span<uint32_t> dst){
+            ++calls;
+            for(size_t i=0;i<dst.size();++i)dst[i]=uint32_t(1000+first+i);
+            return unavailable<first || unavailable>=first+dst.size();
+        }));
+        assert(!mask.complete && !mask.Has(unavailable) && calls<=17);
+        for(unsigned i=0;i<180;++i)
+            assert(mask.Has(i)?values[i]==1000+i:values[i]==0xdeadbeef);
+        assert(table.Arm(shape,values,std::array{180u,180u,0u,0u},{1,2},unavailable+1,1,mask));
+        auto* rec=table.Find(dest,4);assert(rec);
+        std::array<uint32_t,4> out{11,22,33,44};
+        const auto before=out;
+        const bool hot=unavailable<80||unavailable>83;
+        assert(table.ReadRange(*rec,dest+80*4,out)==hot);
+        if(hot)assert((out==std::array<uint32_t,4>{1080,1081,1082,1083}));
+        else assert(out==before);
+        const auto mirror=rec->SamplerMirror(dest+80*4);
+        assert(mirror.size()==(hot?1:0));
+        if(hot)assert(mirror.front()==out);
+        const auto ambiguous=rec->SamplerMirror(dest+168*4);
+        assert(ambiguous.size()==((unavailable<168||unavailable>171)?2:0));
+    }
+    assert(!CaptureSparse180(values,mask,[](size_t,std::span<uint32_t>){return false;}));
+    assert(!mask.Any()&&!mask.Has(80));
+    assert(CaptureSparse180(values,mask,[](size_t,std::span<uint32_t> v){std::fill(v.begin(),v.end(),7);return true;}));
+    assert(mask.complete&&mask.Has(179));
+    assert(!mask.Has(796));
+}
+
 int main() {
+    CheckSparseSource();
     // Replay the 796-word producer shape with diverse input values and
     // reciprocal periods. Each accepted batch must equal the independent
     // scalar Word() path; a single ambiguous lane refuses atomically.
