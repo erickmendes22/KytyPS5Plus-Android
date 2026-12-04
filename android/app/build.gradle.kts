@@ -43,7 +43,7 @@ val buildPs5Extractor = tasks.register<Exec>("buildPs5Extractor") {
     outputs.file(kytyJniLibsDir.resolve("libps5extract.so"))
     workingDir(rootProject.file(".."))
     val ndk = System.getenv("ANDROID_NDK") ?: System.getenv("ANDROID_NDK_HOME")
-        ?: android.sdkDirectory.resolve("ndk/28.2.13676358").absolutePath
+        ?: androidComponents.sdkComponents.sdkDirectory.get().asFile.resolve("ndk/28.2.13676358").absolutePath
     environment("ANDROID_NDK", ndk)
     commandLine("bash", script.absolutePath)
 }
