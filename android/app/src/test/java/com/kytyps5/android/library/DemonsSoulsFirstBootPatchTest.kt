@@ -38,6 +38,10 @@ class DemonsSoulsFirstBootPatchTest {
         0x196ffdL to "e87e9cffff",
         0x18d0d3L to "c5f2598b20010000c5fa598324010000",
         0x18fac9L to "c5fa108b04030000c5f82ec80f86f300",
+        0x18b65bL to "c5f81180b0000000488b03c5f81080b0000000c5f8118380010000c5f81080b0000000",
+        0x18c496L to "c5f8118360010000c5f8108360010000c5f81180d0000000c5f8108360010000488b03c5f81180c0000000",
+        0x19262fL to "c5fa108b3c010000c5fb109338010000c5fa11887c010000",
+        0x18fa5dL to "c4e279188874010000c5f8c6d0e8c5f8c6c0edc5f82e3574ee",
     )
     private val codeLength = 0x7cb000L
 
@@ -151,9 +155,9 @@ class DemonsSoulsFirstBootPatchTest {
             assertEquals("80ba2c010000000f8552080000", write(1).getString("off"))
             assertEquals("e9f54fe7079090909090909090", write(1).getString("on"))
             assertEquals("8004000", write(2).getString("offset"))
-            assertEquals(1232, write(2).getString("on").length)
-            assertEquals("00".repeat(616), write(2).getString("off"))
-            assertTrue(result.verifiedMapping!!.contains("16 verified code signatures"))
+            assertEquals(2152, write(2).getString("on").length)
+            assertEquals("00".repeat(1076), write(2).getString("off"))
+            assertTrue(result.verifiedMapping!!.contains("20 verified code signatures"))
             val idlePage = 0x8000000L
             val cameraPage = write(2).getString("offset").toLong(16)
             assertEquals(idlePage + 0x4000L, cameraPage)
