@@ -12,7 +12,8 @@ _start:
  jnz orbit_done
  cmp byte ptr [rax+0x12c],0
  jne orbit_done
- cmp word ptr [rax+0x260],0
+ # +261 selects the parameter profile at 191e75; not a lock-on flag.
+ cmp byte ptr [rax+0x260],0
  jne orbit_done
  cmp word ptr [rax+0x262],0
  jne orbit_done
@@ -67,7 +68,7 @@ select_entry:
  jnz slow
  test dword ptr [r14+0x120],0x7fffffff
  jnz slow
- cmp word ptr [rdx+0x260],0
+ cmp byte ptr [rdx+0x260],0
  jne slow
  cmp word ptr [rdx+0x262],0
  jne slow
@@ -75,16 +76,6 @@ select_entry:
  jnz slow
  cmp byte ptr [rdx+0x298],0
  jne slow
- # Preserve the original slow-path state updates: only bypass when the two
- # range clamps would be no-ops. Preserve all invalid values via fallback.
- vmovss xmm1,dword ptr [rdx+0x1a4]
- vucomiss xmm1,dword ptr [rdx+0x1a8]
- jp slow
- ja slow
- vmovss xmm1,dword ptr [rdx+0x1b8]
- vucomiss xmm1,dword ptr [rdx+0x1bc]
- jp slow
- ja slow
  vmovss xmm1,dword ptr [rip+angle]
  vucomiss xmm1,dword ptr [rdx+0x1d4]
  jp slow
@@ -118,6 +109,22 @@ select_entry:
  vmulss xmm4,xmm3,dword ptr [rip+slope_max2]
  vucomiss xmm2,xmm4
  ja slow
+ # Preserve both native range clamps (18f15a..18f18e) even when they
+ # require writes. Do not enter the motion-dependent interpolator merely
+ # because a clamp is changing. Check both comparisons before either store.
+ vmovss xmm5,dword ptr [rdx+0x1a4]
+ vucomiss xmm5,dword ptr [rdx+0x1a8]
+ jp slow
+ seta r8b
+ vmovss xmm6,dword ptr [rdx+0x1b8]
+ vucomiss xmm6,dword ptr [rdx+0x1bc]
+ jp slow
+ jbe clamp_first
+ vmovss dword ptr [rdx+0x1bc],xmm6
+clamp_first:
+ test r8b,r8b
+ jz use_native_target
+ vmovss dword ptr [rdx+0x1a8],xmm5
  # Native path already used for direct camera update. It constructs the
  # complete look-at matrix from f0 and c0, stores the same eye in +100,
  # and proceeds with the remaining original collision and transition code.

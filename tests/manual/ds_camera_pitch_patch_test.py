@@ -103,7 +103,18 @@ for _ in range(2000):
         orbit(ctx,out);assert close(out,actual);assert select(ctx)==0
         buf[offset:offset+len(value)]=before
     obj[0x298]=b'\x01';assert select(ctx)==0;obj[0x298]=b'\x00'
-    struct.pack_into('<f',obj,0x1a4,1);assert select(ctx)==0
+    # Range changes must not reject a valid, collision-resolved orbit.
+    for offset,val in [(0x1a4,1),(0x1a8,.2),(0x1b8,2),(0x1bc,.3)]:struct.pack_into('<f',obj,offset,val)
+    assert select(ctx)==1
+    assert struct.unpack_from('<f',obj,0x1a8)[0]==1 and struct.unpack_from('<f',obj,0x1bc)[0]==2
+    obj[0x261]=b'\x01';orbit(ctx,out);assert close(out,expected);assert select(ctx)==1
+    obj[0x261]=b'\x00'
+    # Invalid second comparison must not partially commit the first clamp.
+    struct.pack_into('<f',obj,0x1a8,.25);struct.pack_into('<f',obj,0x1b8,float('nan'))
+    before=obj.raw;assert select(ctx)==0;assert obj.raw==before
+    # Collision remains a hard bypass and does not mutate the range state.
+    obj[0x298]=b'\x01';before=obj.raw;assert select(ctx)==0;assert obj.raw==before
+    obj[0x298]=b'\x00'
     obj[0x12c]=b'\x01';assert select(ctx)==1
 print('PASS: 2000 randomized orbits, guard/fallback checks, distinct 16 KiB pages')
 
@@ -118,6 +129,9 @@ if len(sys.argv)>1:
     mm[SELECT:SELECT+len(OFF2)]=branch(SELECT,CAM+0x100,len(OFF2))
     native_orbit=C.CFUNCTYPE(None,C.c_void_p)(base+0x18db30)
     native_camera=C.CFUNCTYPE(None,C.c_void_p)(base+0x18f0d0)
+    # Substitute only the imported powf for the local x86-64 oracle.
+    libm=C.CDLL("libm.so.6")
+    struct.pack_into("<Q",mm,0x26d2648,C.cast(libm.powf,C.c_void_p).value)
     for i in range(1464):
         t=(i*.01,math.sin(i*.02)*3,i*.02,1)
         theta=i*.1;d=(math.cos(theta)*4,math.sin(i*.3)*3,math.sin(theta)*4,0)
@@ -136,3 +150,29 @@ if len(sys.argv)>1:
         assert abs(sum(x*y for x,y in zip(aim,vec(obj,0x10)[:3])))<1e-4
         assert abs(sum(x*y for x,y in zip(aim,vec(obj,0x20)[:3])))<1e-4
     print('PASS: 1464 native SELF orbit/look-at poses, moving target, elevation, 35 degrees, radius and exact native direct-path equivalence')
+
+    # Counterexample: the current target is 35 degrees, but the previous eye
+    # was at another elevation and the native range clamp has to update.
+    for i in range(1464):
+        t=(i*.2,1+math.sin(i*.5),i*.4,1); d=(3,0,4,0)
+        obj,ctx=state(t,d);native_orbit(ctx);eye=vec(obj,0xf0)
+        struct.pack_into('<4f',obj,0xd0,*t)
+        struct.pack_into('<4f',obj,0x100,t[0]+3,t[1]+.2*math.sin(i),t[2]+4,1)
+        for off,val in [(0x1a4,1),(0x1a8,.2),(0x1b8,1),(0x1bc,.2),(0x194,.5),(0x1a0,.5),(0x1ac,0),(0x120,0)]:struct.pack_into('<f',obj,off,val)
+        struct.pack_into('<f',ctx,0x44,1/10)
+        # Compare with the unmodified native slow path for the range side effects.
+        ref,refctx=state(t,d);C.memmove(ref,obj,len(obj));C.memmove(refctx,ctx,len(ctx));struct.pack_into('<Q',refctx,0,C.addressof(ref))
+        mm[SELECT:SELECT+len(OFF2)]=OFF2
+        native_camera(refctx)
+        oldpos=vec(ref,0x100);old_delta=[a-b for a,b in zip(oldpos,t)];old_pitch=math.degrees(math.atan2(old_delta[1],math.hypot(old_delta[0],old_delta[2])))
+        assert abs(old_pitch-35)>1,(i,old_pitch)
+        old_clamps=(ref[0x1a8:0x1ac],ref[0x1bc:0x1c0])
+        mm[SELECT:SELECT+len(OFF2)]=branch(SELECT,CAM+0x100,len(OFF2))
+        native_camera(ctx)
+        pos=vec(obj,0x100);delta=[a-b for a,b in zip(pos,t)];pitch=math.degrees(math.atan2(delta[1],math.hypot(delta[0],delta[2])))
+        assert abs(pitch-35)<.002,(i,pitch)
+        assert close(pos,eye) and close(vec(obj,0x40),eye)
+        assert (obj[0x1a8:0x1ac],obj[0x1bc:0x1c0])==old_clamps
+        aim=tuple(-v for v in delta[:3]);forward=vec(obj,0x30)[:3]
+        assert math.isclose(abs(sum(x*y for x,y in zip(aim,forward))),5,abs_tol=.001)
+    print('PASS: 1464 native movement/clamp counterexamples; original clamp bytes, 35 degree output and focus preserved')
