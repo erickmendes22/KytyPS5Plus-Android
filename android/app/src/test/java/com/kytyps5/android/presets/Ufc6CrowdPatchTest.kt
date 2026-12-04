@@ -41,12 +41,12 @@ class Ufc6CrowdPatchTest {
 
     @Test fun rejectedEffectsAreRetiredAndIdleThresholdIsIndependent() {
         val presets = GamePresets.activePerformancePresets("PPSA23566", catalog.forTitle("PPSA23566"))
-        assertEquals(setOf("nocrowd", "nocrowdprep", "idle64", "timeline"), presets.map { it.id }.toSet())
+        assertEquals(setOf("nocrowd", "nocrowdprep", "idle64"), presets.map { it.id }.toSet())
         val oldIds = setOf("nocrowdanim", "nofgflare")
         assertEquals(setOf("nocrowd","nocrowdprep"), GamePresets.selectedUfcCrowd(oldIds))
         assertEquals(setOf("nocrowdprep"), GamePresets.effectivePresetIds("PPSA23566",oldIds))
         assertEquals(emptySet<String>(), GamePresets.effectivePresetIds("PPSA23566",setOf("nofgflare")))
-        assertEquals(mapOf("KYTY_DS_TIMELINE_CATCHUP" to "1"), presets.single { it.id == "timeline" }.launch.env)
+        assertEquals(setOf("idle64"), GamePresets.effectivePresetIds("PPSA23566", setOf("idle64", "timeline")))
         val idle = presets.single { it.id == "idle64" }
         assertEquals(mapOf("KYTY_DS_IDLE_MIN" to "64"), idle.launch.env)
         assertNull(idle.launch.gamePatch)

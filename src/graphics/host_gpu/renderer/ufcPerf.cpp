@@ -170,7 +170,9 @@ void NoteGpuSample(uint64_t ns) {
     gpu_ns.fetch_add(ns, std::memory_order_relaxed);
     gpu_samples.fetch_add(1, std::memory_order_relaxed);
 }
+static std::atomic<uint64_t> perf_flips {};
 void NoteFlipCompletion() {
+    if (Enabled()) perf_flips.fetch_add(1, std::memory_order_relaxed);
     if (DsCostsEnabled()) flips.fetch_add(1, std::memory_order_relaxed);
 }
 static void ReportDsCosts(int64_t now) {
@@ -597,6 +599,7 @@ void ReportMaybe() {
     }
     const auto ms = [&](Site s) { return total[static_cast<size_t>(s)] * 1e-6 / seconds; };
     const auto calls = [&](Site s) { return counts[static_cast<size_t>(s)] / seconds; };
+    const auto completed = perf_flips.exchange(0, std::memory_order_relaxed);
     const auto reuse = g_reused.exchange(0, std::memory_order_relaxed);
     const auto write = g_written.exchange(0, std::memory_order_relaxed);
     const auto submits = g_submits.exchange(0, std::memory_order_relaxed);
@@ -654,7 +657,7 @@ void ReportMaybe() {
         "pm4_top_samples={} gpu_busy=not_measured pm4_thread_cpu={:.1f}ms/s idle_submits={} idle_min={} "
         "draw_shader_lookup={:.2f}us/{} draw_target_lookup={:.2f}us/{} "
         "wait_submit_inline={} wait_submit_queued={} wait_submit_pending={:.2f}ms/s({:.1f}/s) "
-        "tracker_waits={:.1f}/s tracker_queries={:.2f}ms/s({:.1f}/s)\n",
+        "tracker_waits={:.1f}/s tracker_queries={:.2f}ms/s({:.1f}/s) flip_completions={} flips_per_s={:.2f}\n",
         EnvEnabled("KYTY_DS_PERF") ? "DS_PERF" : "UFC6_PERF",
         seconds, ms(Site::Pm4), ms(Site::GpuQueueBlocked),
         ms(Site::VkQueueSubmit), calls(Site::VkQueueSubmit), ms(Site::SubmitDrain),
@@ -671,6 +674,6 @@ void ReportMaybe() {
         g_queued_wait_submits.exchange(0, std::memory_order_relaxed),
         ms(Site::WaitForSubmit), calls(Site::WaitForSubmit),
         g_tracker_waits.exchange(0, std::memory_order_relaxed) / seconds,
-        ms(Site::TrackerQuery), calls(Site::TrackerQuery)));
+        ms(Site::TrackerQuery), calls(Site::TrackerQuery), completed, completed / seconds));
 }
 } // namespace Libs::Graphics::UfcPerf

@@ -157,15 +157,6 @@ constexpr RenderTargetLayoutInfo kRenderTargetLayouts[] = {
      ChannelType::kFloat, ChannelOrderSupport::kStandardOnly},
 };
 
-const RenderTargetLayoutInfo* FindRenderTargetLayout(ChannelLayout layout) {
-	for (const auto& info: kRenderTargetLayouts) {
-		if (info.layout == layout) {
-			return &info;
-		}
-	}
-	return nullptr;
-}
-
 constexpr auto MakeFormatInfoLookup() {
 	constexpr size_t kMaxFormat = static_cast<size_t>(BufferFormat::kBc7Srgb);
 	std::array<const FormatInfo*, kMaxFormat + 1> lookup {};
@@ -182,28 +173,42 @@ const FormatInfo* FindFormatInfo(BufferFormat format) {
 	return index < kFormatInfoLookup.size() ? kFormatInfoLookup[index] : nullptr;
 }
 
-} // namespace
-
-RenderTargetFormatEncoding ResolveRenderTargetFormat(ChannelLayout layout, ChannelType type) {
-	const auto* layout_info = FindRenderTargetLayout(layout);
-	const auto  raw_type    = static_cast<uint32_t>(type);
-	if (layout_info == nullptr || raw_type >= 8u) {
-		return {};
-	}
-
+constexpr RenderTargetFormatEncoding EncodeRenderTarget(const RenderTargetLayoutInfo& info, uint32_t raw_type) {
+    const auto type = static_cast<ChannelType>(raw_type);
 	auto format = BufferFormat::kInvalid;
-	if (layout_info->extra_format != BufferFormat::kInvalid && type == layout_info->extra_type) {
-		format = layout_info->extra_format;
-	} else if ((layout_info->linear_type_mask & (1u << raw_type)) != 0) {
+	if (info.extra_format != BufferFormat::kInvalid && type == info.extra_type) {
+		format = info.extra_format;
+	} else if ((info.linear_type_mask & (1u << raw_type)) != 0) {
 		const auto first_type =
-		    std::countr_zero(static_cast<uint32_t>(layout_info->linear_type_mask));
-		format = static_cast<BufferFormat>(static_cast<uint32_t>(layout_info->first_linear_format) +
+		    std::countr_zero(static_cast<uint32_t>(info.linear_type_mask));
+		format = static_cast<BufferFormat>(static_cast<uint32_t>(info.first_linear_format) +
 		                                   raw_type - first_type);
 	}
 	if (format == BufferFormat::kInvalid) {
 		return {};
 	}
-	return {format, layout_info->components, layout_info->order_support};
+	return {format, info.components, info.order_support};
+}
+
+// All inputs are register fields. Resolve the immutable layout/type pairs once.
+constexpr auto kRenderTargetEncodings = [] {
+    constexpr auto layouts = static_cast<size_t>(ChannelLayout::k10_10_10_2Float) + 1;
+    std::array<std::array<RenderTargetFormatEncoding, 8>, layouts> table {};
+    for (const auto& info : kRenderTargetLayouts) {
+        auto& row = table[static_cast<size_t>(info.layout)];
+        for (uint32_t type = 0; type < row.size(); ++type)
+            row[type] = EncodeRenderTarget(info, type);
+    }
+    return table;
+}();
+
+} // namespace
+
+RenderTargetFormatEncoding ResolveRenderTargetFormat(ChannelLayout layout, ChannelType type) {
+    const auto row = static_cast<size_t>(layout);
+    const auto column = static_cast<uint32_t>(type);
+    if (row >= kRenderTargetEncodings.size() || column >= kRenderTargetEncodings[0].size()) return {};
+    return kRenderTargetEncodings[row][column];
 }
 
 uint32_t NumBytesPerElement(BufferFormat format) {

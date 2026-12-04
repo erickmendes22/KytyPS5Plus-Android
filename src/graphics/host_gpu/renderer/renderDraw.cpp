@@ -2575,7 +2575,7 @@ GpuPipeline::Prefetch RenderExecutor::PrefetchDraw(CommandBuffer& buffer, bool i
 
 bool RenderExecutor::PrepareDrawRenderState(CommandBuffer& buffer, const DrawCallInfo& draw,
                                             uint32_t            render_target_slice_offset,
-	                                        DrawRenderState& state) {
+	                                        DrawRenderState& state, bool sample_lookup) {
 	const auto& shader_regs       = buffer.GetRegisters().GetShaderRegisters();
 	const auto  color_output_mask = DrawColorOutputMask(buffer.GetRegisters());
 	state.ps_active = buffer.GetShaders().GetPs().ps_regs.data_addr != 0 &&
@@ -2587,7 +2587,6 @@ bool RenderExecutor::PrepareDrawRenderState(CommandBuffer& buffer, const DrawCal
 	// Distinguish SRT/program preparation from render-target preparation
 	// without enabling per-command GPU timestamps or full profiling.
 	using LookupClock = std::chrono::steady_clock;
-	const bool sample_lookup = UfcPerf::SampleDrawPath();
 	const auto lookup_begin = sample_lookup ? LookupClock::now() : LookupClock::time_point{};
 	RefreshShaders(buffer, draw, color_output_mask, state);
 	const auto lookup_end = sample_lookup ? LookupClock::now() : LookupClock::time_point{};
@@ -6300,7 +6299,7 @@ void RenderExecutor::DrawIndex(uint64_t submit_id, CommandBuffer& buffer,
 	                        args.instance_count, args.first_instance};
 	auto& state = ReusableDrawRenderState();
 	const bool draw_ready = PrepareDrawRenderState(
-	    buffer, draw, args.render_target_slice_offset, state);
+	    buffer, draw, args.render_target_slice_offset, state, sample_draw);
 	const auto time2 = sample_draw ? DrawClock::now() : DrawClock::time_point {};
 	if (sample_draw) {
 		UfcPerf::Add(UfcPerf::Site::DrawPrepare, static_cast<uint64_t>(
