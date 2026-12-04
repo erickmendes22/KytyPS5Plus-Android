@@ -1,3 +1,4 @@
+#include "graphics/host_gpu/renderer/pipeline/lastSourceLookup.h"
 #include "graphics/host_gpu/renderer/gpuPipeline.h"
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
 #include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
@@ -1330,7 +1331,18 @@ struct PipelineCache::ProgramCache {
 		lookup_key.user_data_count = params.user_data_count;
 		lookup_key.code_size       = static_cast<uint32_t>(params.code.size());
 		BuildStageStaticKey(input_info, lookup_key.static_state);
-		auto                                         entry = programs.find(lookup_key);
+		static const bool ufc = [] {
+			const char* value = std::getenv("KYTY_UFC6_PERF");
+			return value && std::strcmp(value, "1") == 0;
+		}();
+		const auto lookup = [&]() -> decltype(programs)::value_type* {
+			if (ufc && (stage == ShaderType::Pixel || stage == ShaderType::Vertex)) {
+				return last_graphics_source[stage == ShaderType::Pixel].Find(programs, lookup_key);
+			}
+			const auto it = programs.find(lookup_key);
+			return it == programs.end() ? nullptr : &*it;
+		};
+		auto* entry = lookup();
 		ShaderRecompiler::IR::SrtRuntime             runtime {
 		    .user_data                  = user_data,
 		    .shader_base                = params.Base(),
@@ -1421,14 +1433,14 @@ struct PipelineCache::ProgramCache {
 		auto prewalk_reason = WalkFan::Outcome::Count;
 		if (auto* list = WalkFan::t_prewalk; list != nullptr) {
 			prewalk = list->Next(prewalk_reason);
-			if (prewalk && (entry == programs.end() || prewalk->entry != &entry->second ||
+			if (prewalk && (!entry || prewalk->entry != &entry->second ||
 			                prewalk->stage != static_cast<uint32_t>(stage))) {
 				prewalk_reason = WalkFan::Outcome::Mismatch;
 				prewalk.reset();
 			}
 			if (!prewalk) WalkFan::Count(prewalk_reason);
 		}
-		if (entry != programs.end()) {
+		if (entry != nullptr) {
 			auto& cached = entry->second;
 			Permutation* permutation = nullptr;
 			if (cached.call_source) {
@@ -1477,10 +1489,10 @@ struct PipelineCache::ProgramCache {
 		// Blocking time on this thread: a synchronous translation, or the pickup of a worker's.
 		std::optional<Common::PerfStats::ScopedStall> stall;
 		// Sources that call other code are linked through guest memory on this thread (below).
-		if (entry == programs.end() || !entry->second.call_source) {
+		if (!entry || !entry->second.call_source) {
 			const bool async = allow_async && workers.Async();
 			std::shared_ptr<TranslateJob> job;
-			if (entry == programs.end()) {
+			if (!entry) {
 				if (const auto pending = pending_programs.find(lookup_key); pending != pending_programs.end()) {
 					job = pending->second;
 					workers.Prioritize(job); // a disk cache warm-up job the game now needs
@@ -1490,9 +1502,9 @@ struct PipelineCache::ProgramCache {
 			}
 			if (!job) {
 				job = MakeJob(params, input_info, options, stage_name,
-				              entry == programs.end() ? nullptr : &entry->second.specialization,
+				              !entry ? nullptr : &entry->second.specialization,
 				              push_data_cursor);
-				if (entry == programs.end()) {
+				if (!entry) {
 					pending_programs.emplace(lookup_key, job);
 				} else {
 					entry->second.pending.push_back(job);
@@ -1506,7 +1518,7 @@ struct PipelineCache::ProgramCache {
 			if (!job->Done()) {
 				return {};
 			}
-			if (entry == programs.end()) {
+			if (!entry) {
 				pending_programs.erase(lookup_key);
 			} else {
 				std::erase(entry->second.pending, job);
@@ -1521,7 +1533,7 @@ struct PipelineCache::ProgramCache {
 				RecordProgram(lookup_key, *job);
 				{
 					const std::unique_lock lock(programs_mutex); // the front's SubmitWalk lookups
-					entry = programs.try_emplace(lookup_key, std::move(job->plan), nullptr).first;
+					entry = &*programs.try_emplace(lookup_key, std::move(job->plan), nullptr).first;
 				}
 				{
 					const Common::PerfStats::ScopedTranslatePhase phase(Common::PerfStats::TranslatePhase::Materialize);
@@ -1539,11 +1551,11 @@ struct PipelineCache::ProgramCache {
 		ShaderRecompiler::TranslateResult translated;
 		{
 			const Common::PerfStats::ScopedTranslatePhase phase(Common::PerfStats::TranslatePhase::Translate);
-			if (entry == programs.end()) source = ShaderRecompiler::PrepareShaderSource(params.code, options);
-			auto* current = entry == programs.end() ? &source : entry->second.call_source.get();
+			if (!entry) source = ShaderRecompiler::PrepareShaderSource(params.code, options);
+			auto* current = !entry ? &source : entry->second.call_source.get();
 			if (current != nullptr) {
 				if (current->call) {
-					if (entry == programs.end()) ShaderRecompiler::RefreshShaderSource(*current, runtime);
+					if (!entry) ShaderRecompiler::RefreshShaderSource(*current, runtime);
 					translated = ShaderRecompiler::TranslateProgram(current->linked->decoded, options);
 					translated.program.source_reads = current->reads;
 				} else {
@@ -1553,7 +1565,7 @@ struct PipelineCache::ProgramCache {
 				translated = ShaderRecompiler::TranslateProgram(params.code, options);
 			}
 		}
-		if (entry == programs.end()) {
+		if (!entry) {
 			auto retained = source.call ? std::make_unique<ShaderRecompiler::ShaderSource>(std::move(source)) : nullptr;
 			ShaderRecompiler::IR::ResourcePlan plan;
 			{
@@ -1562,7 +1574,7 @@ struct PipelineCache::ProgramCache {
 			}
 			{
 				const std::unique_lock lock(programs_mutex); // the front's SubmitWalk lookups
-				entry = programs.try_emplace(lookup_key, std::move(plan), std::move(retained)).first;
+				entry = &*programs.try_emplace(lookup_key, std::move(plan), std::move(retained)).first;
 			}
 			const Common::PerfStats::ScopedTranslatePhase phase(Common::PerfStats::TranslatePhase::Materialize);
 			EXIT_IF(!ShaderRecompiler::IR::MaterializeResources(
@@ -1873,6 +1885,7 @@ struct PipelineCache::ProgramCache {
 	std::unique_ptr<ShaderDiskCache>                            disk_cache;
 	std::unordered_set<ProgramKey, ProgramKeyHash>              recorded;
 	std::unordered_map<ProgramKey, SourceEntry, ProgramKeyHash> programs;
+	std::array<LastSourceLookup<decltype(programs)>, 2> last_graphics_source;
 	// KYTY_GPU_FAN: the front looks entries up (shared) while the recorder inserts (exclusive).
 	mutable std::shared_mutex                                   programs_mutex;
 	// Translations of sources without an entry yet, by the key they will get.
@@ -2415,7 +2428,9 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
     const HW::ShaderRegisters& sh, const HW::Context& context, const HW::UserConfig& user_config,
     std::span<const Prospero::ColorComponentMapping, 8> target_export_mapping, bool pixel_active,
     std::array<ShaderVertexInputInfo, 3>& vertex_info, ShaderPixelInputInfo& pixel_info,
-    const ShaderIndirectDrawInfo& indirect) {
+    const ShaderIndirectDrawInfo& indirect, bool sample) {
+	using Clock = std::chrono::steady_clock;
+	const auto begin = sample ? Clock::now() : Clock::time_point{};
 	const bool tess_active = user_config.GetPrimType() == Prospero::PrimitiveType::kPatch;
 	std::array<ShaderParams, 3> vertex_params;
 	vertex_info[0].mesh.emulated = false;
@@ -2582,6 +2597,7 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		    static_cast<float>(std::min(limits.maxViewportDimensions[1], 16384u)) * 0.5f;
 		clip.enabled = true;
 	}
+	const auto inputs_ready = sample ? Clock::now() : Clock::time_point{};
 	const auto first_cursor = [&] {
 		return mesh_emulated ? ShaderRecompiler::IR::PushData::MeshEmulationDrawDwordCount
 		                     : ShaderRecompiler::IR::PushData::GraphicsDrawDwords(
@@ -2669,6 +2685,11 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 			}
 		}
 		request();
+	}
+	if (sample) {
+		const auto end = Clock::now();
+		UfcPerf::Add(UfcPerf::Site::ShaderInputs, std::chrono::duration_cast<std::chrono::nanoseconds>(inputs_ready - begin).count());
+		UfcPerf::Add(UfcPerf::Site::ShaderPrograms, std::chrono::duration_cast<std::chrono::nanoseconds>(end - inputs_ready).count());
 	}
 	return result;
 }

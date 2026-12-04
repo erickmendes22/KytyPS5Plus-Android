@@ -155,7 +155,7 @@ public:
 	                    std::span<const Prospero::ColorComponentMapping, 8> target_export_mapping,
 	                    bool pixel_active, std::array<ShaderVertexInputInfo, 3>& vertex_info,
 	                    ShaderPixelInputInfo& pixel_info,
-	                    const ShaderIndirectDrawInfo& indirect = {});
+	                    const ShaderIndirectDrawInfo& indirect = {}, bool sample = false);
 	ShaderProgram GetComputeProgram(const HW::ComputeShaderInfo& regs,
 	                                const HW::ShaderRegisters&   sh,
 	                                ShaderComputeInputInfo&      input_info, bool* omitted_empty = nullptr,

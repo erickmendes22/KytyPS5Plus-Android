@@ -108,7 +108,8 @@ static ShaderMapEntry ShaderGetMappedData(uint64_t addr, const char* label) {
 	EXIT_IF(g_shader_map == nullptr);
 	static const bool fast = [] {
 	    const char* v = std::getenv("KYTY_DS_LOOKUP_FAST");
-	    return v && v[0] == '1' && v[1] == '\0';
+	    const char* ufc = std::getenv("KYTY_UFC6_PERF");
+	    return (v && std::strcmp(v, "1") == 0) || (ufc && std::strcmp(ufc, "1") == 0);
 	}();
 	// ShaderMapUserData publishes a new epoch under the registry lock.
 	// Cached copies are the same immutable metadata returned by the old

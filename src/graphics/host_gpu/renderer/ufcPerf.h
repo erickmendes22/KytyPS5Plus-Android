@@ -18,7 +18,7 @@ enum class Site : uint8_t {
     Pm4, GpuQueueBlocked, VkQueueSubmit, SubmitDrain, TimelineWait,
     Finish, DescriptorPrepare, DescriptorUpdate, GarbageCollect,
     DrawPrimitive, DrawPrepare, DrawExecute, Pm4ThreadCpu, DrawShaderLookup, DrawTargetLookup,
-    PriorityWait, WaitForSubmit, TrackerQuery, Count
+    PriorityWait, WaitForSubmit, TrackerQuery, ShaderInputs, ShaderPrograms, Count
 };
 [[nodiscard]] bool Enabled();
 void Add(Site site, uint64_t duration_ns);

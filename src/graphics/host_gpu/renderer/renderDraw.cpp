@@ -2462,7 +2462,7 @@ static bool ResolvePrimitiveRestart(const CommandBuffer& buffer,
 }
 
 static void RefreshShaders(CommandBuffer& buffer, const DrawCallInfo& draw,
-                           uint32_t color_output_mask, DrawRenderState& state) {
+                           uint32_t color_output_mask, DrawRenderState& state, bool sample = false) {
 	auto& ctx    = buffer.GetRegisters();
 	auto& sh_ctx = buffer.GetShaders();
 
@@ -2504,7 +2504,7 @@ static void RefreshShaders(CommandBuffer& buffer, const DrawCallInfo& draw,
 	state.programs = pipeline_cache.GetGraphicsPrograms(
 	    vertex_shader_info, pixel_shader_info, shader_regs, ctx, buffer.GetUserConfig(),
 	    target_export_mapping, state.ps_active, state.vertex_info, state.ps_input_info,
-	    state.indirect);
+	    state.indirect, sample);
 	if (state.programs.ready && Common::PerfStats::Enabled()) {
 		bool   dma   = false;
 		size_t bytes = 0;
@@ -2588,7 +2588,7 @@ bool RenderExecutor::PrepareDrawRenderState(CommandBuffer& buffer, const DrawCal
 	// without enabling per-command GPU timestamps or full profiling.
 	using LookupClock = std::chrono::steady_clock;
 	const auto lookup_begin = sample_lookup ? LookupClock::now() : LookupClock::time_point{};
-	RefreshShaders(buffer, draw, color_output_mask, state);
+	RefreshShaders(buffer, draw, color_output_mask, state, sample_lookup);
 	const auto lookup_end = sample_lookup ? LookupClock::now() : LookupClock::time_point{};
 	if (sample_lookup) UfcPerf::Add(UfcPerf::Site::DrawShaderLookup, static_cast<uint64_t>(
 	    std::chrono::duration_cast<std::chrono::nanoseconds>(lookup_end - lookup_begin).count()));
