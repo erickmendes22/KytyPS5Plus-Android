@@ -55,9 +55,33 @@ static void CheckColorMetadataFillProof() {
     Table t;
     t.RecordFill(UINT64_MAX-1,4,0xffffffff,1,1,2,3);
     assert(!t.Find(UINT64_MAX-1,4,1,2,3));
-    for(unsigned i=0;i<9;++i)t.RecordFill(0x10000+0x1000*i,0x1000,0xffffffff,1+i,1,2,3);
+    for(unsigned i=0;i<Table::Capacity;++i)t.RecordFill(0x10000+0x1000*i,0x1000,0xffffffff,1+i,1,2,3);
+    assert(t.Find(0x10000,0x1000,1,2,3));
+    t.RecordFill(0x10000+0x1000*Table::Capacity,0x1000,0xffffffff,100,1,2,3);
     assert(!t.Find(0x10000,0x1000,1,2,3));
-    assert(t.Find(0x18000,0x1000,1,2,3));
+    assert(t.Find(0x10000+0x1000*Table::Capacity,0x1000,1,2,3));
+    using namespace Libs::Graphics::ColorMetadataFillProof;
+    static_assert(CandidateRange(0x10000,0x6000));
+    static_assert(!CandidateRange(0x10001,0x6000));
+    static_assert(!CandidateRange(0x10000,0x11000));
+    static_assert(!CandidateRange(UINT64_MAX-4095,4096));
+    static_assert(Disjoint(0x10000,0x14000,0x4000));
+    static_assert(!Disjoint(0x10000,0x13000,0x4000));
+    static_assert(!Disjoint(UINT64_MAX-1,0x10000,4));
+    // Exact-copy propagation retains the original byte and new writer tick.
+    for (unsigned code=0;code<256;++code) {
+        Table p;
+        p.RecordFill(0x10000,0x2000,code*0x01010101u,7,1,2,3);
+        const auto* s=p.Find(0x10000,0x2000,1,2,3);
+        assert(s);
+        const auto word=uint32_t(s->code)*0x01010101u;
+        p.RecordFill(0x20000,0x2000,word,8,1,2,3);
+        const auto* d=p.Find(0x20000,0x2000,1,2,3);
+        assert(d && d->code==code && d->tick==8);
+        assert(!p.Find(0x20000,0x2000,1,3,3));
+        p.Invalidate(0x21000,4);
+        assert(!p.Find(0x20000,0x1000,1,2,3));
+    }
 }
 
 static void CheckAliasAndScan() {
@@ -71,6 +95,14 @@ static void CheckAliasAndScan() {
     assert(!AliasAllows(false,true,0,false,true,false,false,0));
     assert(!AliasAllows(false,true,0,true,false,false,true,19));
     assert(AliasAllows(true,false,20,false,false,false,false,0));
+    for(unsigned flags=0;flags<64;++flags)
+        for(uint64_t order=0;order<4;++order)
+            for(uint64_t alias_order=0;alias_order<4;++alias_order) {
+                const bool c=flags&1,d=flags&2,g=flags&4,ad=flags&8,p=flags&16,s=flags&32;
+                const bool need=NeedsAliasLayout(c,d,order,g,ad,p,alias_order);
+                assert(AliasAllows(c,d,order,g,ad,p,s,alias_order)==
+                       AliasAllows(c,d,order,g,ad,p,need&&s,alias_order));
+            }
     std::array<uint32_t,1024> words{};
     for(unsigned code=0;code<256;++code)for(unsigned mask=0;mask<64;++mask) {
         words.fill(code*0x01010101u);

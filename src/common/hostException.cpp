@@ -341,7 +341,9 @@ static void SignalHandler(int signal_number, siginfo_t* signal_info, void* nativ
     // FEX can repair the page, decode the instruction or apply guest address folding.
     if (signal_number == SIGSEGV) {
         Cpu::GuestCpu::GuestRegisters guest_regs {};
-        if (Cpu::GuestCpu::CaptureFaultingGuestRegisters(native_context, &guest_regs)) {
+        if (Cpu::GuestCpu::RouteGeneratedGuestSegv(native_context,
+                reinterpret_cast<uintptr_t>(signal_info->si_addr)) ||
+            Cpu::GuestCpu::CaptureFaultingGuestRegisters(native_context, &guest_regs)) {
             ChainToPrevious(signal_number, signal_info, native_context);
             return;
         }

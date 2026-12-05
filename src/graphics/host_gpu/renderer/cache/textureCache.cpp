@@ -1971,26 +1971,30 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
             for(auto other:owners)if(other!=id) {
                 const auto* alias=m_slot_images.try_get(other);
                 if(!alias || !alias->registered)continue;
-                const bool same=SameBacking(image.info,alias->info,true) && SameBacking(alias->info,image.info,true) &&
+                const bool alias_gpu=alias->IsGpuModified();
+                const bool alias_dirty=alias->IsCpuDirty()||alias->IsBufferModified();
+                const bool alias_partial=!alias->kept_gpu_layers.empty()||!alias->kept_unwatched.empty();
+                const bool needs_layout=GpuColorMetadataPolicy::NeedsAliasLayout(current,dirty,
+                    image.gpu_write_order,alias_gpu,alias_dirty,alias_partial,alias->gpu_write_order);
+                const bool same=needs_layout && SameBacking(image.info,alias->info,true) && SameBacking(alias->info,image.info,true) &&
                     image.info.mip_layout==alias->info.mip_layout &&
                     image.info.tiled_slice_stride==alias->info.tiled_slice_stride &&
                     image.info.linear_slice_stride==alias->info.linear_slice_stride &&
                     image.info.metadata.compression==alias->info.metadata.compression &&
                     !alias->depth_id && !alias->info.IsDepth() && !alias->info.HasStencil();
                 if(!GpuColorMetadataPolicy::AliasAllows(current,dirty,image.gpu_write_order,
-                    alias->IsGpuModified(),alias->IsCpuDirty()||alias->IsBufferModified(),
-                    !alias->kept_gpu_layers.empty()||!alias->kept_unwatched.empty(),
-                    same,alias->gpu_write_order)) {
+                    alias_gpu,alias_dirty,alias_partial,same,alias->gpu_write_order)) {
                     conflict=true;
                     static thread_local uint64_t alias_reports=0;
                     const auto n=++alias_reports;
                     if(n<=8 || (n&(n-1))==0)
                         Log::WriteToConsoleAndLog(fmt::format(
-                            "[UFC6_COLOR_ALIAS] count={} selected={:x}+{} alias={:x}+{} selected_writer={} alias_writer={} selected_gpu={} alias_gpu={} selected_dirty={} alias_dirty={} same_layout={} selected_format={} alias_format={}\n",
+                            "[UFC6_COLOR_ALIAS] count={} selected={:x}+{} alias={:x}+{} selected_writer={} alias_writer={} selected_gpu={} alias_gpu={} selected_dirty={} alias_dirty={} layout_checked={} same_layout={} selected_format={} alias_format={}\n",
                             n,image.info.data.address,image.info.data.size,alias->info.data.address,alias->info.data.size,
                             image.gpu_write_order,alias->gpu_write_order,image.IsGpuModified(),alias->IsGpuModified(),
-                            dirty,alias->IsCpuDirty()||alias->IsBufferModified(),same,
+                            dirty,alias_dirty,needs_layout,same,
                             static_cast<uint32_t>(image.backing.format),static_cast<uint32_t>(alias->backing.format)));
+                    break; // one authoritative conflict is enough to refuse
                 }
             }
             const bool owner_ok=!conflict && image.kept_gpu_layers.empty() && image.kept_unwatched.empty();

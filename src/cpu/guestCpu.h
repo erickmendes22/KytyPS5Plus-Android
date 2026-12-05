@@ -90,6 +90,10 @@ bool CaptureTrappedGuestRegisters(GuestRegisters* out);
 // true. Returns false for a fault in host code or on a thread the translator does not run.
 bool CaptureFaultingGuestRegisters(void* host_signal_context, GuestRegisters* out);
 
+// The dispatcher deliberately faults to report a synchronous x86 exception.
+// Recognize this separately from ordinary native or translated-memory faults.
+bool RouteGeneratedGuestSegv(void* host_signal_context, uintptr_t fault_address);
+
 // Finishes the trapped import in another guest context: when the thunk returns, guest execution
 // continues at regs.rip with RSP = regs.rsp and the other integer registers taken from regs, except
 // RAX, which still receives the thunk's return value. fs_base is ignored. The host stack is not

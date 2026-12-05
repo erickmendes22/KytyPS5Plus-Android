@@ -2732,7 +2732,10 @@ void BufferCache::FillBuffer(uint64_t vaddr, uint64_t size, uint32_t value, bool
 	auto [dst, dst_offset] = ObtainBuffer(vaddr, size, true, true);
 	dst->Fill(dst_offset, size, value);
     // A real recorded uniform GPU fill, not an assumed clear or stale backing.
-    if (UfcColorProofEnabled() && UfcMetadataSerialOwner() && m_texture_cache.IsColorMetadataRange(vaddr,size)) {
+    if (UfcColorProofEnabled() && UfcMetadataSerialOwner() &&
+        value==uint32_t(static_cast<uint8_t>(value))*0x01010101u &&
+        (ColorMetadataFillProof::CandidateRange(vaddr,size) ||
+         m_texture_cache.IsColorMetadataRange(vaddr,size))) {
         ExactSmallProducer::MappingStamp stamp{};
         if (LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) && stamp.Valid())
             m_color_metadata_fills.RecordFill(vaddr,size,value,m_scheduler.CurrentTick(),stamp.backing,
@@ -2790,7 +2793,39 @@ void BufferCache::CopyBuffer(uint64_t dst_vaddr, uint64_t src_vaddr, uint64_t si
 	                                    : std::pair {&m_gds_buffer, src_vaddr};
 	auto [dst, dst_offset] = dst_memory ? ObtainBuffer(dst_vaddr, size, true, true, dst_id)
 	                                    : std::pair {&m_gds_buffer, dst_vaddr};
+    // A native DMA copy can preserve a certified uniform byte producer.
+    // Do not infer uniformity from the first byte, and never replace the
+    // actual copy or its barriers. Both buffers have now been acquired.
+    const auto folded_src=Kernel::AddressFold::Fold(src_vaddr);
+    const auto folded_dst=Kernel::AddressFold::Fold(dst_vaddr);
+    uint8_t copied_code=0;
+    ExactSmallProducer::MappingStamp copy_stamp{},copy_after{};
+    bool copy_proven=false;
+    if(src_memory && dst_memory && m_color_metadata_fills.active &&
+       UfcColorProofEnabled() && UfcMetadataSerialOwner() &&
+       ColorMetadataFillProof::CandidateRange(folded_dst,size) &&
+       ColorMetadataFillProof::Disjoint(folded_src,folded_dst,size)) {
+        const auto matches=[&](uint64_t address,const Buffer* buffer,uint64_t offset) {
+            const auto* owner=m_page_table.Find(address>>PageTable::kPageBits);
+            return owner && *owner && !IsBufferInvalid(*owner) &&
+                &m_slot_buffers[*owner]==buffer &&
+                buffer->IsInBounds(address,size) && buffer->Offset(address)==offset;
+        };
+        copy_proven=matches(folded_src,src,src_offset) && matches(folded_dst,dst,dst_offset) &&
+            LibKernel::Memory::GetShaderResourceMappingStamp(copy_stamp.backing,copy_stamp.virtual_mapping) &&
+            copy_stamp.Valid() && TryKnownColorMetadataByte(folded_src,size,copied_code);
+    }
 	dst->CopyFrom(command, *src, src_offset, dst_offset, size);
+    if(copy_proven &&
+       LibKernel::Memory::GetShaderResourceMappingStamp(copy_after.backing,copy_after.virtual_mapping) &&
+       copy_stamp==copy_after) {
+        m_color_metadata_fills.RecordFill(folded_dst,size,uint32_t(copied_code)*0x01010101u,
+            m_scheduler.CurrentTick(),copy_stamp.backing,copy_stamp.virtual_mapping,m_unregister_epoch);
+        static thread_local uint64_t copies=0;
+        const auto n=++copies;
+        if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+            "[UFC6_COLOR_PROOF_COPY] count={} bytes={} code={}\n",n,size,copied_code));
+    }
 	if(ds_capture)IndirectWitnessTransfer(src_memory?"dma_copy_gpu":"gds_copy_gpu","after",dst_vaddr,src_memory?src_vaddr:0,size);
 }
 

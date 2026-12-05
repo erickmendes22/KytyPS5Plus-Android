@@ -23,6 +23,14 @@ constexpr bool AliasAllows(bool selected_current,bool selected_dirty,uint64_t se
     }
     return selected_current || same_layout;
 }
+// Avoid comparing full image layout when the ownership flags and order
+// alone determine the result. Passing false for an unneeded layout is exact.
+constexpr bool NeedsAliasLayout(bool current,bool dirty,uint64_t order,
+                                bool gpu,bool alias_dirty,bool partial,uint64_t alias_order) {
+    if(partial)return false;
+    if(!gpu)return !current;
+    return current && !dirty && !alias_dirty && order && alias_order && order>alias_order;
+}
 inline constexpr std::array<uint8_t,6> Codes{0,0x10,0x20,0x40,0x80,0xc0};
 // CPU reference for gpu_metadata_scan.comp: the real GPU output is conditional
 // on every word matching its first byte and the host decoder accepting that code.

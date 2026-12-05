@@ -11,6 +11,17 @@
 #include <unistd.h>
 #endif
 namespace Cpu::DecodeDiagnostics {
+// FEX's pinned dispatcher emits MOV W1,#0; LDR X1,[X1] immediately
+// before ThreadPauseHandlerAddressSpillSRA. Require the actual dispatcher
+// interval and pending synchronous guest fault, not just matching bytes.
+constexpr bool GeneratedSegv(uint64_t address, uint64_t pc, uint64_t entry, uint64_t end,
+                             uint64_t begin, uint64_t limit, bool pending, unsigned signal,
+                             uint32_t previous, uint32_t instruction, uint64_t x1) {
+    return !address && !x1 && pending && signal == 11 && begin &&
+           entry >= begin && end <= limit && entry < end && end - entry >= 8 &&
+           pc == end - 4 && pc >= entry + 4 &&
+           previous == 0x52800001u && instruction == 0xf9400021u;
+}
 inline bool AddressFromMessage(const char* message, uint64_t& address) {
     constexpr const char* marker = " instruction in entry block: ";
     const char* start = std::strstr(message, marker);

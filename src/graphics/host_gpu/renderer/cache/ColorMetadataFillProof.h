@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <bit>
 #include <cstdint>
 
 namespace Libs::Graphics::ColorMetadataFillProof {
@@ -10,18 +11,32 @@ struct Record {
         return bytes && size && address >= begin && size <= bytes && address - begin <= bytes - size;
     }
 };
+// Metadata ranges are often filled before the first image descriptor discovers
+// them. Track only bounded, page-aligned uniform producers; admission still
+// requires current mapping, ownership, pending operations and exact writer.
+constexpr bool CandidateRange(uint64_t address, uint64_t bytes) {
+    return address && bytes && bytes <= 65536 && !(address & 4095u) &&
+           !(bytes & 4095u) && bytes <= UINT64_MAX-address;
+}
+constexpr bool Disjoint(uint64_t a,uint64_t b,uint64_t bytes) {
+    return bytes && bytes <= UINT64_MAX-a && bytes <= UINT64_MAX-b &&
+           (a+bytes <= b || b+bytes <= a);
+}
 struct Table {
-    std::array<Record, 8> records{};
-    unsigned next = 0, active = 0;
+    static constexpr unsigned Capacity = 32;
+    std::array<Record, Capacity> records{};
+    unsigned next = 0;
+    uint32_t active = 0;
     constexpr void Invalidate(uint64_t address, uint64_t size) {
         if (!active) return;
         if (!size || size > UINT64_MAX - address) {
             active=0; return;
         }
-        for (unsigned i=0; i<records.size(); ++i) {
+        for (uint32_t bits=active; bits; bits &= bits-1) {
+            const auto i=std::countr_zero(bits);
             const auto& r=records[i];
-            if ((active & (1u<<i)) && address < r.begin+r.bytes && r.begin < address+size)
-                active &= ~(1u<<i);
+            if (address < r.begin+r.bytes && r.begin < address+size)
+                active &= ~(uint32_t{1}<<i);
         }
     }
     constexpr void RecordFill(uint64_t address, uint64_t size, uint32_t word, uint64_t tick,
@@ -37,9 +52,9 @@ struct Table {
     constexpr const Record* Find(uint64_t address, uint64_t size, uint64_t backing,
                                  uint64_t mapping, uint64_t owner) const {
         if (!active) return nullptr;
-        for (unsigned i=0; i<records.size(); ++i) {
-            const auto& r=records[i];
-            if ((active & (1u<<i)) && r.Contains(address,size) &&
+        for (uint32_t bits=active; bits; bits &= bits-1) {
+            const auto& r=records[std::countr_zero(bits)];
+            if (r.Contains(address,size) &&
                 r.backing==backing && r.mapping==mapping && r.owner==owner) return &r;
         }
         return nullptr;

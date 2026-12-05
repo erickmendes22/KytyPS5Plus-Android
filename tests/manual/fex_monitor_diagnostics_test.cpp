@@ -8,6 +8,17 @@
 #include <sys/mman.h>
 int main() {
     using namespace Cpu::DecodeDiagnostics;
+    constexpr uint64_t begin = 0x1000, entry = 0x1400, end = 0x14d0, limit = 0x2000;
+    constexpr uint32_t mov = 0x52800001, ldr = 0xf9400021;
+    static_assert(GeneratedSegv(0,end-4,entry,end,begin,limit,true,11,mov,ldr,0));
+    static_assert(!GeneratedSegv(1,end-4,entry,end,begin,limit,true,11,mov,ldr,0));
+    static_assert(!GeneratedSegv(0,end-8,entry,end,begin,limit,true,11,mov,ldr,0));
+    static_assert(!GeneratedSegv(0,end-4,entry,end,begin,limit,false,11,mov,ldr,0));
+    static_assert(!GeneratedSegv(0,end-4,entry,end,begin,limit,true,4,mov,ldr,0));
+    static_assert(!GeneratedSegv(0,end-4,entry,end,begin,limit,true,11,mov,ldr,1));
+    static_assert(!GeneratedSegv(0,end-4,entry,end,begin,limit,true,11,mov,0,0));
+    static_assert(!GeneratedSegv(0,end-4,entry,end,entry+1,limit,true,11,mov,ldr,0));
+    static_assert(!GeneratedSegv(0,end-4,entry,end,begin,end-1,true,11,mov,ldr,0));
     uint64_t address = 0;
     assert(AddressFromMessage("Invalid instruction in entry block: 900041127", address));
     assert(address == 0x900041127ull);

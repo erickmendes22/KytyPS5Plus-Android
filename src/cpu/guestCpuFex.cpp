@@ -649,6 +649,58 @@ bool CaptureFaultingGuestRegisters(void* host_signal_context, GuestRegisters* ou
 	return true;
 }
 
+bool RouteGeneratedGuestSegv(void* context, uintptr_t address) {
+    if (address || !context || !t_attached.state || !t_attached.state->Thread ||
+        !g_runtime.signals) return false;
+    auto* frame = t_attached.state->Thread->CurrentFrame;
+    if (!frame) return false;
+    const auto& cfg = g_runtime.signals->GetConfig();
+    const auto& fault = frame->SynchronousFaultData;
+    const auto pc = FEX::ArchHelpers::Context::GetPc(context);
+    const auto entry = frame->Pointers.GuestSignal_SIGSEGV;
+    const auto end = cfg.ThreadPauseHandlerAddressSpillSRA;
+    if (!fault.FaultToTopAndGeneratedException || !cfg.DispatcherBegin ||
+        entry < cfg.DispatcherBegin || end > cfg.DispatcherEnd ||
+        entry >= end || end - entry < 8 || pc != end - 4) return false;
+    const int saved_errno = errno;
+    std::array<uint32_t, 2> op{};
+    const auto read = Cpu::DecodeDiagnostics::ReadSelf(pc - 4, op.data(), sizeof(op));
+    const bool match = read == sizeof(op) && Cpu::DecodeDiagnostics::GeneratedSegv(
+        address, pc, entry, end, cfg.DispatcherBegin, cfg.DispatcherEnd,
+        fault.FaultToTopAndGeneratedException, static_cast<unsigned>(fault.Signal),
+        op[0], op[1], FEX::ArchHelpers::Context::GetArmReg(context, 1));
+    if (match) {
+        // Registers have already been spilled. Do not reconstruct them from
+        // the host context or suppress the architectural exception.
+        const auto& s = frame->State;
+        std::array<unsigned char, 32> code{};
+        const auto n = Cpu::DecodeDiagnostics::ReadSelf(Kernel::AddressFold::Fold(s.rip),
+                                                       code.data(), code.size());
+        char hex[65]{};
+        constexpr char digits[] = "0123456789abcdef";
+        for (size_t i = 0; i < n && i < code.size(); ++i) {
+            hex[2*i] = digits[code[i] >> 4];
+            hex[2*i+1] = digits[code[i] & 15];
+        }
+        char line[512]{};
+        const int len = std::snprintf(line, sizeof(line),
+            "[FEX_GUEST_EXCEPTION] rip=%016llx trap=%u signal=%u code=%d error=%u "
+            "rax=%016llx rsp=%016llx rbp=%016llx rdi=%016llx rsi=%016llx readable=%zu bytes=%s\n",
+            static_cast<unsigned long long>(s.rip), static_cast<unsigned>(fault.TrapNo),
+            static_cast<unsigned>(fault.Signal), static_cast<int>(fault.si_code),
+            static_cast<unsigned>(fault.err_code),
+            static_cast<unsigned long long>(s.gregs[GuestRegisters::kRax]),
+            static_cast<unsigned long long>(s.gregs[GuestRegisters::kRsp]),
+            static_cast<unsigned long long>(s.gregs[GuestRegisters::kRbp]),
+            static_cast<unsigned long long>(s.gregs[GuestRegisters::kRdi]),
+            static_cast<unsigned long long>(s.gregs[GuestRegisters::kRsi]), n, hex);
+        if (len > 0) (void)::write(STDERR_FILENO, line,
+            std::min<size_t>(static_cast<size_t>(len), sizeof(line)-1));
+    }
+    errno = saved_errno;
+    return match;
+}
+
 void RegisterHostFaultHandler(HostFaultHandler handler) {
 	Cpu::DemonsGuestWriteHistory::Init();
 	if (!Init()) {

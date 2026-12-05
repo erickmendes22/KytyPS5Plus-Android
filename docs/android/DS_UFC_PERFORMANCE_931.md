@@ -17,3 +17,35 @@ User confirms lateral SLC hiding is the only visible effect in the previous buil
 - UFC, controles opcionais noslc e noreferee: além da alteração visual existente, dois sites por grupo na cópia/atribuição de UfcTransformSpaceSettings forçam RigamateInGameOnSidelines (+0x41) ou RigamateInGameOnReferee (+0x3c) a false, respectivamente, sem alterar campos de lutadores ou replay. SELF fornecido (SHA256 538d8cf0e03e17bb24454f128d6a0e960bd334ef38a75a1fa6e426e31a9ecf32), segmento executável VA 0/file 0x401d0; quatro assinaturas únicas no arquivo, coordenada loader VA+0x3c1d0. MOV imediato preserva flags, instruções de store e tamanho. Defaults do construtor já são false; o consumidor real e valor vivo podem continuar iguais. Não afirmar que toda IA/animação ou arbitragem foi desativada. Os presets mantêm as regras e são independentes; validação combinada exige grupos completos, contagem correta, título, versão e todos os bytes originais. Testar jogo com e sem controles, não exigir resultado em aparelho antes da entrega. Comparadores locais e CI não certificam ganho de FPS.
 
 Local x86-64 execution check on 2026-12-05: all four unique signatures verified against the complete SELF SHA256. Executed isolated original/patched MOVZX/MOV + byte store with all 256 source byte values per variant/site: 2,048 cases, flags and every other destination byte unchanged. This certifies only the field copy; live actor job reduction remains unproven. Run #970 stopped in the focused test at a signed/unsigned comparison under -Werror; corrected assertion type without weakening tests.
+
+### #972 follow-up — UFC6 and Astro (2026-12-05)
+
+Evidence: diagnostics 081938 (UFC) and 082548 (Astro). UFC final 30 windows:
+306 flips/30.10393 s, 10.1648 FPS, 98.36 ms/flip. #969 comparison:
+283/30.132022 s, 9.392 FPS, 106.47 ms/flip. PM4 effective CPU 70.16 -> 62.59,
+metadata wait 25.83 -> 21.85 ms/flip, read fault 4.01 -> 2.33,
+write fault 0.36 -> 3.14; work 5013 -> 4781/flip. Not a matched replay:
+no individual rig-patch attribution or projected FPS guarantee.
+The sampled refused aliases include real incompatible layouts and newer writers;
+retain the ownership checks. Stop at the first decisive conflict and skip
+layout comparisons when flags/order alone decide the same result. Retain up to
+32 actual uniform GPU fill certificates, including aligned 4–64 KiB native
+fills before descriptor discovery; propagate only an exact current uniform
+certificate through a disjoint native DMA copy with matching buffer owners,
+offsets and mapping generation. Preserve actual copy and barriers, as well as
+all existing consumer-side writer/mapping/ownership checks. Measure real
+certified hits and metadata wait; no new DS causal cut or DS policy change.
+
+Astro: both Turnip v32 and v39 patched logs fault at null in ProductNextLoad_ATQT
+with identical ARM64 dispatcher instructions 52800001 f9400021. FEX pinned
+5285020de0b30dbdae7b44d0d83541af2d13d002 Dispatcher.cpp deliberately emits
+this sequence for generated SIGSEGV after spilling guest registers, before
+ThreadPauseHandlerAddressSpillSRA. Kyty's ARM64 host exception wrapper
+previously only recognized translated code-buffer PCs. Route the exact
+dispatcher fault (pending synchronous exception, exact interval/PC/opcodes
+and x1=0) to the saved FEX handler; preserve real guest RIP, trap, error and
+registers in a bounded diagnostic. Do not advance guest RIP or ignore the
+exception. This fixes proven signal misclassification, not yet the underlying
+guest exception: no guest RIP/opcode was available in either uploaded trace.
+A device run is needed to establish whether correct delivery resolves the
+crash, or to identify the remaining guest fault from FEX_GUEST_EXCEPTION.
