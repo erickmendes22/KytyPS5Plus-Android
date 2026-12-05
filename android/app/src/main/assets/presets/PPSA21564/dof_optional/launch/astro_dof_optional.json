@@ -1,0 +1,19 @@
+{
+  "id": "PPSA21564",
+  "version": "01.007.000",
+  "process": "eboot.bin",
+  "name": "Reduzir profundidade de campo",
+  "mods": [
+    {
+      "name": "Disable configured dofEnable boolean",
+      "enabled": true,
+      "memory": [
+        {
+          "offset": "0x117a627",
+          "off": "0fb600888314010000",
+          "on": "31c090888314010000"
+        }
+      ]
+    }
+  ]
+}

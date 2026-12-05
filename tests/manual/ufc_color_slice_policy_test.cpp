@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/renderer/cache/GpuColorMetadataPolicy.h"
 #include "graphics/host_gpu/renderer/MeasuredIndirectRead.h"
+#include "graphics/host_gpu/renderer/ProvenPublication.h"
 #include "graphics/host_gpu/renderer/cache/ColorMetadataFillProof.h"
 #include <cassert>
 #include <cstdio>
@@ -13,7 +14,12 @@ static void TestMeasuredReadbackPolicies() {
     assert(D::Target(0x16,0x503037057cade3dfull,0x20fa6b890ull,4));
     assert(D::Target(0x16,0x873eb8affbd8bf12ull,0x207b22960ull,4));
     assert(!D::Target(0x15,0x503037057cade3dfull,0x20fa6b890ull,4));
-    assert(!D::Target(0x16,0x503037057cade3dfull,0x207b22960ull,4));
+    assert(D::Target(0x16,0x503037057cade3dfull,0x20fa6bc50ull,4));
+    assert(D::Target(0x16,0x873eb8affbd8bf12ull,0x207b262d0ull,4));
+    assert(!D::Target(0x16,0x1234ull,0x207b22960ull,4));
+    assert(!D::Target(0x16,0x503037057cade3dfull,0,4));
+    assert(!D::Target(0x16,0x503037057cade3dfull,0x207b22961ull,4));
+    assert(!D::Target(0x16,0x503037057cade3dfull,UINT64_MAX-3,4));
     assert(!D::Target(0x16,0x503037057cade3dfull,0x20fa6b890ull,12));
     unsigned scenarios=0, accepted=0;
     for(uint64_t current=1;current<=20;++current)
@@ -79,7 +85,49 @@ static void TestMeasuredReadbackPolicies() {
     assert(G::NoClearWordOffsets(5)[0]==UINT64_MAX);
     std::printf("DS closed read: %u cases, %u accepted; UFC: %u word cases, 200000 slices, %u resolved, zero false no-clear\n",scenarios,accepted,word_cases,resolved);
 }
+static void TestProvenPublication() {
+    using namespace ProvenPublication;
+    uint64_t cases=0;
+    for(uint64_t p:{4096ull,16384ull,65536ull})
+    for(uint64_t a=0;a<20;++a)
+    for(uint64_t b=0;b<20;++b)
+    for(uint64_t delta:{0ull,1ull,4ull}) {
+        auto address=a*p+delta, bytes=b*p+delta;
+        assert(WholePages(address,bytes,p,65536)==(a>0&&b>0&&delta==0&&bytes<=65536));++cases;
+    }
+    assert(!WholePages(UINT64_MAX-4095,4096,4096,65536));
+    assert(!WholePages(4096,4096,0,65536));
+    std::mt19937 rng(983);
+    unsigned accepted=0;
+    for(unsigned n=0;n<100000;++n){
+        PageBatch<8> batch{{},0x100000,4096};
+        std::array<uint8_t,4096> expected{}, actual{};
+        unsigned count=rng()%13;
+        bool valid=count>0&&count<=8;
+        uint64_t last=0;
+        for(unsigned i=0;i<count;++i){
+            uint64_t start=last+rng()%96, end=start+1+rng()%512;
+            if(n%17==0&&i==1)start=last-1;
+            if(n%23==0&&i==0)end=0;
+            if(n%31==0&&i==1)end=4097;
+            if(end<=start||start<last||end>4096)valid=false;
+            if(valid)std::fill(expected.begin()+start,expected.begin()+end,uint8_t{1});
+            batch.Add(0x100000+start,0x100000+end);
+            last=end;
+        }
+        assert(batch.Complete()==valid);
+        if(valid){
+            ++accepted;uint64_t offset=0;
+            for(size_t i=0;i<batch.count;++i){auto s=batch.spans[i];assert(s.offset==offset);offset+=s.bytes;
+                std::fill_n(actual.begin()+s.address-batch.begin,s.bytes,uint8_t{1});}
+            assert(actual==expected&&offset==batch.used);
+        }
+    }
+    std::printf("%llu page geometry cases, 100000 dirty interval sets, %u admitted, zero mismatches\n",
+                (unsigned long long)cases,accepted);
+}
 int main() {
+    TestProvenPublication();
     TestMeasuredReadbackPolicies();
     using G=GpuColorMetadataPolicy::SliceDecision;
     using GpuColorMetadataPolicy::ClassifySlice;

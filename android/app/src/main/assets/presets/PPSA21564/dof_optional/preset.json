@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "dof_optional",
+  "name": "Reduzir profundidade de campo",
+  "description": "Opcional: desativa o DOF quando dofEnable é lido da configuração. Pode reduzir o desfoque cinematográfico, sem alterar resolução; não força outros efeitos a desligar.",
+  "launch": {
+    "gamePatch": "astro_dof_optional.json"
+  }
+}

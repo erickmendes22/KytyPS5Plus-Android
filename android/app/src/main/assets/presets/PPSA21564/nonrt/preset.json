@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "id": "nonrt",
-  "name": "no-rt",
-  "description": "",
+  "name": "No-RT (iluminação tiled)",
+  "description": "Mantém a seleção original do renderer tiled e desativa GI/RT pela opção nativa. Alternativa ao caminho não tiled que deixava o chão amarelo; validação visual pendente.",
   "launch": {
     "gamePatch": "astro_nonrt.json",
     "playgoHack": true

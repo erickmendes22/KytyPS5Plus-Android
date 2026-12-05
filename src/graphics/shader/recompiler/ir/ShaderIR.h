@@ -940,6 +940,7 @@ struct ResourcePlan {
 	};
 	// Indexed by SRT slot; populated only for exact scalar address reads.
 	std::vector<DirectAddressRead>       srt_direct_reads;
+    std::vector<uint32_t>                srt_direct_value_slots;
 	// A direct V# for the only guest-visible write target in a compute plan.
 	uint32_t                            sole_write_buffer = UINT32_MAX;
 	DirectAddressRead                   sole_write_descriptor;

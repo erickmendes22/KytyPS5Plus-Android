@@ -217,7 +217,11 @@ public:
 	void PublishWalkView(WalkReader::ViewPublisher& publisher) const;
 	[[nodiscard]] bool IsRegionCpuModified(uint64_t vaddr, uint64_t size);
 	[[nodiscard]] bool IsRegionGpuModified(uint64_t vaddr, uint64_t size);
-    [[nodiscard]] bool TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, uint8_t& code);
+    [[nodiscard]] bool TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, uint8_t& code,
+                                                  bool legacy_buffer_only=false);
+    void RecordComputeColorZero(uint64_t address,uint64_t bytes,vk::Buffer bound,uint64_t offset);
+    [[nodiscard]] bool TryExpandCertifiedColorZero(uint64_t address,uint64_t bytes);
+    [[nodiscard]] bool TryPublishExactGuestWriteFault(uint64_t address,uint64_t bytes);
     [[nodiscard]] bool TryReadCleanColorMetadataByte(uint64_t address, uint8_t& code);
     [[nodiscard]] bool TryReadCleanColorMetadataWord(uint64_t address,uint32_t& word);
     [[nodiscard]] bool TryReadMeasuredIndirectSrt(uint64_t address,void* data,uint64_t bytes);

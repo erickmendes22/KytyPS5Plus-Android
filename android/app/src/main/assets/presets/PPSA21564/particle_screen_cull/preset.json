@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "particle_screen_cull",
+  "name": "Culling de partículas pequenas",
+  "description": "Experimental: ativa o valor inicial de EnableParticleScreenRatioCulling. Mantém os efeitos e a resolução; configurações carregadas depois podem substituir o valor.",
+  "launch": {
+    "gamePatch": "astro_particle_cull.json"
+  }
+}

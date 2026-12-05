@@ -7457,6 +7457,35 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 	buffer.MarkGpu("cs", program.shader_hash);
 	RetagDsRecordedComputeWrites(m_context, bindings, ds_preparation_tick);
 	RememberDsBufferProducers(m_context, bindings, false, submit_id);
+    // Keep executing the original shader. A complete uniform store may
+    // subsequently certify a real metadata clear without a GPU wait.
+    if(m_context.GetBufferCache().CanResolveGpuColorMetadata() &&
+       !descriptor_dispatch.buffer && !use_thread_dimensions && program.info.group_pack<=1 &&
+       resources.specialization_reads.empty() && !program.info.bda_writes &&
+       !program.info.uses_dma && !program.bindings.segmented_buffers &&
+       program.info.images.empty() && program.info.buffers.size()==1 &&
+       resources.uniform_fill.resource==0) {
+        const auto& resource=program.info.buffers[0];
+        ShaderBufferResource descriptor{};
+        uint32_t value=0;
+        uint64_t bytes=0;
+        const auto slot=resource.descriptor_index;
+        if(resource.written && !resource.atomic && !resource.read &&
+           resource.image_alias==ShaderRecompiler::IR::BufferResource::NoImageAlias &&
+           resource.chunk_count==1 && slot<bindings.buffers.size() &&
+           ResolveComputeBufferFill(input_info,thread_group_x,thread_group_y,thread_group_z,
+                                    mode,descriptor,value,bytes) && value==0) {
+            const auto& bound=bindings.buffers[slot];
+            const auto word=program.bindings.memory_offset_dword+slot/4;
+            if(word<bindings.shader_data.size()) {
+                const uint64_t adjustment=(bindings.shader_data[word]>>((slot%4)*8))&255u;
+                if(bound.buffer && bound.range!=VK_WHOLE_SIZE && adjustment<=bound.range &&
+                   bytes<=bound.range-adjustment && adjustment<=UINT64_MAX-bound.offset)
+                    m_context.GetBufferCache().RecordComputeColorZero(descriptor.Base48(),bytes,
+                        bound.buffer,bound.offset+adjustment);
+            }
+        }
+    }
     if(exact_small_producer && !use_thread_dimensions)
         ArmDsExactSamplerProducer(m_context,bindings,input_info,thread_group_x,thread_group_y,thread_group_z);
 

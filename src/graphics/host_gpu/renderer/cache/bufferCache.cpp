@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
 #include "graphics/host_gpu/renderer/MeasuredIndirectRead.h"
+#include "graphics/host_gpu/renderer/ProvenPublication.h"
 #include "graphics/host_gpu/renderer/demonsNativeBufferClear.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/shader/demonsV4LightTrace.h"
@@ -1199,7 +1200,8 @@ bool BufferCache::ColorMetadataNeedsReadback(uint64_t guest,uint64_t bytes) {
         m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) ||
         m_texture_cache.HasCachedImageOverlap(address,bytes);
 }
-bool BufferCache::TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, uint8_t& code) {
+bool BufferCache::TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, uint8_t& code,
+                                             bool legacy_buffer_only) {
     if (!m_color_metadata_fills.active || !UfcColorProofEnabled() || !UfcMetadataSerialOwner() || !m_scheduler.Active() ||
         m_scheduler.Current().IsInvalid() || !bytes || bytes>UINT64_MAX-address) return false;
     uint64_t folded=0;
@@ -1217,7 +1219,7 @@ bool BufferCache::TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, ui
     if (!record || !LibKernel::Memory::IsMappedRange(address,bytes) ||
         HasPendingBackingPublication(address,bytes) || m_scheduler.HasOutstandingPriorityOperations() ||
         IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes) ||
-        m_texture_cache.HasCachedImageOverlap(address,bytes)) return false;
+        (!legacy_buffer_only && m_texture_cache.HasCachedImageOverlap(address,bytes))) return false;
     uint8_t value=0;
     if (record->Contains(address,bytes)) {
         if(!HasExactProducerWriter(address,bytes,record->tick))return false;
@@ -1227,6 +1229,62 @@ bool BufferCache::TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, ui
     if (!LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) ||
         !(stamp==after)) return false;
     code=value;
+    return true;
+}
+
+// Record only an executed, statically proven complete zero fill of the actual
+// native binding. A possible image alias is NOT made authoritative by this.
+void BufferCache::RecordComputeColorZero(uint64_t guest,uint64_t bytes,vk::Buffer bound,uint64_t offset) {
+    uint64_t address=0;
+    if(!CanResolveGpuColorMetadata() || GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr ||
+       !Kernel::AddressFold::FoldSpan(guest,bytes,&address) ||
+       !ProvenPublication::WholePages(address,bytes,TRACKER_PAGE_SIZE,65536) ||
+       !m_texture_cache.IsColorMetadataRange(address,bytes) ||
+       !LibKernel::Memory::IsMappedRange(address,bytes) ||
+       IsRegionCpuModified(address,bytes) || HasPendingBackingPublication(address,bytes) ||
+       m_scheduler.HasOutstandingPriorityOperations())return;
+    const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
+    if(!id || !*id || IsBufferInvalid(*id))return;
+    auto& owner=m_slot_buffers[*id];
+    const auto tick=m_scheduler.CurrentTick();
+    if(!owner.IsInBounds(address,bytes) || owner.Handle()!=bound || owner.Offset(address)!=offset ||
+       !HasExactProducerWriter(address,bytes,tick))return;
+    ExactSmallProducer::MappingStamp stamp{},after{};
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) ||
+       !stamp.Valid() || !LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) ||
+       stamp!=after)return;
+    m_color_metadata_fills.RecordFill(address,bytes,0u,tick,stamp.backing,stamp.virtual_mapping,
+                                    reinterpret_cast<uintptr_t>(&owner));
+    static thread_local uint64_t hits=0;
+    const auto n=++hits;
+    if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+        "[UFC6_COLOR_COMPUTE_CERT] count={} bytes={} tick={}\n",n,bytes,tick));
+}
+
+// Match legacy buffer-only read/expansion without reading the proven zero
+// version back. Whole tracking pages are replaced; competing images are
+// neither refreshed nor adopted.
+bool BufferCache::TryExpandCertifiedColorZero(uint64_t guest,uint64_t bytes) {
+    uint64_t address=0;
+    if(!CanResolveGpuColorMetadata() || GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr ||
+       !Kernel::AddressFold::FoldSpan(guest,bytes,&address) ||
+       !ProvenPublication::WholePages(address,bytes,TRACKER_PAGE_SIZE,65536) ||
+       !m_texture_cache.IsColorMetadataRange(address,bytes))return false;
+    uint8_t code=0;
+    if(!TryKnownColorMetadataByte(address,bytes,code,true) || code!=0)return false;
+    static const auto expanded=[] {std::array<uint8_t,65536> out{};out.fill(0xff);return out;}();
+    if(!LibKernel::Memory::TryWriteBacking(address,expanded.data(),bytes))return false;
+    {
+        const std::unique_lock lock(m_gpu_modified_mutex);
+        m_gpu_modified_ranges.Subtract(address,bytes);
+        m_color_metadata_fills.Invalidate(address,bytes);
+        m_exact_producer_reads.RetireMirrors(address,bytes);
+        m_exact_producer_reads.Invalidate(address,bytes);
+        if(m_native_input_proofs.Active())m_native_input_proofs.InvalidateWords(address,bytes);
+    }
+    m_memory_tracker.TakeGpuPagesForCpu(address,bytes);
+    m_memory_tracker.QueueBdaSync(address,bytes);
+    WalkFan::NoteBackingWrite(address,bytes);
     return true;
 }
 
@@ -2346,6 +2404,65 @@ std::shared_ptr<const NativeSrtSnapshot> BufferCache::CaptureNativeShaderWords(
     return {};
 }
 
+// A write fault supplies only the faulting byte, NOT the store extent.
+// Preserve every GPU-dirty interval on that tracking page before releasing
+// ownership; a single unproved byte retains the original download path.
+bool BufferCache::TryPublishExactGuestWriteFault(uint64_t address,uint64_t bytes) {
+    if(bytes!=1 || !DemonsSrtHot::Enabled() || !GuestGpu::IsGpuThread() ||
+       GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr ||
+       !m_scheduler.Active() || m_scheduler.Current().IsInvalid() ||
+       DemonsIndirectWitness::Enabled() || DemonsPrelightTrace::Enabled() || m_sampler_witness.active)return false;
+    const auto page=Common::AlignDown(address,TRACKER_PAGE_SIZE);
+    if(!m_exact_producer_reads.MayTouchMirror(page,TRACKER_PAGE_SIZE) ||
+       !LibKernel::Memory::IsMappedRange(page,TRACKER_PAGE_SIZE) ||
+       m_texture_cache.HasCachedImageOverlap(page,TRACKER_PAGE_SIZE) ||
+       HasPendingBackingPublication(page,TRACKER_PAGE_SIZE) ||
+       m_scheduler.HasOutstandingPriorityOperations() || IsRegionCpuModified(page,TRACKER_PAGE_SIZE))return false;
+    ProvenPublication::PageBatch<8> batch{{},page,TRACKER_PAGE_SIZE};
+    {
+        const std::shared_lock lock(m_gpu_modified_mutex);
+        m_gpu_modified_ranges.ForEachInRange(page,TRACKER_PAGE_SIZE,
+            [&](uint64_t begin,uint64_t end){batch.Add(begin,end);});
+    }
+    if(!batch.Complete())return false;
+    std::array<uint8_t,TRACKER_PAGE_SIZE> data{};
+    ExactSmallProducer::MappingStamp before{},after{};
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(before.backing,before.virtual_mapping) ||
+       !before.Valid())return false;
+    for(size_t i=0;i<batch.count;++i) {
+        const auto& s=batch.spans[i];
+        ExactSmallProducer::MappingStamp stamp{};
+        const auto* src=ExactProducerMirrorBytes(s.address,s.bytes,&stamp);
+        if(!src || stamp!=before)return false;
+        std::memcpy(data.data()+s.offset,src,s.bytes);
+    }
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) ||
+       before!=after || HasPendingBackingPublication(page,TRACKER_PAGE_SIZE) ||
+       m_scheduler.HasOutstandingPriorityOperations())return false;
+    // Refusal retains the ledger. Any successful partial publication already
+    // contains the exact same bytes, so the original download remains valid.
+    for(size_t i=0;i<batch.count;++i) {
+        const auto& s=batch.spans[i];
+        if(!LibKernel::Memory::TryWriteBacking(s.address,data.data()+s.offset,s.bytes))return false;
+        WalkFan::NoteBackingWrite(s.address,s.bytes);
+    }
+    {
+        const std::unique_lock lock(m_gpu_modified_mutex);
+        m_gpu_modified_ranges.Subtract(page,TRACKER_PAGE_SIZE);
+        m_exact_producer_reads.RetireMirrors(page,TRACKER_PAGE_SIZE);
+        m_exact_producer_reads.Invalidate(page,TRACKER_PAGE_SIZE);
+        if(m_color_metadata_fills.active)m_color_metadata_fills.Invalidate(page,TRACKER_PAGE_SIZE);
+        if(m_native_input_proofs.Active())m_native_input_proofs.InvalidateWords(page,TRACKER_PAGE_SIZE);
+    }
+    m_memory_tracker.TakeGpuPagesForCpu(address,bytes);
+    static thread_local uint64_t hits=0;
+    const auto n=++hits;
+    if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+        "[DS_WRITE_FAULT_EXACT] count={} page=0x{:x} bytes={} spans={}\n",
+        n,page,batch.used,batch.count));
+    return true;
+}
+
 void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 	GpuPipeline::DrainForFront(); // a readback waits for what queued record jobs write
 	vaddr = Kernel::AddressFold::Fold(vaddr); // guest -> host (kernel/addressFold.h)
@@ -2396,6 +2513,8 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 		if (is_write && !IsRegionRegistered(vaddr, size)) {
 			return;
 		}
+        if(is_write && reader==Common::PerfStats::kReaderGuestWrite &&
+           TryPublishExactGuestWriteFault(vaddr,size))return;
         if(is_write && m_color_metadata_fills.active)m_color_metadata_fills.Invalidate(vaddr,size);
 		if(is_write && m_sampler_witness.active)InvalidateHotSamplerWitness(vaddr,size,"cpu_write");
         if(is_write && m_native_input_proofs.Active())m_native_input_proofs.InvalidateWords(vaddr,size);

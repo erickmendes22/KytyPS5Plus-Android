@@ -76,6 +76,19 @@ object Diagnostics {
                 }
             }
 
+            // GPU timer summaries are written in --data-dir, not logs/.
+            // Export only reports from the current launch, not another game.
+            val launchTime=File(logs,"last-launch.txt").lastModified()
+            for(file in context.filesDir.listFiles().orEmpty().filter {
+                it.isFile && Regex("_perf_gpu[0-9]+[.]txt").matches(it.name) &&
+                    launchTime>0 && it.lastModified()>=launchTime &&
+                    it.length() in 1L..MAX_LOG_BYTES
+            }.sortedBy { it.name }) {
+                zip.putNextEntry(ZipEntry("gpu-timings/"+file.name))
+                file.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+                count++
+            }
             val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
             val exits = try {
                 activityManager.getHistoricalProcessExitReasons(context.packageName, 0, MAX_EXITS)

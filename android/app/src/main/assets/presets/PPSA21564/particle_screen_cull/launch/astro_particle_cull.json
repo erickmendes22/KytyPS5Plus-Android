@@ -1,0 +1,19 @@
+{
+  "id": "PPSA21564",
+  "version": "01.007.000",
+  "process": "eboot.bin",
+  "name": "Culling de partículas pequenas",
+  "mods": [
+    {
+      "name": "Enable native particle screen-ratio culling initial/default boolean",
+      "enabled": true,
+      "memory": [
+        {
+          "offset": "0x532e53",
+          "off": "66c783c60a00000000",
+          "on": "66c783c60a00000101"
+        }
+      ]
+    }
+  ]
+}

@@ -357,7 +357,8 @@ SrtRuntime SrtReadCapture::ObservedRuntime() {
 	auto runtime = m_source;
 	runtime.userdata = this;
 	const bool extended = ExtendedScalarRunsEnabled() || m_source.exact_matrix_runs;
-	runtime.read_scalar_run = extended && m_source.read_scalar_run != nullptr ? ReadScalarRun : nullptr;
+	const bool narrow_ds = m_source.read_clean_memory && DemonsSrtHot::Enabled();
+	runtime.read_scalar_run = (extended || narrow_ds) && m_source.read_scalar_run != nullptr ? ReadScalarRun : nullptr;
 	runtime.read_clean_run = extended && m_source.read_clean_run != nullptr ? ReadCleanRun : nullptr;
 	runtime.read_specialization_memory = m_source.read_specialization_memory != nullptr
 	                                         ? ReadStrict : nullptr;
@@ -1122,6 +1123,18 @@ void CompileSrtWalker(ResourcePlan& program) {
 				direct.user_pair = reg - program.user_data_base;
 		}
 	}
+    // Reuse immutable flat-slot decodes when the same instruction is reached
+    // by a nested dependency, rather than decoding its operands again.
+    program.srt_direct_value_slots.clear();
+    if(DemonsSrtHot::Enabled() && !program.srt_direct_reads.empty() &&
+       program.evaluation_value_count<=4096) {
+        program.srt_direct_value_slots.resize(program.evaluation_value_count,UINT32_MAX);
+        for(size_t i=0;i<program.srt_direct_reads.size();++i) {
+            const auto& read=program.srt_direct_reads[i];
+            if(read.inst && read.result_slot<program.srt_direct_value_slots.size())
+                program.srt_direct_value_slots[read.result_slot]=static_cast<uint32_t>(i);
+        }
+    }
 	const bool extended = ExtendedScalarRunsEnabled() ||
         (DemonsSrtHot::Enabled() && program.shader_hash==DemonsSrtHot::MatrixReaderShader);
 	const auto same_base = [extended](const auto& first, const auto& next) {
@@ -1408,6 +1421,12 @@ bool SrtWalker::EvaluateWide(Value value, uint64_t& result,
 		}
 		index = inst->EvaluationIndex(m_program.evaluation_value_count);
 	}
+    if(!direct && m_runtime.read_clean_memory && m_active_mask.IsEmpty() &&
+       index<m_program.srt_direct_value_slots.size()) {
+        const auto slot=m_program.srt_direct_value_slots[index];
+        if(slot<m_program.srt_direct_reads.size() && m_program.srt_direct_reads[slot].inst==inst)
+            direct=&m_program.srt_direct_reads[slot];
+    }
 	return EvaluateSlot(index, result, [&](uint64_t& out) {
 		// Decide before executing any operand. Crossing the stack budget uses the
 		// original evaluator with the same memo; no completed prefix is restarted.
@@ -2554,7 +2573,10 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 								break;
 						}
 						std::array<uint32_t, 16> words;
-						if (batch >= 2 && SrtReadCapture::CanBatchOrdinaryReads(m_runtime) &&
+                        const bool narrow_capture=SrtReadCapture::CapturesOrdinaryReads(m_runtime) &&
+                            !ExtendedScalarRunsEnabled() && !m_runtime.exact_matrix_runs;
+						if (batch >= 2 && (!narrow_capture || (first.user_pair!=UINT32_MAX && batch>=4)) &&
+                            SrtReadCapture::CanBatchOrdinaryReads(m_runtime) &&
 						    m_runtime.read_scalar_run(m_runtime.userdata, addr, {words.data(), batch})) {
 							m_context.values.resize(m_program.evaluation_value_count);
 							if (first.user_pair != UINT32_MAX) {

@@ -1906,6 +1906,33 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
     if (ufc && count==0) return;
     const auto read_address=ufc ? range.address+slice_size*first : range.address;
     const auto read_bytes=ufc ? slice_size*count : range.size;
+    // #982: actual zero clears, not no-op scans, dominate measured waits.
+    // Full single-subresource clears never load old pixels. Only the exact
+    // legacy buffer version supplies metadata; no conditional alias adoption.
+    if(ufc && count==1 && !volume_texture && desc.type!=BindingType::VideoOut &&
+       view.base_level==0 && view.level_count==1 && image_first==0) {
+        bool whole_image=false;
+        {
+            std::scoped_lock lock{m_lock};
+            const auto& image=m_slot_images[id];
+            whole_image=!image.depth_id && !image.info.IsDepth() && !image.info.HasStencil() &&
+                !image.info.IsVolume() && image.info.resources.levels==1 && image.backing.layers==1;
+        }
+        vk::ClearValue clear{};
+        if(whole_image && DecodeColorClear(desc,0,clear.color) &&
+           m_buffer_cache.TryExpandCertifiedColorZero(read_address,read_bytes)) {
+            {
+                std::scoped_lock lock{m_lock};
+                ClearImage(m_scheduler.Current(),id,view.format,
+                    {vk::ImageAspectFlagBits::eColor,0,1,0,1},clear);
+            }
+            static thread_local uint64_t hits=0;
+            const auto n=++hits;
+            if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+                "[UFC6_COLOR_REAL_CLEAR] count={} bytes={}\n",n,read_bytes));
+            return;
+        }
+    }
     // Decode a certified uniform fill once, preserving the original
     // no-clear semantics for all view types. No speculative image adoption.
     if(ufc) {
@@ -1957,7 +1984,7 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
         bool resolved=true;
         uint32_t fragment_decode_mask=0;
         bool fragment_mask_ready=false;
-        uint32_t fragment_noops=0,word_noops=0;
+        uint32_t fragment_noops=0;
         for(uint32_t slice=0;slice<count;++slice) {
             const auto address=read_address+slice_size*slice;
             uint8_t code=0;
@@ -1980,19 +2007,6 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
                 if(m_buffer_cache.TryProveColorMetadataNoClear(address,slice_size,fragment_decode_mask)) {
                     decision=SliceDecision::NoClear;
                     ++fragment_noops;
-                } else {
-                    // A single authoritative nonuniform or undecodable metadata
-                    // word proves a no-op without adopting any competing image.
-                    for(const auto offset:GpuColorMetadataPolicy::NoClearWordOffsets(slice_size)) {
-                        if(offset==UINT64_MAX)continue;
-                        uint32_t word=0;
-                        if(m_buffer_cache.TryReadCleanColorMetadataWord(address+offset,word) &&
-                           GpuColorMetadataPolicy::NoClearWord(word,fragment_decode_mask)) {
-                            decision=SliceDecision::NoClear;
-                            ++word_noops;
-                            break;
-                        }
-                    }
                 }
             }
             decisions[slice]=decision;
@@ -2016,8 +2030,8 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
             static thread_local uint64_t hits=0;
             const auto n=++hits;
             if(n<=8||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
-                "[UFC6_COLOR_SLICE_FAST] count={} bytes={} slices={} clears={} noops={} fragment_noops={} word_noops={}\n",
-                n,read_bytes,count,clear_count,count-clear_count,fragment_noops,word_noops));
+                "[UFC6_COLOR_SLICE_FAST] count={} bytes={} slices={} clears={} noops={} fragment_noops={}\n",
+                n,read_bytes,count,clear_count,count-clear_count,fragment_noops));
             return;
         }
     }

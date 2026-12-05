@@ -63,8 +63,18 @@ class GameActivity : SDLActivity() {
                 arrayOf("--dump-shaders", java.io.File(filesDir, "ds-lighting-dumps").absolutePath)
             else -> emptyArray()
         }
+        // Explicit native flag: the old environment-only profiler request could
+        // be absent from launch diagnostics and leave no GPU timings to export.
+        val explicitEnv=intent?.getStringArrayExtra(LaunchArgs.EXTRA_ENV).orEmpty()
+        fun envValue(key: String) = explicitEnv.lastOrNull { it.startsWith("$key=") }?.substringAfter('=')
+        val gpuProfile=envValue("KYTY_GPU_PROFILE")=="1" || envValue("KYTY_DS_READBACK_PROFILE")=="1"
+        val profileArgs=if(gpuProfile) arrayOf(
+            "--perf-stats", "--env", "KYTY_GPU_TIMER="+(envValue("KYTY_GPU_TIMER") ?: "1"),
+            "--env", "KYTY_PERF_GPU_TOP="+(envValue("KYTY_PERF_GPU_TOP") ?: "30"),
+            "--env", "KYTY_GPU_PROBE_MS="+(envValue("KYTY_GPU_PROBE_MS") ?: "0")
+        ) else emptyArray()
         val merged=PresetLaunchArgs.apply(
-            arrayOf(LaunchArgs.FLAG_DATA_DIR, filesDir.absolutePath) + launchArgs + diagnosticArgs,
+            arrayOf(LaunchArgs.FLAG_DATA_DIR, filesDir.absolutePath) + launchArgs + diagnosticArgs + profileArgs,
             presetLaunch,
         )
         return PresentationOptions.applyToArgs(merged,intent?.getStringArrayExtra(LaunchArgs.EXTRA_ENV))
