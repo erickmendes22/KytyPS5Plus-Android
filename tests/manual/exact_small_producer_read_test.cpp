@@ -205,6 +205,13 @@ static void CheckExactMatrixSeed() {
     std::puts("796 exact GPU seed, original fallback, partial source and invalidation verified");
 }
 int main() {
+    using namespace Libs::Graphics;
+    constexpr uint64_t hot = 0xb0667a3457482156ull;
+    static_assert(ExactSmallProducer::IndirectSamplerWord(0x16, hot, 4));
+    static_assert(!ExactSmallProducer::IndirectSamplerWord(0x16, hot, 12));
+    static_assert(!ExactSmallProducer::IndirectSamplerWord(0x16, hot ^ 1, 4));
+    static_assert(!ExactSmallProducer::IndirectSamplerWord(0x15, hot, 4));
+    static_assert(ExactModuloCertificate::Lookup(180).Certifies(48));
     CheckExactMatrixSeed();
     CheckNativeUploadProofSize<180>();
     CheckNativeUploadProofSize<796>();
