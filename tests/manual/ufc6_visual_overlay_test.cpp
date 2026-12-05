@@ -26,6 +26,13 @@ int main(int argc,char**argv){
     for(unsigned mask=0;mask<16;++mask){
         auto specs=U::Specs(mask);
         assert(specs.empty()==(mask==0));
+        constexpr std::array<size_t,16> expected{0,4,4,8,7,8,11,12,2,6,6,10,8,9,12,13};
+        assert(specs.size()==expected[mask]);
+        const auto has=[&](uint64_t at){return std::ranges::any_of(specs,[&](const auto& s){return s.at==at;});};
+        assert(has(103239499)==bool(mask&1));
+        assert(has(244903612)==bool(mask&2) && has(262879045)==bool(mask&2));
+        assert(has(25842322)==bool(mask&4) && has(774675018)==bool(mask&4));
+        assert(has(538242205)==bool(mask&8));
         for(size_t i=0;i<specs.size();++i){
             const auto& a=specs[i];assert(a.before.size()==64&&a.after.size()==64);
             for(size_t j=0;j<i;++j){const auto& b=specs[j];assert(a.file!=b.file||a.at+a.size<=b.at||b.at+b.size<=a.at);}

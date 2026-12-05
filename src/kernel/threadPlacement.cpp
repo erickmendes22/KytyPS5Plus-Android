@@ -244,9 +244,12 @@ void Apply(int mode) {
 	                                      CPU_COUNT(&cpus.non_prime) > 0);
 	static bool previous_reserve = false;
 	if (reserve != previous_reserve || (ReservePm4() && mode != g_applied_mode)) {
-		LOGF("ThreadPlacement: reserve_pm4=%d requested=%d pm4_pinned=%d tid=%d other_cores=%d\n",
-		     reserve ? 1 : 0, ReservePm4() ? 1 : 0, pm4_pinned ? 1 : 0,
-		     g_pm4_tid, CPU_COUNT(&cpus.non_prime));
+        char line[192];
+        std::snprintf(line,sizeof(line),
+            "ThreadPlacement: reserve_pm4=%d requested=%d pm4_pinned=%d tid=%d other_cores=%d\n",
+            reserve ? 1 : 0, ReservePm4() ? 1 : 0, pm4_pinned ? 1 : 0,
+            g_pm4_tid, CPU_COUNT(&cpus.non_prime));
+        Log::WriteToConsoleAndLog(line);
 		previous_reserve = reserve;
 	}
 	const bool exclusive = reserve || split || (pin && (mode & kExclusive) != 0);
