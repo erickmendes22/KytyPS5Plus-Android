@@ -44,6 +44,8 @@
 #include <array>
 #include <bit>
 #include <chrono>
+#include <cmath>
+#include "graphics/host_gpu/renderer/cache/GpuColorMetadataPolicy.h"
 #include <cinttypes>
 #include <cstdlib>
 #include <cstring>
@@ -1917,6 +1919,79 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
                      n,read_bytes,unsigned(code));
             return;
         }
+    }
+    // General GPU route: actual metadata bytes (not a producer guess) determine
+    // both conditional image clear and key expansion. Restrict to an existing
+    // authoritative color owner and identical storage format; aliases, CPU-dirty,
+    // multisample, volume and unsupported conversions keep the original path.
+    if(ufc && desc.type!=BindingType::VideoOut && !volume_texture &&
+       view.level_count==1 && slice_size/4<=(1u<<20) &&
+       m_buffer_cache.IsRegionGpuModified(read_address,read_bytes)) {
+        bool eligible=false;
+        {
+            std::scoped_lock lock{m_lock};
+            const auto& image=m_slot_images[id];
+            const auto fmt=image.backing.format;
+            const bool float_color=fmt==vk::Format::eR8Unorm || fmt==vk::Format::eR8G8Unorm ||
+                fmt==vk::Format::eR8G8B8A8Unorm || fmt==vk::Format::eB8G8R8A8Unorm ||
+                fmt==vk::Format::eR16Unorm || fmt==vk::Format::eR16G16Unorm ||
+                fmt==vk::Format::eR16G16B16A16Unorm || fmt==vk::Format::eR16Sfloat ||
+                fmt==vk::Format::eR16G16Sfloat || fmt==vk::Format::eR16G16B16A16Sfloat ||
+                fmt==vk::Format::eR32Sfloat || fmt==vk::Format::eR32G32Sfloat ||
+                fmt==vk::Format::eR32G32B32A32Sfloat;
+            const auto owners=FindImagesInRegion(image.info.data.address,image.info.data.size,false);
+            eligible=float_color && image.registered && !image.depth_id && !image.info.IsDepth() &&
+                !image.info.IsVolume() && !image.info.HasStencil() && image.IsGpuModified() &&
+                !image.IsCpuDirty() && !image.IsBufferModified() && owners.size()==1 &&
+                image.backing.image && image.backing.image_type==vk::ImageType::e2D &&
+                image.backing.samples==1 && fmt==view.format &&
+                bool(image.backing.usage & vk::ImageUsageFlagBits::eStorage) &&
+                view.base_level<image.backing.mip_levels && image_first<image.backing.layers &&
+                count<=image.backing.layers-image_first &&
+                desc.info.guest_format!=Prospero::BufferFormat::k2_10_10_10UNorm;
+            if(eligible) {
+                // Formatless storage is required by the device but each format
+                // must also advertise storage-write-without-format support.
+                vk::FormatProperties3 props3{};
+                vk::FormatProperties2 props2{};props2.pNext=&props3;
+                m_graphics.physical_device.getFormatProperties2(fmt,&props2);
+                eligible=bool(props3.optimalTilingFeatures & vk::FormatFeatureFlagBits2::eStorageWriteWithoutFormat);
+            }
+        }
+        constexpr auto codes=GpuColorMetadataPolicy::Codes;
+        std::array<std::array<float,4>,6> colors{};uint32_t mask=0;
+        if(eligible)for(size_t i=0;i<codes.size();++i) {
+            vk::ClearColorValue clear{};
+            if(!DecodeColorClear(desc,codes[i],clear))continue;
+            if(!std::all_of(clear.float32.begin(),clear.float32.end(),[](float x){
+                return std::isfinite(x) && (x==0.0f || std::isnormal(x));
+            })){eligible=false;break;}
+            colors[i]=clear.float32;mask|=1u<<i;
+        }
+        if(eligible && mask==0)return;
+        const auto native=eligible?m_buffer_cache.AcquireGpuColorMetadata(read_address,read_bytes):0;
+        if(native) {
+            std::scoped_lock lock{m_lock};
+            auto& image=m_slot_images[id];
+            TrackImage(id);
+            for(uint32_t slice=0;slice<count;++slice)
+                m_blit_helper.MaterializeColorMetadata(image,view.base_level,image_first+slice,
+                    native+slice_size*slice,static_cast<uint32_t>(slice_size/4),mask,colors);
+            // No alternate image owner exists. A no-clear dispatch leaves image
+            // contents untouched; conservatively retaining GPU ownership is valid.
+            CommitGpuWrite(image);
+            static thread_local uint64_t hits=0;
+            const auto n=++hits;
+            if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+                "[UFC6_COLOR_GPU] count={} bytes={} slices={} format={} mask=0x{:x}\n",
+                n,read_bytes,count,static_cast<uint32_t>(view.format),mask));
+            return;
+        }
+        static thread_local uint64_t misses=0;
+        const auto n=++misses;
+        if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+            "[UFC6_COLOR_GPU] fallback={} count={} bytes={} format={}\n",
+            eligible?"metadata_owner":"image_or_format",n,read_bytes,static_cast<uint32_t>(view.format)));
     }
 	// Finish native metadata writes before reading backing bytes. This can submit the scheduler,
 	// so discovery runs before final draw uploads and never holds the texture lock across it.

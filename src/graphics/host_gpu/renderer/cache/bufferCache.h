@@ -107,7 +107,7 @@ public:
     [[nodiscard]] bool ArmExactProducer(const ExactSmallProducer::Shape& shape,
         std::span<const uint32_t> source,std::span<const uint32_t> params,
         ExactSmallProducer::MappingStamp mapping,const vk::DescriptorBufferInfo& bound,
-        uint32_t adjustment,const ExactSmallProducer::SourceAvailability& availability = {});
+        uint32_t adjustment,const ExactSmallProducer::SourceAvailability& availability = {},bool record_matrix_copy=false);
     [[nodiscard]] bool TryReadExactProducer(uint64_t address, void* data, uint64_t bytes,
                                             uint64_t shader,bool ordinary_matrix_run=false);
     [[nodiscard]] bool CanCaptureCurrentMatrixLeaf(uint64_t address);
@@ -210,6 +210,7 @@ public:
 	[[nodiscard]] bool IsRegionCpuModified(uint64_t vaddr, uint64_t size);
 	[[nodiscard]] bool IsRegionGpuModified(uint64_t vaddr, uint64_t size);
     [[nodiscard]] bool TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, uint8_t& code);
+    [[nodiscard]] vk::DeviceAddress AcquireGpuColorMetadata(uint64_t address,uint64_t bytes);
 	void               ProcessFaultBuffer();
 	void               PrepareBdaWrites();
 	void               SettleBdaWrites(uint64_t shader_hash);
@@ -364,6 +365,7 @@ private:
     ExactSmallProducer::ReadTable m_exact_producer_reads;
     ColorMetadataFillProof::Table m_color_metadata_fills;
     NativeProducerInputProof::Table m_native_input_proofs;
+    NativeProducerInputProof::MatrixTable m_matrix_input_proofs;
     DemonsSamplerWitness::Tracker m_sampler_witness;
     ExactSmallProducer::MappingStamp m_sampler_witness_mapping{};
     unsigned m_sampler_witness_missing=0;

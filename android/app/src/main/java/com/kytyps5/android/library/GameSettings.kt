@@ -125,7 +125,7 @@ data class GameSettings(
         .put("dsStaticWater", dsStaticWater)
         .put("dsSsr16", dsSsr16)
         .put("dsTessellationDistance", dsTessellationDistance)
-        .put("dsSkipHotVolume", dsSkipHotVolume)
+        .put("dsSkipHotVolumeV2", dsSkipHotVolume)
         .put("dsNoAmbient", dsNoAmbient)
         .put("dsNoFog", dsNoFog)
         .put("demonsSouls720p", demonsSouls720p)
@@ -249,7 +249,8 @@ data class GameSettings(
                     dsStaticWater = obj.optBoolean("dsStaticWater", false),
                     dsSsr16 = obj.optBoolean("dsSsr16", false),
                     dsTessellationDistance = obj.optBoolean("dsTessellationDistance", false),
-                    dsSkipHotVolume = obj.optBoolean("dsSkipHotVolume", false),
+                    // Reset the old trial after #961 merely moved the same-table wait.
+                    dsSkipHotVolume = obj.optBoolean("dsSkipHotVolumeV2", false),
                     dsNoAmbient = obj.optBoolean("dsNoAmbient", false),
                     dsNoFog = obj.optBoolean("dsNoFog", false),
                     demonsSouls720p = obj.optBoolean("demonsSouls720p", false),

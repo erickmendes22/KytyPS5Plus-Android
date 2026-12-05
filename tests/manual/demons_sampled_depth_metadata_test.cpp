@@ -1,8 +1,12 @@
 #include "graphics/host_gpu/renderer/pipeline/sampledDepthMetadataPolicy.h"
 #include "graphics/host_gpu/renderer/cache/ColorMetadataFillProof.h"
+#include "graphics/host_gpu/renderer/cache/GpuColorMetadataPolicy.h"
+#include <vector>
+#include <algorithm>
 
 #include <cassert>
 #include <cstdint>
+#include <cstdio>
 
 using Libs::Graphics::IsSupportedDepthMetadataControl;
 
@@ -59,8 +63,36 @@ static void CheckColorMetadataFillProof() {
     assert(t.Find(0x18000,0x1000,1,2,3));
 }
 
+static void CheckGpuMetadataScan() {
+    using namespace Libs::Graphics::GpuColorMetadataPolicy;
+    // Shader's word/64-lane scan vs original byte-wise reference. Cover every
+    // code, supported mask, and a mismatch in every byte of a 4KiB block.
+    std::vector<uint32_t> words(1024);
+    uint64_t cases=0;
+    for(unsigned code=0;code<256;++code)for(unsigned mask=0;mask<64;++mask) {
+        std::fill(words.begin(),words.end(),code*0x01010101u);
+        const bool expected=std::find(Codes.begin(),Codes.end(),code)!=Codes.end() &&
+            (mask & (1u<<std::distance(Codes.begin(),std::find(Codes.begin(),Codes.end(),code))));
+        auto result=Scan(words,mask);
+        assert((result<6)==expected);++cases;
+    }
+    for(unsigned i=0;i<4096;++i) {
+        std::fill(words.begin(),words.end(),0x40404040u);
+        words[i/4]^=1u<<((i%4)*8u);
+        assert(Scan(words,63)==6);++cases;
+    }
+    for(unsigned code:Codes) {
+        std::fill(words.begin(),words.end(),code*0x01010101u);
+        assert(Scan(words,63)<6);
+        std::fill(words.begin(),words.end(),0xffffffffu);
+        assert(Scan(words,63)==6);
+    }
+    assert(Scan({},63)==6);
+    std::printf("GPU metadata policy: %llu differential code/mask/mismatch cases\n",static_cast<unsigned long long>(cases));
+}
 int main() {
     CheckColorMetadataFillProof();
+    CheckGpuMetadataScan();
     assert(IsSupportedDepthMetadataControl(3u, false, false));
     assert(!IsSupportedDepthMetadataControl(3u, true, false));
     return 0;

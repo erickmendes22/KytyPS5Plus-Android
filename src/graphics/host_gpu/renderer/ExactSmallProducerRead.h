@@ -76,6 +76,17 @@ inline Shape Describe(std::span<const uint32_t> sgprs, uint32_t groups) {
                  {addr(8), 16}, sgprs[2], groups};
     return shape.Valid() ? shape : Shape{};
 }
+// Exact reference for the measured 796-word identity dispatch. The RNE binary32
+// reciprocal/multiply/truncate seed is 5395687 (independently exercised in tests).
+// A deterministic transfer records these bytes; it never certifies an approximate dispatch.
+inline constexpr uint32_t MatrixSeed = 5395687;
+inline constexpr uint64_t MatrixDestination = 0x208880010ull;
+inline constexpr auto MatrixCorrected = ExactModuloCertificate::Corrected(MatrixSeed,796);
+static_assert(ExactModuloCertificate::High(MatrixCorrected,795)==0);
+inline bool CanRecordMatrixCopy(const Shape& shape,std::span<const uint32_t> params,const SourceAvailability& availability) {
+    return shape.Valid() && shape.words==796 && shape.destination.address==MatrixDestination &&
+           params.size()==4 && params[0]==796 && params[1]==796 && availability.complete;
+}
 // One serial recorder only. Records contain actual committed input bytes, not
 // guest pointers. No backing publication or page ownership change is allowed.
 // The caller must recheck the native owner, exact writer and mapping epochs.
@@ -92,6 +103,7 @@ struct ReadRecord {
     std::array<uint32_t,MaxWords> source{};
     SourceAvailability source_availability{};
     uint32_t successful_reads=0;
+    bool recorded_matrix_copy=false;
     // Keyed by the descriptor's actual first DWORD. No fixed 180-word/offset restriction.
     std::map<uint32_t, ProducerSamplerDomain::Samplers> sampler_mirrors;
     [[nodiscard]] bool CoversSampler(uint64_t address) const {
@@ -103,6 +115,11 @@ struct ReadRecord {
         if(!CoversSampler(address))return {};
         const auto first=uint32_t((address-destination.address)/4);
         if(auto found=sampler_mirrors.find(first);found!=sampler_mirrors.end())return found->second;
+        if(recorded_matrix_copy) {
+            ProducerSamplerDomain::Samplers values{};
+            values.push_back({source[first],source[first+1],source[first+2],source[first+3]});
+            return sampler_mirrors.emplace(first,std::move(values)).first->second;
+        }
         const auto words=uint32_t(destination.bytes/4);
         const auto& domain=ProducerSamplerDomain::Get(proof.period,first,words);
         if(!source_availability.CoversDomain(domain,ProducerSamplerDomain::Zero))return {};
@@ -157,10 +174,11 @@ public:
     }
     bool Arm(const Shape& shape,std::span<const uint32_t> source,
              std::span<const uint32_t> params,MappingStamp mapping,uint64_t writer,uint64_t unregister_epoch,
-             const SourceAvailability& availability = {}) {
+             const SourceAvailability& availability = {},bool recorded_matrix_copy=false) {
         if(!shape.Valid() || source.size()!=shape.words || params.size()!=4 || !availability.Any() ||
            params[0]!=shape.words || params[1]<2 || params[1]>shape.words || !mapping.Valid() || !writer)return false;
-        auto proof=ExactModuloCertificate::Lookup(params[1]);
+        if(recorded_matrix_copy && !CanRecordMatrixCopy(shape,params,availability))return false;
+        auto proof=recorded_matrix_copy ? ExactModuloCertificate::Proof{MatrixCorrected,MatrixCorrected,796} : ExactModuloCertificate::Lookup(params[1]);
         if(!proof.Valid())return false;
         Invalidate(shape.destination.address,shape.destination.bytes);
         // Reclaim only records already invalidated by a write or mapping change.
@@ -175,7 +193,7 @@ public:
         auto& r = *slot;
         ++m_active;
         r.destination=shape.destination;r.mapping=mapping;r.writer=writer;r.unregister_epoch=unregister_epoch;
-        r.proof=proof;r.successful_reads=0;r.source_availability=availability;
+        r.proof=proof;r.successful_reads=0;r.source_availability=availability;r.recorded_matrix_copy=recorded_matrix_copy;
         std::copy(source.begin(),source.end(),r.source.begin());
         // Only materialize mirrors for actually consumed S# descriptors.
         r.sampler_mirrors.clear();

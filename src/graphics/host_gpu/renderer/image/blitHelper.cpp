@@ -3,6 +3,9 @@
 #include "common/assert.h"
 #include "gpu_blit_shaders/gpu_blit_color_to_ms_depth_spv.h"
 #include "gpu_blit_shaders/gpu_blit_fs_triangle_spv.h"
+#include "gpu_blit_shaders/gpu_metadata_scan_spv.h"
+#include "gpu_blit_shaders/gpu_metadata_clear_spv.h"
+#include "graphics/host_gpu/renderer/cache/streamBuffer.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/image/image.h"
@@ -10,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 
 namespace Libs::Graphics {
 
@@ -41,6 +45,10 @@ BlitHelper::BlitHelper(GraphicContext& graphics, CommandScheduler& scheduler)
 }
 
 BlitHelper::~BlitHelper() {
+    if(m_metadata_clear)m_graphics.device.destroyPipeline(m_metadata_clear,nullptr);
+    if(m_metadata_scan)m_graphics.device.destroyPipeline(m_metadata_scan,nullptr);
+    if(m_metadata_layout)m_graphics.device.destroyPipelineLayout(m_metadata_layout,nullptr);
+    if(m_metadata_descriptor)m_graphics.device.destroyDescriptorSetLayout(m_metadata_descriptor,nullptr);
 	for (const auto& pipeline: m_pipelines) {
 		m_graphics.device.destroyPipeline(pipeline.handle, nullptr);
 	}
@@ -195,6 +203,87 @@ void BlitHelper::ReinterpretColorAsMsDepth(Image& source, Image& destination) {
 	command.endRendering();
 	// The helper pipeline has static state that invalidates the guest draw's dynamic state.
 	m_scheduler.GetDynamicState().Invalidate();
+}
+
+void BlitHelper::InitMetadataPipelines() {
+    if(m_metadata_scan)return;
+    vk::DescriptorSetLayoutBinding binding{};
+    binding.binding=0;binding.descriptorType=vk::DescriptorType::eStorageImage;
+    binding.descriptorCount=1;binding.stageFlags=vk::ShaderStageFlagBits::eCompute;
+    vk::DescriptorSetLayoutCreateInfo set{};
+    set.flags=vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR;
+    set.bindingCount=1;set.pBindings=&binding;
+    RequireVulkanSuccess(m_graphics.device.createDescriptorSetLayout(&set,nullptr,&m_metadata_descriptor),"metadata descriptor layout");
+    const vk::PushConstantRange push{vk::ShaderStageFlagBits::eCompute,0,128};
+    vk::PipelineLayoutCreateInfo layout{};
+    layout.setLayoutCount=1;layout.pSetLayouts=&m_metadata_descriptor;
+    layout.pushConstantRangeCount=1;layout.pPushConstantRanges=&push;
+    RequireVulkanSuccess(m_graphics.device.createPipelineLayout(&layout,nullptr,&m_metadata_layout),"metadata pipeline layout");
+    const auto build=[&](const auto& code,vk::Pipeline& pipeline) {
+        const auto module=CompileSPV(code,m_graphics.device);
+        vk::ComputePipelineCreateInfo info{};
+        info.stage.stage=vk::ShaderStageFlagBits::eCompute;info.stage.module=module;info.stage.pName="main";
+        info.layout=m_metadata_layout;
+        const auto result=m_graphics.device.createComputePipelines(nullptr,1,&info,nullptr,&pipeline);
+        m_graphics.device.destroyShaderModule(module,nullptr);
+        RequireVulkanSuccess(result,"metadata compute pipeline");
+    };
+    build(GPU_METADATA_SCAN_SPV,m_metadata_scan);build(GPU_METADATA_CLEAR_SPV,m_metadata_clear);
+    m_metadata_scratch=std::make_unique<Buffer>(m_graphics,m_scheduler,MemoryUsage::DeviceLocal,0,
+        vk::BufferUsageFlagBits::eStorageBuffer|vk::BufferUsageFlagBits::eShaderDeviceAddress|
+        vk::BufferUsageFlagBits::eIndirectBuffer,64);
+}
+void BlitHelper::MaterializeColorMetadata(Image& image,uint32_t mip,uint32_t layer,
+        vk::DeviceAddress metadata,uint32_t words,uint32_t valid_mask,
+        const std::array<std::array<float,4>,6>& colors) {
+    InitMetadataPipelines();
+    m_scheduler.EndRendering(PassEnd::ImageCopy);
+    auto command=m_scheduler.Current().Handle();
+    const uint32_t width=std::max(image.backing.extent.width>>mip,1u);
+    const uint32_t height=std::max(image.backing.extent.height>>mip,1u);
+    ImageViewInfo view{};view.format=image.backing.format;view.type=vk::ImageViewType::e2D;
+    view.aspect=vk::ImageAspectFlagBits::eColor;view.base_level=mip;view.base_layer=layer;
+    view.layer_count=1;view.level_count=1;view.usage=vk::ImageUsageFlagBits::eStorage;
+    const auto native_view=image.FindView(view);
+    image.Transit(vk::ImageLayout::eGeneral,vk::AccessFlagBits2::eShaderWrite,{},command);
+    struct alignas(16) Params {
+        uint64_t metadata,result;
+        uint32_t words,width,height,mask;
+        std::array<std::array<float,4>,6> colors;
+    };
+    static_assert(sizeof(Params)==128 && offsetof(Params,colors)==32);
+    const Params params{metadata,m_metadata_scratch->BufferDeviceAddress(),words,width,height,valid_mask,colors};
+    // The scratch record is reused only in this queue; order prior indirect reads,
+    // metadata writes, render writes and the next scan without a host semaphore.
+    vk::MemoryBarrier2 barrier{};
+    barrier.srcStageMask=vk::PipelineStageFlagBits2::eAllCommands;
+    barrier.srcAccessMask=vk::AccessFlagBits2::eMemoryRead|vk::AccessFlagBits2::eMemoryWrite;
+    barrier.dstStageMask=vk::PipelineStageFlagBits2::eComputeShader;
+    barrier.dstAccessMask=vk::AccessFlagBits2::eShaderRead|vk::AccessFlagBits2::eShaderWrite;
+    vk::DependencyInfo dep{};dep.memoryBarrierCount=1;dep.pMemoryBarriers=&barrier;
+    command.pipelineBarrier2(dep);
+    command.bindPipeline(vk::PipelineBindPoint::eCompute,m_metadata_scan);
+    command.pushConstants(m_metadata_layout,vk::ShaderStageFlagBits::eCompute,0,sizeof(params),&params);
+    command.dispatch(1,1,1);
+    barrier.srcStageMask=vk::PipelineStageFlagBits2::eComputeShader;
+    barrier.srcAccessMask=vk::AccessFlagBits2::eShaderWrite;
+    barrier.dstStageMask=vk::PipelineStageFlagBits2::eComputeShader|vk::PipelineStageFlagBits2::eDrawIndirect;
+    barrier.dstAccessMask=vk::AccessFlagBits2::eShaderRead|vk::AccessFlagBits2::eIndirectCommandRead;
+    command.pipelineBarrier2(dep);
+    vk::DescriptorImageInfo descriptor{};descriptor.imageView=native_view;descriptor.imageLayout=vk::ImageLayout::eGeneral;
+    vk::WriteDescriptorSet write{};write.dstBinding=0;write.descriptorCount=1;
+    write.descriptorType=vk::DescriptorType::eStorageImage;write.pImageInfo=&descriptor;
+    command.bindPipeline(vk::PipelineBindPoint::eCompute,m_metadata_clear);
+    command.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute,m_metadata_layout,0,1,&write);
+    command.pushConstants(m_metadata_layout,vk::ShaderStageFlagBits::eCompute,0,sizeof(params),&params);
+    command.dispatchIndirect(m_metadata_scratch->Handle(),0);
+    barrier.srcStageMask=vk::PipelineStageFlagBits2::eComputeShader;
+    barrier.srcAccessMask=vk::AccessFlagBits2::eShaderWrite;
+    barrier.dstStageMask=vk::PipelineStageFlagBits2::eAllCommands;
+    barrier.dstAccessMask=vk::AccessFlagBits2::eMemoryRead|vk::AccessFlagBits2::eMemoryWrite;
+    command.pipelineBarrier2(dep);
+    m_scheduler.GetDynamicState().Invalidate();
+    m_scheduler.NoteWork();
 }
 
 } // namespace Libs::Graphics

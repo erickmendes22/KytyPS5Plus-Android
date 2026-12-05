@@ -153,6 +153,7 @@ void BufferCache::WriteDataBuffer(Buffer& buffer, uint64_t address, const void* 
 void BufferCache::Register(BufferId id) {
     if (m_color_metadata_fills.active) {const auto& b=m_slot_buffers[id];m_color_metadata_fills.Invalidate(b.CpuAddress(),b.Size());}
     if(m_native_input_proofs.Active()) {const auto& b=m_slot_buffers[id];m_native_input_proofs.Invalidate(b.CpuAddress(),b.Size());}
+    if(m_matrix_input_proofs.Active()) {const auto& b=m_slot_buffers[id];m_matrix_input_proofs.Invalidate(b.CpuAddress(),b.Size());}
     if (m_sampler_witness.active) {
         const auto& b=m_slot_buffers[id];
         InvalidateHotSamplerWitness(b.CpuAddress(),b.Size(),"owner_register");
@@ -169,6 +170,7 @@ void BufferCache::Register(BufferId id) {
 void BufferCache::Unregister(BufferId id) {
     if (m_color_metadata_fills.active) {const auto& b=m_slot_buffers[id];m_color_metadata_fills.Invalidate(b.CpuAddress(),b.Size());}
     if(m_native_input_proofs.Active()) {const auto& b=m_slot_buffers[id];m_native_input_proofs.Invalidate(b.CpuAddress(),b.Size());}
+    if(m_matrix_input_proofs.Active()) {const auto& b=m_slot_buffers[id];m_matrix_input_proofs.Invalidate(b.CpuAddress(),b.Size());}
     if (m_sampler_witness.active) {
         const auto& b=m_slot_buffers[id];
         InvalidateHotSamplerWitness(b.CpuAddress(),b.Size(),"owner_unregister");
@@ -647,6 +649,7 @@ bool BufferCache::ConsumeReadbackLead() {
 void BufferCache::MarkWritten(uint64_t vaddr, uint64_t size) {
     if (m_color_metadata_fills.active) m_color_metadata_fills.Invalidate(vaddr,size);
     if(m_native_input_proofs.Active())m_native_input_proofs.Invalidate(vaddr,size);
+    if(m_matrix_input_proofs.Active())m_matrix_input_proofs.Invalidate(vaddr,size);
     if(m_sampler_witness.active)InvalidateHotSamplerWitness(vaddr,size,"gpu_write");
     if (m_exact_producer_reads.Active()) m_exact_producer_reads.Invalidate(vaddr,size);
 	PipelineProbe::OnGpuWrite(vaddr, size);
@@ -1147,6 +1150,22 @@ uint64_t BufferCache::PrepareGuestRead(uint64_t vaddr, uint64_t size) {
 	return writer;
 }
 
+vk::DeviceAddress BufferCache::AcquireGpuColorMetadata(uint64_t guest,uint64_t bytes) {
+    uint64_t address=0;
+    if(!UfcColorProofEnabled() || !m_scheduler.Active() || m_scheduler.Current().IsInvalid() ||
+       !bytes || (bytes&3u) || !Kernel::AddressFold::FoldSpan(guest,bytes,&address) ||
+       !CanPreserveDeferredBuffer(guest,bytes) || !LibKernel::Memory::IsMappedRange(address,bytes) ||
+       m_scheduler.HasOutstandingPriorityOperations() || !IsRegionGpuModified(address,bytes))return 0;
+    const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
+    if(!id || !*id || IsBufferInvalid(*id))return 0;
+    auto& owner=m_slot_buffers[*id];
+    if(!owner.HasDeviceAddress() || !owner.IsInBounds(address,bytes) || (owner.Offset(address)&3u))return 0;
+    // The existing native owner is authoritative, not stale guest backing.
+    // Clean bytes in a mixed span are already synchronized; refuse any CPU dirty
+    // page or competing image. Mark the entire span writable for expansion.
+    auto [buffer,offset]=ObtainBuffer(address,bytes,true,false,*id);
+    return buffer->BufferDeviceAddress()+offset;
+}
 bool BufferCache::TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, uint8_t& code) {
     if (!m_color_metadata_fills.active || !UfcColorProofEnabled() || !GuestGpu::IsGpuThread() ||
         GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
@@ -1325,13 +1344,19 @@ void BufferCache::NoteHotSamplerPublication(uint64_t address,const void* data,ui
 }
 
 void BufferCache::WatchExactProducerInputs(const ExactSmallProducer::Shape& shape) {
-    if(!shape.Valid() || shape.words!=180 || shape.destination.address!=DemonsSamplerWitness::Table ||
+    const bool matrix=shape.words==796 && shape.destination.address==ExactSmallProducer::MatrixDestination;
+    if(!shape.Valid() || (!matrix && (shape.words!=180 || shape.destination.address!=DemonsSamplerWitness::Table)) ||
        !DemonsSrtHot::Enabled() || !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() ||
        GpuPipeline::BackIfCreated()!=nullptr)return;
     NativeProducerInputProof::Mapping stamp{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virt))return;
-    m_native_input_proofs.Watch(shape.source.address,shape.source.bytes,stamp);
-    m_native_input_proofs.Watch(shape.params.address,shape.params.bytes,stamp);
+    if(matrix) {
+        m_matrix_input_proofs.Watch(shape.source.address,shape.source.bytes,stamp);
+        m_matrix_input_proofs.Watch(shape.params.address,shape.params.bytes,stamp);
+    } else {
+        m_native_input_proofs.Watch(shape.source.address,shape.source.bytes,stamp);
+        m_native_input_proofs.Watch(shape.params.address,shape.params.bytes,stamp);
+    }
 }
 
 bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
@@ -1383,6 +1408,14 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
             return true;
         }
     }
+    if(m_matrix_input_proofs.Active() && upload_eligible() &&
+       LibKernel::Memory::GetShaderResourceMappingStamp(upload_stamp.backing,upload_stamp.virt)) {
+        std::array<uint32_t,ExactSmallProducer::MaxWords> native{};
+        if(m_matrix_input_proofs.Read(&owner,address,upload_stamp,std::span(native).first(output.size())) &&
+           upload_eligible() && LibKernel::Memory::GetShaderResourceMappingStamp(upload_after.backing,upload_after.virt) && upload_after==upload_stamp) {
+            std::copy_n(native.begin(),output.size(),output.begin());return true;
+        }
+    }
     const auto clean=[&] {
         return !m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) && !IsRegionCpuModified(address,bytes) &&
                !HasGpuDirtyBytes(address,bytes) && !HasPendingBackingPublication(address,bytes) &&
@@ -1398,6 +1431,9 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
            upload_after==upload_stamp)
             m_native_input_proofs.Upload(&owner,address,std::span<const uint8_t>(
                 reinterpret_cast<const uint8_t*>(output.data()),static_cast<size_t>(bytes)));
+        if(m_matrix_input_proofs.Active() &&
+           LibKernel::Memory::GetShaderResourceMappingStamp(upload_after.backing,upload_after.virt))
+            m_matrix_input_proofs.Upload(&owner,address,std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(output.data()),static_cast<uint64_t>(bytes)));
         return true;
     }
     // The original binding can also be an already-completed, fully GPU-owned
@@ -1461,7 +1497,7 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
 bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
         std::span<const uint32_t> source,std::span<const uint32_t> params,
         ExactSmallProducer::MappingStamp mapping,const vk::DescriptorBufferInfo& bound,
-        uint32_t adjustment,const ExactSmallProducer::SourceAvailability& availability) {
+        uint32_t adjustment,const ExactSmallProducer::SourceAvailability& availability,bool record_matrix_copy) {
     const auto address=shape.destination.address,bytes=shape.destination.bytes;
     if(!shape.Valid() || !mapping.Valid() || !GuestGpu::IsGpuThread() ||
        GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr ||
@@ -1481,7 +1517,28 @@ bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
     ExactSmallProducer::MappingStamp current{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(current.backing,current.virtual_mapping) ||
        !(current==mapping))return false;
-    return m_exact_producer_reads.Arm(shape,source,params,mapping,tick,UnregisterEpoch(),availability);
+    if(record_matrix_copy && (!ExactSmallProducer::CanRecordMatrixCopy(shape,params,availability) ||
+       m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) || (owner.Offset(address)&3u)))return false;
+    if(!m_exact_producer_reads.Arm(shape,source,params,mapping,tick,UnregisterEpoch(),availability,record_matrix_copy))return false;
+    if(record_matrix_copy) {
+        // The cached bytes are the very bytes recorded into the authoritative native buffer.
+        // vkCmdUpdateBuffer copies the source on the host at record time; no staging wait.
+        m_scheduler.EndRendering(PassEnd::Buffer);
+        auto native=m_scheduler.Current().Handle();
+        vk::MemoryBarrier2 barrier{};
+        barrier.srcStageMask=vk::PipelineStageFlagBits2::eAllCommands;
+        barrier.srcAccessMask=vk::AccessFlagBits2::eMemoryRead|vk::AccessFlagBits2::eMemoryWrite;
+        barrier.dstStageMask=vk::PipelineStageFlagBits2::eTransfer;
+        barrier.dstAccessMask=vk::AccessFlagBits2::eTransferWrite;
+        vk::DependencyInfo dependency{};dependency.memoryBarrierCount=1;dependency.pMemoryBarriers=&barrier;
+        native.pipelineBarrier2(dependency);
+        native.updateBuffer(owner.Handle(),owner.Offset(address),bytes,source.data());
+        barrier.srcStageMask=vk::PipelineStageFlagBits2::eTransfer;barrier.srcAccessMask=vk::AccessFlagBits2::eTransferWrite;
+        barrier.dstStageMask=vk::PipelineStageFlagBits2::eAllCommands;
+        barrier.dstAccessMask=vk::AccessFlagBits2::eMemoryRead|vk::AccessFlagBits2::eMemoryWrite;
+        native.pipelineBarrier2(dependency);
+    }
+    return true;
 }
 
 bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t bytes,uint64_t shader,
@@ -1507,11 +1564,12 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
         (opcode==0x2du || opcode==0x35u);
     // These are the measured shader-resource consumers. Do not alter 0x16's
     // already-proven dispatch path or arbitrary guest fault reads.
+    auto* record=m_exact_producer_reads.Find(address,4);
+    const bool recorded_matrix=record && record->recorded_matrix_copy;
     const bool generic = DemonsSrtHot::Enabled() &&
         (ordinary_matrix_run || ExactSmallProducer::MayReadOrdinary(opcode, bytes,
-            DemonsSrtHot::WorthTryingScalarProof(shader, address)));
+            recorded_matrix || DemonsSrtHot::WorthTryingScalarProof(shader, address)));
     if(!legacy&&!generic)return false;
-    auto* record=m_exact_producer_reads.Find(address,4);
     if(!record || bytes>record->destination.bytes-(address-record->destination.address) ||
        (!generic && !ExactSmallProducer::SamplerSpan(shader,address-record->destination.address,bytes))) {
         note_matrix_refusal("no_record_or_span");return false;
@@ -2042,6 +2100,7 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
         if(is_write && m_color_metadata_fills.active)m_color_metadata_fills.Invalidate(vaddr,size);
 		if(is_write && m_sampler_witness.active)InvalidateHotSamplerWitness(vaddr,size,"cpu_write");
         if(is_write && m_native_input_proofs.Active())m_native_input_proofs.Invalidate(vaddr,size);
+        if(is_write && m_matrix_input_proofs.Active())m_matrix_input_proofs.Invalidate(vaddr,size);
         if(is_write && m_exact_producer_reads.Active())m_exact_producer_reads.Invalidate(vaddr,size);
 		const UfcPerf::ScopedDownloadReader download_reader(reader);
 		m_readback_reader = reader;
@@ -2443,6 +2502,7 @@ bool BufferCache::SynchronizeBuffer(Buffer& buffer, uint64_t vaddr, uint64_t siz
     }
     if (is_texel_buffer && !is_written) {
         if(m_native_input_proofs.Active())m_native_input_proofs.Invalidate(vaddr,size);
+        if(m_matrix_input_proofs.Active())m_matrix_input_proofs.Invalidate(vaddr,size);
         return SynchronizeBufferFromImage(buffer, vaddr, size);
     }
     return false;
@@ -2462,6 +2522,8 @@ vk::Buffer BufferCache::UploadCopies(Buffer& buffer, std::span<vk::BufferCopy> c
 				EXIT("BufferCache: failed to read sparse guest buffer memory\n");
 			}
             if(m_native_input_proofs.Active())m_native_input_proofs.Upload(&buffer,address,
+                std::span<const uint8_t>(mapped+copy.srcOffset,static_cast<size_t>(copy.size)));
+            if(m_matrix_input_proofs.Active())m_matrix_input_proofs.Upload(&buffer,address,
                 std::span<const uint8_t>(mapped+copy.srcOffset,static_cast<size_t>(copy.size)));
             DemonsPrelightTrace::NoteVertexUpload(m_scheduler.CurrentTick(),address,mapped+copy.srcOffset,copy.size);
 			DemonsIndirectWitness::Signal(DemonsIndirectWitness::SignalKind::Upload,address,copy.size,true,
@@ -3327,6 +3389,7 @@ void BufferCache::PollRtHalfCheck() {
 void BufferCache::PrepareBdaWrites() {
     m_color_metadata_fills.Invalidate(0,0);
     if(m_native_input_proofs.Active())m_native_input_proofs.Invalidate(0,0);
+    if(m_matrix_input_proofs.Active())m_matrix_input_proofs.Invalidate(0,0);
 	m_fault_manager.PrepareBdaWrites();
 }
 

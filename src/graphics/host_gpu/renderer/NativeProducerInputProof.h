@@ -10,8 +10,8 @@ namespace Libs::Graphics::NativeProducerInputProof {
 // Actual bytes transferred to the native owner, not a remembered guest value.
 // Only the serial recorder may mutate or consult this table.
 struct Mapping { uint64_t backing=0, virt=0; bool operator==(const Mapping&) const=default; };
-struct Table {
-    static constexpr size_t MaxWords=180, Capacity=16;
+template<size_t Words=180,size_t Slots=16> struct TableOf {
+    static constexpr size_t MaxWords=Words, Capacity=Slots;
     struct Entry {
         uint64_t address=0,bytes=0;
         Mapping mapping{};
@@ -59,4 +59,6 @@ struct Table {
         return false;
     }
 };
+using Table=TableOf<>;
+using MatrixTable=TableOf<796,6>;
 }
