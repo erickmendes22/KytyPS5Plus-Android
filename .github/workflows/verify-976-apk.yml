@@ -1,0 +1,51 @@
+name: Start released APK 976 on Android
+on:
+  push:
+    branches: [validation/976-apk-launch]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  launcher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: KytyPS5-Plus-0.1.0
+          run-id: 47530359156
+          github-token: ${{ github.token }}
+          path: artifact
+      - name: Verify exact published APK
+        run: |
+          apk=$(find artifact -iname '*.apk' -print -quit)
+          echo "b8a6b209910b0aa475e2e8aa63dc7018a18b3a25db5779861087f91326b91eb6  $apk" | sha256sum -c -
+          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner" verify --print-certs "$apk"
+      - name: Install Android system image and start virtual device
+        run: |
+          sudo chmod a+rw /dev/kvm
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
+          "$sdk/sdkmanager" --install 'emulator' 'system-images;android-35;google_apis;x86_64'
+          echo no | "$sdk/avdmanager" create avd --name bench --package 'system-images;android-35;google_apis;x86_64' --force
+          nohup "$ANDROID_HOME/emulator/emulator" -avd bench -gpu swiftshader_indirect -no-window -no-audio -no-boot-anim -no-snapshot -memory 2048 >/tmp/emulator.log 2>&1 </dev/null &
+          timeout 400 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 3; done'
+      - name: Exercise installed launcher across two cold starts
+        run: |
+          adb shell input keyevent 82
+          adb shell getprop ro.product.cpu.abilist
+          adb install -g "$(find artifact -iname '*.apk' -print -quit)"
+          for i in 1 2; do
+            adb shell am force-stop com.kytyps5.plus
+            adb shell am start -W -n com.kytyps5.plus/com.kytyps5.android.MainActivity | tee /tmp/start
+            grep -q 'Status: ok' /tmp/start
+            sleep 4
+            adb shell pidof com.kytyps5.plus
+            adb shell uiautomator dump /sdcard/ui.xml
+            adb pull /sdcard/ui.xml "/tmp/ui$i.xml"
+            python3 -c 'import sys,xml.etree.ElementTree as E; nodes=E.parse(sys.argv[1]).findall(".//node[@package=\"com.kytyps5.plus\"]"); print("Launcher nodes:", len(nodes), [n.get("text") for n in nodes if n.get("text")][:20]); assert len(nodes)>2' "/tmp/ui$i.xml"
+          done
+      - name: Android failure details
+        if: failure()
+        run: |
+          tail -40 /tmp/emulator.log || true
+          adb logcat -b crash -d | tail -120 || true
