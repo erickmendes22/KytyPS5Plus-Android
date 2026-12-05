@@ -1,0 +1,18 @@
+name: Test presentation 976
+on:
+  push:
+    branches: [ validation/976-presentation-options ]
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Replay catalog, overrides and arg merging on the JVM
+        run: |
+          root=android/app/src/main/java/com/kytyps5/android
+          echo 'package com.kytyps5.android.library' > /tmp/EnvVars.kt
+          sed -n '/^data class EnvVar(/,/^}/p; /^object EnvVars {/,/^}/p' "$root/library/GameSettings.kt" >> /tmp/EnvVars.kt
+          kotlinc "$root/PresentationOptions.kt" /tmp/EnvVars.kt tests/audit976/PresentationReplay.kt -include-runtime -d /tmp/replay.jar
+          java -jar /tmp/replay.jar
