@@ -2,6 +2,7 @@
 #include "graphics/host_gpu/renderer/demonsNativeLeafCommit.h"
 #include "graphics/host_gpu/renderer/demonsReadbackLead.h"
 #include <cassert>
+#include <bit>
 #include <iostream>
 #include <random>
 #include <vector>
@@ -25,19 +26,36 @@ static void CheckHotPaths() {
  }
  assert(!CaptureRemaining<Leaf>(flat,leaves,[](uint64_t a){return a==16;},
       [](uint64_t,uint32_t&){return false;},[](auto,auto){assert(false);return true;}));
+ // Exhaust every ownership combination; native paths read only refused words.
+ for(unsigned mask=0;mask<8;++mask) {
+   auto actual=flat;unsigned reads=0,captures=0;
+   auto native=[&](uint64_t a){return bool(mask&(1u<<((a-16)/4)));};
+   auto result=FinishSelective<Leaf>(actual,leaves,native,[&](auto staged,auto pending){
+     ++captures;auto gpu=actual;std::copy(staged.begin(),staged.end(),gpu.begin());
+     for(auto w:pending)gpu[w.slot]=uint32_t(w.address+100);
+     auto expected=flat;for(auto w:leaves)expected[w.slot]=uint32_t(w.address+100);
+     assert(gpu==expected);return true;
+   },[&](uint64_t a,uint32_t& v){++reads;v=uint32_t(a+100);return true;});
+   assert(result==(mask?Result::Native:Result::Restored));
+   assert(reads==3-std::popcount(mask));assert(captures==unsigned(mask!=0));
+   if(!mask)for(auto w:leaves)assert(actual[w.slot]==w.address+100);
+ }
+ // One host read can publish another leaf. Recheck ownership after repair.
+ auto actual=flat;unsigned reads=0;bool published=false;
+ assert(FinishSelective<Leaf>(actual,leaves,[&](uint64_t a){return a==24||(a==16&&!published);},
+   [&](auto staged,auto pending){assert(pending.size()==1&&pending[0].address==24);
+     assert(staged[1]==116&&staged[3]==120);return false;},
+   [&](uint64_t a,uint32_t& v){++reads;published=true;v=uint32_t(a+100);return true;})==Result::Restored);
+ assert(reads==3);for(auto w:leaves)assert(actual[w.slot]==w.address+100);
+ actual=flat;
+ assert(FinishSelective<Leaf>(actual,leaves,[](uint64_t){return false;},
+   [](auto,auto){return true;},[](uint64_t a,uint32_t& v){v=1;return a!=20;})==Result::Invalid);
+ assert(actual==flat);
  Libs::Graphics::DemonsReadbackLead lead;
- lead.ObserveWriteFault(0x1010,16,10,3'000'000);
- lead.NoteWrite(0x1010,16,11,false);assert(!lead.HasPending());
- lead.ObserveWriteFault(0x1010,16,12,3'000'000);
- lead.NoteWrite(0x1000,64,13,false);assert(lead.Consume(13,true));
- lead.NoteWrite(0x1000,64,14,false);assert(!lead.HasPending());
- lead.NoteWrite(0x2000,64,30,false);assert(!lead.HasPending());
- lead.NoteWrite(0x1000,64,30,false);assert(!lead.Consume(30,false));
- lead.NoteWrite(0x1000,64,31,false);assert(lead.Consume(31,true));
- Libs::Graphics::DemonsReadbackLead cross;
- cross.ObserveWriteFault(0x1ff0,32,1,3'000'000);
- cross.ObserveWriteFault(0x1ff0,32,2,3'000'000);
- assert(!cross.HasFaultTraining());
+ lead.Observe(0x1010,16,10,3'000'000);
+ lead.Observe(0x1010,16,12,3'000'000);
+ lead.NoteWrite(0x1000,64,13);assert(lead.Consume(13,true));
+ lead.NoteWrite(0x1000,64,14);assert(!lead.HasPending());
 }
 int main(){
  CheckHotPaths();

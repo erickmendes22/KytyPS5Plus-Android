@@ -72,5 +72,27 @@ int main() {
     }
     assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v2",2,Make(Shadowmaps|0x1u)));
     assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v2",3,Make(Shadowmaps|0x0fu)));
+    for(unsigned crowd:{0u,0xfu,0x3fu,0x7fu})for(unsigned subset=0;subset<16;++subset) {
+        unsigned mask=crowd,groups=crowd?1u:0u;
+        const unsigned bits[]={0x180u,Shadowmaps,RefereeRig,SidelineRig};
+        for(unsigned i=0;i<4;++i)if(subset&(1u<<i)){mask|=bits[i];++groups;}
+        const bool expected=groups>=2 && (mask&(RefereeRig|SidelineRig));
+        auto w=Make(mask);
+        assert(Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v3",groups,w)==expected);
+        ++cases;
+        if(expected) {
+            assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v3",groups+1,w));
+            for(size_t i=0;i<w.size();++i) {
+                auto missing=w;missing.erase(missing.begin()+i);
+                assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v3",groups,missing));
+                auto altered=w;altered[i].on[0]^=1;
+                assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v3",groups,altered));
+                cases+=2;
+            }
+        }
+    }
+    assert(Validate("PPSA23566","eboot.bin","@ufc6-referee-rig-signatures-v1",1,Make(RefereeRig)));
+    assert(Validate("PPSA23566","eboot.bin","@ufc6-sideline-rig-signatures-v1",1,Make(SidelineRig)));
+    assert(!Validate("PPSA23566","eboot.bin","@ufc6-referee-rig-signatures-v1",1,Make(SidelineRig)));
     std::printf("UFC6 effect guard: %u cases passed\n",cases);
 }

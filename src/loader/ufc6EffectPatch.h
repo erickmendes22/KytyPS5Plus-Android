@@ -13,7 +13,7 @@ struct Site {
 };
 // Exact signatures, coordinates in the original loader convention. All must
 // independently match guest bytes at a single slide before ApplyWrites.
-inline constexpr std::array<Site,20> Sites {{
+inline constexpr std::array<Site,24> Sites {{
     {0x04a634ceull, "83bf180e0000000f8447030000", "83bf180e00000090e947030000"},
     {0x04a63e94ull, "83bf180e0000000f8453010000", "83bf180e00000090e953010000"},
     {0x04a642a5ull, "83bf180e0000000f84ab010000", "83bf180e00000090e9ab010000"},
@@ -37,8 +37,16 @@ inline constexpr std::array<Site,20> Sites {{
     {0x07a497c2ull, "4180bd21020000010f8502010000", "4180bd210200000190e902010000"},
     {0x07a498c1ull, "4180bd35020000017420", "4180bd35020000016690"},
     {0x07a498e1ull, "4180bd350200000175e0", "4180bd3502000001ebe0"},
+    // UfcTransformSpaceSettings: type-specific copy/assignment. Force
+    // only InGameOnReferee (+0x3c) or InGameOnSidelines (+0x41) false.
+    // MOV (not XOR) preserves flags; all fighter/replay fields remain intact.
+    {0x06d004b8ull, "34894334418b4638894338410fb6463c88433c410fb6463d88433d410fb6463e88433e", "34894334418b4638894338b80000000088433c410fb6463d88433d410fb6463e88433e"},
+    {0x06d005b0ull, "410fb644243c88433c410fb644243d88433d", "b8000000009088433c410fb644243d88433d"},
+    {0x06d004dbull, "410fb6463f88433f410fb64640884340410fb64641884341410fb646428843424889d84883", "410fb6463f88433f410fb64640884340b800000000884341410fb646428843424889d84883"},
+    {0x06d005a7ull, "410fb6442441884341", "b80000000090884341"},
 }};
 inline constexpr unsigned Shadowmaps = 0xffe00u;
+inline constexpr unsigned RefereeRig = 0x300000u, SidelineRig = 0xc00000u;
 
 constexpr unsigned Nibble(char c) {
     return c >= '0' && c <= '9' ? unsigned(c - '0') : unsigned(c - 'a' + 10);
@@ -76,6 +84,20 @@ bool Validate(std::string_view title, std::string_view process, std::string_view
         if (version == "@ufc6-crowd-signatures-v3") return seen == animation;
         if (version == "@ufc6-lensflare-signatures-v1") return seen == flare;
         if (version == "@ufc6-shadowmaps-signatures-v1") return seen == Shadowmaps;
+        if (version == "@ufc6-referee-rig-signatures-v1") return seen == RefereeRig;
+        if (version == "@ufc6-sideline-rig-signatures-v1") return seen == SidelineRig;
+    }
+    if(version=="@ufc6-effects-combined-v3") {
+        if(!(seen&(RefereeRig|SidelineRig)) || mods<2 || mods>5)return false;
+        const auto crowd=seen&0x7fu;
+        if(crowd && crowd!=old && crowd!=preparation && crowd!=animation)return false;
+        size_t groups=crowd?1u:0u;
+        for(unsigned mask:{flare,Shadowmaps,RefereeRig,SidelineRig}) {
+            const auto bits=seen&mask;
+            if(bits && bits!=mask)return false;
+            if(bits)++groups;
+        }
+        return groups==mods;
     }
     if (mods == 2 && version == "@ufc6-effects-combined-v1")
         return seen == (old | flare) || seen == (preparation | flare) || seen == (animation | flare);

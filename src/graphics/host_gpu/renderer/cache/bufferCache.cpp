@@ -421,13 +421,6 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			        return vaddr >= begin && vaddr - begin < copy.size &&
 			               size <= copy.size - (vaddr - begin);
 			    });
-            const bool learn_fault=m_readback_lead_enabled && DemonsSrtHot::Enabled() &&
-                m_readback_reader==Common::PerfStats::kReaderGuestWrite &&
-                GuestGpu::IsGpuThread() && !GpuPipeline::Enabled() && GpuPipeline::BackIfCreated()==nullptr &&
-                writer && writer==m_scheduler.CurrentTick() && copies.size()==1 &&
-                copies[0].size<=4096u &&
-                HasExactWriterCoverage(m_write_ticks,m_pending_writes,writer,
-                    buffer_address+copies[0].srcOffset,buffer_address+copies[0].srcOffset+copies[0].size,writer);
 			const auto mode = buffer.ReadbackView().empty()
 			                      ? Common::PerfStats::ReadbackMode::Count
 			                      : ReadBackInPlace(buffer, ranges, writer);
@@ -435,8 +428,6 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 				const auto elapsed = static_cast<uint64_t>(Common::PerfStats::Detail::MonotonicNs() - start_ns);
 				if (learn && mode == Common::PerfStats::ReadbackMode::InPlaceFlush)
 					m_readback_lead.Observe(vaddr, size, writer, elapsed);
-                if(learn_fault && mode==Common::PerfStats::ReadbackMode::InPlaceFlush)
-                    m_readback_lead.ObserveWriteFault(buffer_address+copies[0].srcOffset,copies[0].size,writer,elapsed);
 				if (profile_srt) UfcPerf::NoteSrtSlowRead(m_readback_reader, vaddr, size,
 				    exact_writer, writer, read_tick, elapsed);
 				DemonsSrtHot::CompleteDispatchDownload(vaddr, size, elapsed);
@@ -649,9 +640,8 @@ void BufferCache::NoteReadbackLeadWrite(uint64_t vaddr, uint64_t size) {
 	if (!GuestGpu::IsGpuThread() || GpuPipeline::Enabled() ||
 	    GpuPipeline::BackIfCreated() != nullptr) return;
 	const auto op = Common::PerfStats::CurrentPm4Opcode();
-    const bool dispatch=op==0x15u || op==0x16u;
-    if(dispatch || m_readback_lead.HasFaultTraining())
-        m_readback_lead.NoteWrite(vaddr,size,m_scheduler.CurrentTick(),dispatch);
+    if(op==0x15u || op==0x16u)
+        m_readback_lead.NoteWrite(vaddr,size,m_scheduler.CurrentTick());
 }
 
 bool BufferCache::ConsumeReadbackLead() {
@@ -1920,7 +1910,8 @@ Buffer* BufferCache::NativeSrtWordSource(uint64_t guest,uint64_t& address) {
     const bool ordered=DemonsMixedPixel::OrderedWriter(shader,writer,current) ||
         DemonsMixedPixel::OrderedObservedNativeWord(
             DemonsSrtHot::Enabled() && shader!=DemonsSrtHot::Consumers[0] &&
-            (DemonsSrtHot::ObservedSlowScalar(shader) || DemonsSrtHot::slow_srt_pages.Contains(address)),writer,current);
+            (DemonsSrtHot::HotMatrixSnapshotConsumer(shader,Common::PerfStats::CurrentPm4Opcode()) ||
+             DemonsSrtHot::ObservedSlowScalar(shader) || DemonsSrtHot::slow_srt_pages.Contains(address)),writer,current);
     if(!source.IsInBounds(address,4)||!m_gpu_modified_ranges.Contains(address,4)||
        !ordered||m_texture_cache.HasCachedImageOverlap(address,4))return nullptr;
     return &source;

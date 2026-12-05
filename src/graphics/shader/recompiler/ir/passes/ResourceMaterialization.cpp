@@ -8,6 +8,7 @@
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
 
 #include "common/assert.h"
+#include "common/perfStats.h"
 #include "graphics/guest_gpu/gpu_format.h"
 #include "graphics/shader/recompiler/BufferFormat.h"
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
@@ -2339,15 +2340,32 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
     if(!deferred_leaves.empty()) {
         namespace Commit=DemonsNativeLeafCommit;
         const ScopedSpecializationSite native_site("srt");
-        const auto result=Commit::Finish<NativeSrtWord>(snapshot.flattened_srt,deferred_leaves,
-            [&](auto flat,auto words) {
-                snapshot.native_srt=runtime.capture_mixed_srt(flat,words);
-                return bool(snapshot.native_srt);
-            },
-            [&](uint64_t address,uint32_t& value) {
-                if(runtime.mapped && !runtime.mapped(address,4)) {value=0;return true;}
-                return runtime.read_memory(runtime.userdata,address,std::span<uint32_t>{&value,1});
-            });
+        const bool hot=DemonsSrtHot::Enabled() && DemonsSrtHot::HotMatrixSnapshotConsumer(
+            program.shader_hash,Common::PerfStats::CurrentPm4Opcode());
+        static thread_local uint64_t hot_reports=0;
+        const auto sequence=hot?++hot_reports:0;
+        const bool report=sequence && (sequence<=8 || (sequence&(sequence-1u))==0);
+        auto capture=[&](auto flat,auto words) {
+            snapshot.native_srt=runtime.capture_mixed_srt(flat,words);
+            if(report)std::printf("[DS_15_LEAF_CAPTURE] seq=%llu flat=%zu native=%zu ok=%d\n",
+                static_cast<unsigned long long>(sequence),flat.size(),words.size(),int(bool(snapshot.native_srt)));
+            return bool(snapshot.native_srt);
+        };
+        auto read=[&](uint64_t address,uint32_t& value) {
+            if(runtime.mapped && !runtime.mapped(address,4)) {value=0;return true;}
+            const bool ok=runtime.read_memory(runtime.userdata,address,std::span<uint32_t>{&value,1});
+            if(report)std::printf("[DS_15_LEAF_REPAIR] seq=%llu addr=%llx ok=%d value=%08x\n",
+                static_cast<unsigned long long>(sequence),static_cast<unsigned long long>(address),int(ok),ok?value:0);
+            return ok;
+        };
+        if(report)for(const auto& leaf:deferred_leaves)
+            std::printf("[DS_15_LEAF] seq=%llu shader=%016llx addr=%llx slot=%u eligible=%d\n",
+                static_cast<unsigned long long>(sequence),static_cast<unsigned long long>(program.shader_hash),
+                static_cast<unsigned long long>(leaf.address),leaf.slot,int(runtime.can_native_word(leaf.address)));
+        const auto result=hot
+            ? Commit::FinishSelective<NativeSrtWord>(snapshot.flattened_srt,deferred_leaves,
+                runtime.can_native_word,capture,read)
+            : Commit::Finish<NativeSrtWord>(snapshot.flattened_srt,deferred_leaves,capture,read);
         if(result==Commit::Result::Invalid)return false;
         static thread_local uint64_t admitted=0,restored=0;
         const bool native=result==Commit::Result::Native;

@@ -1,0 +1,23 @@
+{
+  "id": "PPSA23566",
+  "version": "@ufc6-referee-rig-signatures-v1",
+  "process": "eboot.bin",
+  "mods": [
+    {
+      "name": "Desativar Rigamate em jogo: árbitro",
+      "enabled": true,
+      "memory": [
+        {
+          "offset": "0x06d004b8",
+          "off": "34894334418b4638894338410fb6463c88433c410fb6463d88433d410fb6463e88433e",
+          "on": "34894334418b4638894338b80000000088433c410fb6463d88433d410fb6463e88433e"
+        },
+        {
+          "offset": "0x06d005b0",
+          "off": "410fb644243c88433c410fb644243d88433d",
+          "on": "b8000000009088433c410fb644243d88433d"
+        }
+      ]
+    }
+  ]
+}

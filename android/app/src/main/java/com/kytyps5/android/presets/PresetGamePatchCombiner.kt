@@ -18,7 +18,8 @@ internal class PresetGamePatchCombiner(private val filesDir: File) {
         var process: String? = null
         val ufcVersions = setOf("@ufc6-crowd-signatures-v1", "@ufc6-crowd-signatures-v2",
             "@ufc6-crowd-signatures-v3", "@ufc6-lensflare-signatures-v1",
-            "@ufc6-shadowmaps-signatures-v1")
+            "@ufc6-shadowmaps-signatures-v1", "@ufc6-referee-rig-signatures-v1",
+            "@ufc6-sideline-rig-signatures-v1")
         val versions = mutableSetOf<String>()
         sources.forEach { (presetId, sourceFile) ->
             val source = JSONObject(sourceFile.readText())
@@ -72,13 +73,15 @@ internal class PresetGamePatchCombiner(private val filesDir: File) {
             val shadow = "@ufc6-shadowmaps-signatures-v1" in versions
             val flare = "@ufc6-lensflare-signatures-v1" in versions
             val crowd = versions.count { it.startsWith("@ufc6-crowd-signatures-") }
+            val rig = versions.any { it == "@ufc6-referee-rig-signatures-v1" || it == "@ufc6-sideline-rig-signatures-v1" }
             require(titleId.equals("PPSA23566", true) && versions.all { it in ufcVersions } &&
                 versions.size == sources.size && crowd <= 1 &&
-                ((shadow && sources.size in 2..3) ||
+                ((rig && sources.size in 2..5) ||
+                    (shadow && sources.size in 2..3) ||
                     (!shadow && flare && crowd == 1 && sources.size == 2))) {
                 "Incompatible game patch versions"
             }
-            version = if (shadow) "@ufc6-effects-combined-v2" else "@ufc6-effects-combined-v1"
+            version = if (rig) "@ufc6-effects-combined-v3" else if (shadow) "@ufc6-effects-combined-v2" else "@ufc6-effects-combined-v1"
         }
         val target = File(File(File(filesDir, PresetInstaller.STATE_DIR_NAME), titleId),
             "combined-game-patch.json")

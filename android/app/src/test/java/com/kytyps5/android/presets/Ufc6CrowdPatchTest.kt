@@ -72,7 +72,13 @@ class Ufc6CrowdPatchTest {
             for((id,key) in controls){
                 val preset=active.single { it.id==id }
                 assertEquals(mapOf(key to "1"),preset.launch.env)
-                assertNull(preset.launch.gamePatch)
+                if(id=="noslc" || id=="noreferee") {
+                    val role=if(id=="noslc") "sideline" else "referee"
+                    assertEquals("ufc6_${role}_rig_off.json",preset.launch.gamePatch)
+                    val patch=JSONObject(String(catalog.launchFileBytes(preset,requireNotNull(preset.launch.gamePatch)),Charsets.UTF_8))
+                    assertEquals("@ufc6-${role}-rig-signatures-v1",patch.getString("version"))
+                    assertEquals(2,patch.getJSONArray("mods").getJSONObject(0).getJSONArray("memory").length())
+                } else assertNull(preset.launch.gamePatch)
                 assertNull(preset.launch.renderScale)
             }
             val plan=PresetLaunchArgs.plan(active.filter { it.id in ids }.map {

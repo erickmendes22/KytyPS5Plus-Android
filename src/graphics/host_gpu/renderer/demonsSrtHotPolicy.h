@@ -286,7 +286,7 @@ inline Reader* Observe(uint64_t shader,uint64_t address,uint64_t bytes){
 inline constexpr bool Producer(uint64_t shader){return shader==0x1cb7de463e98c8d1ull||shader==0x22e0328668b00aa3ull;}
 inline bool WantCode(uint64_t shader) {
     if (Consumer(shader) || Producer(shader) || shader == DispatchReadShader ||
-        shader == 0xc32e209b1c986a3bull || shader == 0xb358b44018ddbcafull) return true;
+        shader == 0xc32e209b1c986a3bull || HotMatrixSnapshotConsumer(shader,0x15u)) return true;
     for (const auto& reader: readers) if (shader && reader.writer == shader) return true;
     return shader && dispatch_binding.writer == shader && dispatch_read_reports < DispatchReadBudget;
 }

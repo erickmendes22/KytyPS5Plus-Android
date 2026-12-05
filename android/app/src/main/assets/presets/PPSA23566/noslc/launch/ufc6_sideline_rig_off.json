@@ -1,0 +1,23 @@
+{
+  "id": "PPSA23566",
+  "version": "@ufc6-sideline-rig-signatures-v1",
+  "process": "eboot.bin",
+  "mods": [
+    {
+      "name": "Desativar Rigamate em jogo: personagens laterais",
+      "enabled": true,
+      "memory": [
+        {
+          "offset": "0x06d004db",
+          "off": "410fb6463f88433f410fb64640884340410fb64641884341410fb646428843424889d84883",
+          "on": "410fb6463f88433f410fb64640884340b800000000884341410fb646428843424889d84883"
+        },
+        {
+          "offset": "0x06d005a7",
+          "off": "410fb6442441884341",
+          "on": "b80000000090884341"
+        }
+      ]
+    }
+  ]
+}

@@ -545,7 +545,8 @@ struct PipelineCache::ProgramCache {
 		SourceEntry(ShaderRecompiler::IR::ResourcePlan plan,
 		            std::unique_ptr<ShaderRecompiler::ShaderSource> call_source)
 		    : call_source(std::move(call_source)), resource_plan(std::move(plan)) {
-			if(DemonsSrtHot::Enabled()&&DemonsSrtHot::Consumer(resource_plan.shader_hash)){
+			if(DemonsSrtHot::Enabled()&&(DemonsSrtHot::Consumer(resource_plan.shader_hash) ||
+                DemonsSrtHot::HotMatrixSnapshotConsumer(resource_plan.shader_hash,0x15u))){
 				static thread_local std::array<uint64_t,16> dumped{};
 				if(std::ranges::find(dumped,resource_plan.shader_hash)==dumped.end())
 				if(auto it=std::ranges::find(dumped,uint64_t{0});it!=dumped.end()){

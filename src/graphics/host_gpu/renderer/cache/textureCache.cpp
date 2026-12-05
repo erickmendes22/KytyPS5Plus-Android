@@ -1905,46 +1905,40 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
     if (ufc && count==0) return;
     const auto read_address=ufc ? range.address+slice_size*first : range.address;
     const auto read_bytes=ufc ? slice_size*count : range.size;
-    // A certified uniform native fill determines the original clear exactly.
-    // Unlike a conditional draw it needs no speculative image owner change.
-    if(ufc && desc.type!=BindingType::VideoOut) {
+    // Decode a certified uniform fill once, preserving the original
+    // no-clear semantics for all view types. No speculative image adoption.
+    if(ufc) {
         uint8_t code=0;
         vk::ClearValue clear{};
-        if(m_buffer_cache.TryKnownColorMetadataByte(read_address,read_bytes,code) &&
-           DecodeColorClear(desc,code,clear.color)) {
-            {
-                std::scoped_lock lock{m_lock};
-                const auto& image=m_slot_images[id];
-                const bool depth=image.info.IsDepth();
-                if(depth)clear.depthStencil={clear.color.float32[0],0u};
-                for(uint32_t slice=0;slice<count;++slice)
-                    ClearImage(m_scheduler.Current(),id,depth?image.backing.format:view.format,
-                        {depth?vk::ImageAspectFlagBits::eDepth:vk::ImageAspectFlagBits::eColor,
-                         view.base_level,view.level_count,image_first+slice,1},clear);
+        if(m_buffer_cache.TryKnownColorMetadataByte(read_address,read_bytes,code)) {
+            if(!DecodeColorClear(desc,code,clear.color)) {
+                static thread_local uint64_t hits=0;
+                const auto n=++hits;
+                if(n<=4 || (n&(n-1))==0)
+                    LOGF("[UFC6_COLOR_PROOF] no_clear count=%" PRIu64 " bytes=%" PRIu64 " code=%u\n",
+                         n,read_bytes,unsigned(code));
+                return;
             }
-            // Metadata has no cached image overlap (the fill proof checked it).
-            // Keep the expanded native keys coherent via the standard buffer writer.
-            m_buffer_cache.FillBuffer(read_address,read_bytes,0xffffffffu,false);
-            static thread_local uint64_t certified=0;
-            const auto n=++certified;
-            if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
-                "[UFC6_COLOR_GPU] certified_clear={} bytes={} code={}\n",n,read_bytes,unsigned(code)));
-            return;
-        }
-    }
-    // Known GPU fill + undecodable clear: no conversion is possible.
-    // Keep native GPU ownership; actual guest accesses still publish it.
-    if (ufc) {
-        uint8_t code=0;
-        vk::ClearColorValue candidate{};
-        if (m_buffer_cache.TryKnownColorMetadataByte(read_address,read_bytes,code) &&
-            !DecodeColorClear(desc,code,candidate)) {
-            static thread_local uint64_t hits=0;
-            const auto n=++hits;
-            if (n<=4 || (n&(n-1))==0)
-                LOGF("[UFC6_COLOR_PROOF] no_clear count=%" PRIu64 " bytes=%" PRIu64 " code=%u\n",
-                     n,read_bytes,unsigned(code));
-            return;
+            if(desc.type!=BindingType::VideoOut && !volume_texture) {
+                {
+                    std::scoped_lock lock{m_lock};
+                    const auto& image=m_slot_images[id];
+                    const bool depth=image.info.IsDepth();
+                    if(depth)clear.depthStencil={clear.color.float32[0],0u};
+                    for(uint32_t slice=0;slice<count;++slice)
+                        ClearImage(m_scheduler.Current(),id,depth?image.backing.format:view.format,
+                            {depth?vk::ImageAspectFlagBits::eDepth:vk::ImageAspectFlagBits::eColor,
+                             view.base_level,view.level_count,image_first+slice,1},clear);
+                }
+                // Metadata has no cached image overlap (the fill proof checked it).
+                // Keep the expanded native keys coherent via the standard buffer writer.
+                m_buffer_cache.FillBuffer(read_address,read_bytes,0xffffffffu,false);
+                static thread_local uint64_t certified=0;
+                const auto n=++certified;
+                if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+                    "[UFC6_COLOR_GPU] certified_clear={} bytes={} code={}\n",n,read_bytes,unsigned(code)));
+                return;
+            }
         }
     }
     // #962: all attempts were refused by the combined image/storage-format
@@ -1958,15 +1952,6 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
         const char* refusal=nullptr;
         constexpr auto codes=GpuColorMetadataPolicy::Codes;
         std::array<std::array<float,4>,6> colors{};uint32_t mask=0;
-        for(size_t i=0;i<codes.size();++i) {
-            vk::ClearColorValue clear{};
-            if(!DecodeColorClear(desc,codes[i],clear))continue;
-            if(!std::all_of(clear.float32.begin(),clear.float32.end(),[](float x){
-                return std::isfinite(x) && (x==0.0f || std::isnormal(x));
-            })){refusal="decoded_color";break;}
-            colors[i]=clear.float32;mask|=1u<<i;
-        }
-        if(!refusal && mask==0)return;
         uint32_t facts=0;
         if(!refusal) {
             std::scoped_lock lock{m_lock};
@@ -1995,7 +1980,18 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
                 if(!GpuColorMetadataPolicy::AliasAllows(current,dirty,image.gpu_write_order,
                     alias->IsGpuModified(),alias->IsCpuDirty()||alias->IsBufferModified(),
                     !alias->kept_gpu_layers.empty()||!alias->kept_unwatched.empty(),
-                    same,alias->gpu_write_order))conflict=true;
+                    same,alias->gpu_write_order)) {
+                    conflict=true;
+                    static thread_local uint64_t alias_reports=0;
+                    const auto n=++alias_reports;
+                    if(n<=8 || (n&(n-1))==0)
+                        Log::WriteToConsoleAndLog(fmt::format(
+                            "[UFC6_COLOR_ALIAS] count={} selected={:x}+{} alias={:x}+{} selected_writer={} alias_writer={} selected_gpu={} alias_gpu={} selected_dirty={} alias_dirty={} same_layout={} selected_format={} alias_format={}\n",
+                            n,image.info.data.address,image.info.data.size,alias->info.data.address,alias->info.data.size,
+                            image.gpu_write_order,alias->gpu_write_order,image.IsGpuModified(),alias->IsGpuModified(),
+                            dirty,alias->IsCpuDirty()||alias->IsBufferModified(),same,
+                            static_cast<uint32_t>(image.backing.format),static_cast<uint32_t>(alias->backing.format)));
+                }
             }
             const bool owner_ok=!conflict && image.kept_gpu_layers.empty() && image.kept_unwatched.empty();
             facts=(image.IsGpuModified()?1u:0u)|(image.IsCpuDirty()?2u:0u)|
@@ -2016,7 +2012,20 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
             else if(image.backing.format!=fmt && (!bool(image.backing.flags&vk::ImageCreateFlagBits::eMutableFormat) ||
                     !ImageViewOps::FormatsCompatible(image.backing.format,fmt)))
                 refusal="view_format";
-            else if(dirty) {
+            if(!refusal) {
+                // Most candidates are refused by ownership; don't decode all
+                // six colors until the live image, aliases and view qualify.
+                for(size_t i=0;i<codes.size();++i) {
+                    vk::ClearColorValue clear{};
+                    if(!DecodeColorClear(desc,codes[i],clear))continue;
+                    if(!std::all_of(clear.float32.begin(),clear.float32.end(),[](float x){
+                        return std::isfinite(x) && (x==0.0f || std::isnormal(x));
+                    })){refusal="decoded_color";break;}
+                    colors[i]=clear.float32;mask|=1u<<i;
+                }
+                if(!refusal && mask==0)return;
+            }
+            if(!refusal && dirty) {
                 // The original no-clear path refreshes this image on final
                 // acquisition; do it now so LOAD preserves real old pixels.
                 RefreshImage(id);

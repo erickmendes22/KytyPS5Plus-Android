@@ -1,11 +1,12 @@
 {
   "schemaVersion": 2,
   "id": "noslc",
-  "name": "Reduzir personagens laterais (experimental)",
-  "description": "Exclusão da vista principal no prefab compartilhado de personagens secundários e limite de área nos grupos SLC. Não remove a lógica dos atores. Alcance visual precisa ser medido; pode afetar outros personagens que compartilham o prefab.",
+  "name": "UFC 6 — ocultar personagens laterais e reduzir rig (experimental)",
+  "description": "Mantém a opção visual e força RigamateInGameOnSidelines a false nas duas rotinas de cópia de UfcTransformSpaceSettings. Assinaturas exatas do eboot fornecido. Não altera os campos dos lutadores, replays ou regras; efeito sobre os jobs de animação ainda precisa de medição.",
   "launch": {
     "env": {
       "KYTY_UFC_HIDE_SLC": "1"
-    }
+    },
+    "gamePatch": "ufc6_sideline_rig_off.json"
   }
 }
