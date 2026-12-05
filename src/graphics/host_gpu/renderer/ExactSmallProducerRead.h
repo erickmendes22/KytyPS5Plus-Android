@@ -1,5 +1,6 @@
 #pragma once
 #include "ExactModuloCertificate.h"
+#include "ExactProducerMirror.h"
 #include "ExactProducerSourceMask.h"
 #include "ProducerSamplerDomain.h"
 #include <algorithm>
@@ -96,6 +97,8 @@ struct ReadRecord {
     std::array<uint32_t,MaxWords> source{};
     SourceAvailability source_availability{};
     uint32_t successful_reads=0;
+    bool canonical_identity=false;
+    ExactProducerMirror::Authority mirror;
     // Keyed by the descriptor's actual first DWORD. No fixed 180-word/offset restriction.
     std::map<uint32_t, ProducerSamplerDomain::Samplers> sampler_mirrors;
     [[nodiscard]] bool CoversSampler(uint64_t address) const {
@@ -200,6 +203,13 @@ public:
             r.writer=0;--m_active;
         }
     }
+    void RetireMirrors(uint64_t address,uint64_t bytes) {
+        if(!Active())return;
+        for(auto& r:m_entries)if(r.writer &&
+            (!bytes || bytes>UINT64_MAX-address ||
+             (address<r.destination.address+r.destination.bytes && r.destination.address<address+bytes)))
+            r.mirror.Retire();
+    }
     bool Arm(const Shape& shape,std::span<const uint32_t> source,
              std::span<const uint32_t> params,MappingStamp mapping,uint64_t writer,uint64_t unregister_epoch,
              const SourceAvailability& availability = {}, bool canonical_period796 = false) {
@@ -231,6 +241,9 @@ public:
         ++m_active;
         r.destination=shape.destination;r.mapping=mapping;r.writer=writer;r.unregister_epoch=unregister_epoch;
         r.proof=proof;r.successful_reads=0;r.source_availability=availability;
+        r.canonical_identity=ExactProducerMirror::Identity(shape.destination.address,shape.destination.bytes,
+            params[1],canonical_period796);
+        r.mirror.Reset(r.canonical_identity&&availability.complete);
         std::copy(source.begin(),source.end(),r.source.begin());
         // Only materialize mirrors for actually consumed S# descriptors.
         r.sampler_mirrors.clear();

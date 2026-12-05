@@ -1391,8 +1391,14 @@ bool TryReadCleanShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size
     if (TryReadSrtCleanPage(renderer, vaddr, data, size)) return true;
     auto& buffers = renderer.GetBufferCache();
     const auto generation = buffers.GpuDirtyGeneration();
-    if (buffers.HasGpuDirtyBytes(vaddr, size) ||
-        buffers.HasPendingBackingPublication(vaddr,size) ||
+    if (buffers.HasGpuDirtyBytes(vaddr, size)) {
+        // Replay from the current exact SRT view, not stale guest backing.
+        if(data)if(const auto* exact=buffers.ExactProducerMirrorBytes(vaddr,size)) {
+            std::memcpy(data,exact,size);return true;
+        }
+        return false;
+    }
+    if (buffers.HasPendingBackingPublication(vaddr,size) ||
         renderer.GetTextureCache().HasCachedImageOverlap(vaddr, size) ||
         generation != buffers.GpuDirtyGeneration()) return false;
     return TryReadBacking(vaddr, data, size);
@@ -1409,8 +1415,13 @@ bool TryReadCleanShaderResourceRunBacking(uint64_t vaddr, void* data, uint64_t s
     if (TryReadSrtCleanPage(renderer, vaddr, data, size)) return true;
     auto& buffers = renderer.GetBufferCache();
     const auto generation = buffers.GpuDirtyGeneration();
-    if (buffers.HasGpuDirtyBytes(vaddr, size) ||
-        buffers.HasPendingBackingPublication(vaddr, size) ||
+    if (buffers.HasGpuDirtyBytes(vaddr, size)) {
+        if(data)if(const auto* exact=buffers.ExactProducerMirrorBytes(vaddr,size)) {
+            std::memcpy(data,exact,size);return true;
+        }
+        return false;
+    }
+    if (buffers.HasPendingBackingPublication(vaddr, size) ||
         renderer.GetTextureCache().HasCachedImageOverlap(vaddr, size) ||
         generation != buffers.GpuDirtyGeneration()) return false;
     // TryReadBacking validates every mapping under its shared map lock before
@@ -1443,6 +1454,13 @@ bool TryReadExactMatrixRunBacking(uint64_t vaddr, void* data, uint64_t size) {
     const auto generation=buffers.GpuDirtyGeneration();
     const auto image_epoch=images.ImageRegistrationEpoch();
     const auto mapping_epoch=g_virtual_ranges->MappingGeneration();
+    if(plan.groups.size()>Plan::MaxParts)return Result::Refused;
+    // One pointer per group, not a copy or allocation per DWORD. The serial
+    // renderer cannot mutate its records while the backing comparator runs.
+    std::array<const uint8_t*,Plan::MaxParts> exact_groups;
+    size_t group_index=0;
+    bool have_exact=false;
+    Graphics::ExactSmallProducer::MappingStamp exact_mapping{};
     // Prove ownership before taking the backing lock: never acquire renderer
     // locks from within that lock. No guest bytes are retained between calls.
     for(const auto& group:plan.groups){
@@ -1452,15 +1470,31 @@ bool TryReadExactMatrixRunBacking(uint64_t vaddr, void* data, uint64_t size) {
            !IsGpuAddressRange(address,group.bytes)||
            (address&4095u)+group.bytes>4096u||
            !IsMappedRange(group.address,group.bytes))return Result::Refused;
-        if(!ProveSrtCleanPage(renderer,address,group.bytes)&&
-           (buffers.HasGpuDirtyBytes(address,group.bytes)||
-            buffers.HasPendingBackingPublication(address,group.bytes)||
-            images.HasCachedImageOverlap(address,group.bytes)))return Result::Refused;
+        const uint8_t* exact=nullptr;
+        if(!ProveSrtCleanPage(renderer,address,group.bytes)) {
+            if(buffers.HasGpuDirtyBytes(address,group.bytes)) {
+                Graphics::ExactSmallProducer::MappingStamp stamp{};
+                exact=buffers.ExactProducerMirrorBytes(address,group.bytes,&stamp);
+                if(!exact || (have_exact && !(stamp==exact_mapping)))return Result::Refused;
+                exact_mapping=stamp;have_exact=true;
+            } else if(buffers.HasPendingBackingPublication(address,group.bytes) ||
+                      images.HasCachedImageOverlap(address,group.bytes))return Result::Refused;
+        }
+        exact_groups[group_index++]=exact;
     }
-    const auto unchanged=[&]{return generation==buffers.GpuDirtyGeneration()&&
-        image_epoch==images.ImageRegistrationEpoch()&&mapping_epoch==g_virtual_ranges->MappingGeneration();};
+    const auto unchanged=[&]{
+        if(generation!=buffers.GpuDirtyGeneration() ||
+           image_epoch!=images.ImageRegistrationEpoch() ||
+           mapping_epoch!=g_virtual_ranges->MappingGeneration())return false;
+        if(!have_exact)return true;
+        Graphics::ExactSmallProducer::MappingStamp current{};
+        return GetShaderResourceMappingStamp(current.backing,current.virtual_mapping) &&
+            current==exact_mapping;
+    };
     if(!unchanged())return Result::Refused;
-    const auto result=g_guest_address_space->CompareSrtBacking(plan,expected);
+    const auto result=have_exact
+        ? g_guest_address_space->CompareSrtBacking(plan,expected,std::span(exact_groups).first(group_index))
+        : g_guest_address_space->CompareSrtBacking(plan,expected);
     return unchanged()?result:Result::Refused;
 }
 

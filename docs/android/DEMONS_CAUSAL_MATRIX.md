@@ -9,6 +9,19 @@ PPSA01341 1.07. Controle: 144 flips em 30,265 s na captura 110207. Dois cortes i
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Candidata após #978 — regressão de custo da visão SRT
+
+| Aresta | Evidência / correção | Estado |
+|---|---|---|
+| #975 -> #978, 120 janelas | 2224,25 -> 2211,03 work/flip, PM4 50,45 -> 69,43 ms, materialize 1,62 -> 10,79, snapshots amostrados/flip 0,011 -> 5,933 | Regressão medida; percurso semelhante confirmado, patches não idênticos |
+| 22e0328668b00aa3 -> identidade canônica -> replay | Captura completa da entrada vinculada ao writer; antes cada escalar revalidava, agora visão imutável reutiliza a autoridade e a entrada; comparação em grupos com backing real | 5.120.000 consultas locais, zero incorreto; CI/gameplay pendentes |
+| 0x16 b0667a34/0x20ed7fd70 e 7d5ad40f/0x2088800d0 | Ambos DWORD 48 de recursos 180/796; visão por identidade e fallback medido | 0x16 0,084 -> 10,033 ms/flip, correção de dependência SRT, não argumentos indiretos |
+| Snapshot -> materialize/bind | Recusar cópia nativa se palavra tem visão exata; preservar memo e fallback GPU-only em ausência de autoridade | Custo real após correção pendente |
+| Fonte parcial -> PM4 | Reduzir sondagens de 64 para 5/22, preservar admissões antigas; fallback escalar canônico limitado por writer | 40.000 casos sem palavra inventada |
+| Write/rebind/download/remap/BDA -> validade | Invalidar ou bloquear visão, manter GPU-dirty, não escrever backing e não alterar dependências | Testes locais, nenhuma regressão real certificada |
+
+Meta local: manter redução 0x15, recuperar 0x16 e remover custo serial adicional, não alterar UFC, patches ou política CI. Nenhum ramo real novo eliminado até captura.
+
 ## Candidata após #977 — 0x15 por produtor/versão
 
 | Aresta | Evidência e controle | Estado |

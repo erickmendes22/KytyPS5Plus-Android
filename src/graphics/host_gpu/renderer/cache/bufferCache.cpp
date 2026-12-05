@@ -328,6 +328,9 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 		    {
 			    const std::unique_lock lock(m_gpu_modified_mutex);
 			    if(m_color_metadata_fills.active)m_color_metadata_fills.Invalidate(address,bytes);
+                // The exact SRT view is valid only while this native version
+                // owns the dirty bytes. Keep the record itself for witnesses.
+                m_exact_producer_reads.RetireMirrors(address,bytes);
                 m_gpu_modified_ranges.Subtract(address, bytes);
 		    }
 	    });
@@ -632,6 +635,7 @@ void BufferCache::RetagShaderWrite(uint64_t vaddr, uint64_t size, uint64_t prepa
 	// The producer's range was already marked GPU-written during binding.
 	// Only update its final command tick; do not expand protected/dirty bytes.
     if(m_color_metadata_fills.active)m_color_metadata_fills.Invalidate(vaddr,size);
+    m_exact_producer_reads.RetireMirrors(vaddr,size);
 	StampPendingWrites();
 	SetWriteTick(vaddr, vaddr + size, m_scheduler.CurrentTick());
 	if (m_readback_lead_enabled) NoteReadbackLeadWrite(vaddr, size);
@@ -1645,15 +1649,70 @@ bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
                                       canonical_period796);
 }
 
+// Exact read-only SRT view: the full canonical producer is an identity.
+// Reuse the captured bound input, not an allocated copy of its output.
+// No scheduler operation, guest backing write, page unprotect or dirty-range
+// change is permitted here. The original writer/ownership checks are done
+// once for the whole table and rechecked if the image ownership epoch moves.
+const uint8_t* BufferCache::ExactProducerMirrorBytes(uint64_t address,uint64_t bytes,
+        ExactSmallProducer::MappingStamp* result_stamp) {
+    if(!bytes || bytes>ExactProducerMirror::MatrixBytes || ((address|bytes)&3u) ||
+       !m_exact_producer_reads.Active() ||
+       !DemonsSrtHot::Enabled() || !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() ||
+       GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
+       m_scheduler.Current().IsInvalid() || m_exact_mirror_bda_open)return nullptr;
+    auto* record=m_exact_producer_reads.Find(address,bytes);
+    if(!record || !record->mirror.Available())return nullptr;
+    // Empty queues need only atomic loads. A disjoint asynchronous writer
+    // must not force this otherwise exact SRT view back to a readback.
+    const auto begin=record->destination.address,length=record->destination.bytes;
+    if((m_scheduler.HasOutstandingPriorityOperations() &&
+        m_scheduler.HasOutstandingPriorityBackingWrite(begin,length)) ||
+       (m_has_pending_publications.load(std::memory_order_acquire) &&
+        HasPendingBackingPublication(begin,length)))return nullptr;
+    ExactSmallProducer::MappingStamp mapping{};
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
+       !(mapping==record->mapping)) {
+        record->mirror.Retire();
+        return nullptr;
+    }
+    const auto image_epoch=m_texture_cache.ImageRegistrationEpoch();
+    if(!record->mirror.Admit(true,image_epoch,[&] {
+        const auto* id=m_page_table.Find(begin>>PageTable::kPageBits);
+        ExactSmallProducer::MappingStamp after{};
+        const bool valid=LibKernel::Memory::IsMappedRange(begin,length) &&
+            !HasPendingBackingPublication(begin,length) && !IsRegionCpuModified(begin,length) &&
+            IsRegionGpuModified(begin,length) && !m_texture_cache.HasCachedImageOverlap(begin,length) &&
+            id && *id && !IsBufferInvalid(*id) && m_slot_buffers[*id].IsInBounds(begin,length) &&
+            HasExactProducerWriter(begin,length,record->writer) &&
+            LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) &&
+            after==mapping && image_epoch==m_texture_cache.ImageRegistrationEpoch() &&
+            !m_scheduler.HasOutstandingPriorityBackingWrite(begin,length);
+        static thread_local uint64_t validations=0;
+        const auto n=++validations;
+        if(n<=8||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_EXACT_MIRROR] validation={} admitted={} base=0x{:x} bytes={} writer={} reader_op=0x{:x}\n",
+            n,valid,begin,length,record->writer,Common::PerfStats::CurrentPm4Opcode()));
+        return valid;
+    }))return nullptr;
+    if(result_stamp)*result_stamp=mapping;
+    return reinterpret_cast<const uint8_t*>(record->source.data())+(address-record->destination.address);
+}
+
 bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t bytes,uint64_t shader,
                                        bool ordinary_matrix_run) {
     if ((!m_exact_producer_reads.Active() && shader!=DemonsSrtHot::MatrixReaderShader) ||
-       !data || !shader || bytes==0 || bytes>(ordinary_matrix_run?64u:16u) ||
+       !data || !shader || bytes==0 || bytes>64u ||
        ((address|bytes)&3u) || !GuestGpu::IsGpuThread() ||
        GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
        m_scheduler.Current().IsInvalid())return false;
     const auto opcode=Common::PerfStats::CurrentPm4Opcode();
     if (ordinary_matrix_run && !DemonsSrtHot::MatrixRun(shader,opcode,address,bytes)) return false;
+    if(const auto* exact=ExactProducerMirrorBytes(address,bytes)) {
+        std::memcpy(data,exact,bytes);
+        return true;
+    }
+    if(!ordinary_matrix_run && bytes>16u)return false;
     const auto note_matrix_refusal=[&](const char* reason) {
         if(ordinary_matrix_run || shader!=DemonsSrtHot::MatrixReaderShader || opcode!=0x35u ||
            address!=DemonsSrtHot::MatrixHotWord || bytes!=4) return;
@@ -1666,16 +1725,13 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
     if (!m_exact_producer_reads.Active()) {note_matrix_refusal("inactive");return false;}
     const bool legacy=!ordinary_matrix_run && ExactSmallProducer::Consumer(shader) &&
         (opcode==0x2du || opcode==0x35u);
-    // These are the measured shader-resource consumers. Do not alter 0x16's
-    // already-proven dispatch path or arbitrary guest fault reads.
-    const bool hot15=opcode==0x15u && bytes==4 &&
-        ((shader==0x3854cd9ed63e9e6bull && address==ExactSmallProducer::HotStructuralAddress) ||
-         (shader==0x2c94b316cd9a2ecaull && address==ExactSmallProducer::HotBranchAddress));
-    // Every 0x15 shader-resource reader may use a current certificate
-    // for the actual producer and interval. Find() and the subsequent
-    // owner/mapping/writer/arithmetic guards are still mandatory.
+    // Scope the expensive scalar fallback to measured readers and the
+    // previous admission policy. Full canonical tables use the cheap view.
+    // The two 0x16 SRT scalars are not indirect dispatch arguments.
+    const bool hot15=opcode==0x15u && ExactProducerMirror::MeasuredScalar(opcode,address,bytes);
+    const bool hot16=opcode==0x16u && ExactProducerMirror::MeasuredScalar(opcode,address,bytes);
     const bool generic = DemonsSrtHot::Enabled() &&
-        (opcode==0x15u || ordinary_matrix_run || ExactSmallProducer::MayReadOrdinary(opcode, bytes,
+        (hot15 || hot16 || ordinary_matrix_run || ExactSmallProducer::MayReadOrdinary(opcode, bytes,
             DemonsSrtHot::WorthTryingScalarProof(shader, address)));
     if(!legacy&&!generic)return false;
     auto* record=m_exact_producer_reads.Find(address,4);
@@ -1683,6 +1739,10 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
        (!generic && !ExactSmallProducer::SamplerSpan(shader,address-record->destination.address,bytes))) {
         note_matrix_refusal("no_record_or_span");return false;
     }
+    // A partial/retired canonical view must not turn one page publication
+    // into thousands of individually validated reads. Fall back to the old
+    // authoritative publication after a small per-writer budget.
+    if(record->canonical_identity && record->successful_reads>=ExactProducerMirror::ScalarBudget)return false;
     const auto refuse=[&](const char* reason) {
         note_matrix_refusal(reason);
         static thread_local uint64_t count=0;
@@ -1710,7 +1770,10 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
         address==ExactSmallProducer::HotStructuralAddress;
     bool proven=generic ? m_exact_producer_reads.ReadRange(*record,address,std::span(values).first(bytes/4))
                         : m_exact_producer_reads.Read(*record,shader,address,std::span(values).first(bytes/4));
-    if(!proven && hot_structural)proven=record->HotStructuralWord(address,values[0]);
+    if(!proven && hot_structural) {
+        proven=record->HotStructuralWord(address,values[0]);
+        if(proven && record->successful_reads!=UINT32_MAX)++record->successful_reads;
+    }
     if(hot_structural) {
         static thread_local uint64_t attempts=0;
         const auto n=++attempts;
@@ -1827,6 +1890,13 @@ const char* BufferCache::PrepareNativeDsBufferClear(uint64_t address, uint64_t r
 
 // Prepare the possible Vulkan samplers from the certified writer, as the PC heap path does.
 bool BufferCache::GetProducerSamplerMirror(uint64_t address, ProducerSamplerDomain::Samplers& output) {
+    // A fully certified descriptor is a singleton; retain ordinary memo
+    // semantics without rebuilding a candidate-domain vector for this writer.
+    if(!m_sampler_witness.pending)if(const auto* exact=ExactProducerMirrorBytes(address,16)) {
+        output.resize(1);
+        std::memcpy(output.front().data(),exact,16);
+        return true;
+    }
     const char* failure=nullptr;
     auto* record = CertifiedProducerDescriptor(address,&failure);
     if(record) {
@@ -2046,7 +2116,10 @@ Buffer* BufferCache::NativeSrtWordSource(uint64_t guest,uint64_t& address) {
     if(!m_targeted_readback || !ShaderWriteRetickEnabled() || !GuestGpu::IsGpuThread() ||
         GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
         m_scheduler.Current().IsInvalid() || (guest&3u) ||
-        !Kernel::AddressFold::FoldSpan(guest,4,&address) || !GuestRange{address,4}.Valid() ||
+        !Kernel::AddressFold::FoldSpan(guest,4,&address) || !GuestRange{address,4}.Valid())return nullptr;
+    // The normal SRT reader/memo can use the complete exact view. Do not
+    // allocate a native snapshot or terminate a render pass for these words.
+    if(ExactProducerMirrorBytes(address,4) ||
         m_scheduler.HasOutstandingPriorityBackingWrite(address,4) || HasPendingBackingPublication(address,4) ||
         !m_memory_tracker.IsRegionGpuModified(address,4) || IsRegionCpuModified(address,4))return nullptr;
     const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
@@ -3549,6 +3622,8 @@ void BufferCache::PollRtHalfCheck() {
 }
 
 void BufferCache::PrepareBdaWrites() {
+    // No read-only view is usable while the BDA write set is unknown.
+    m_exact_mirror_bda_open=true;
     m_color_metadata_fills.Invalidate(0,0);
     if(m_native_input_proofs.Active())m_native_input_proofs.Invalidate(0,0);
 	m_fault_manager.PrepareBdaWrites();
@@ -3556,6 +3631,7 @@ void BufferCache::PrepareBdaWrites() {
 
 void BufferCache::SettleBdaWrites(uint64_t shader_hash) {
 	auto writes = m_fault_manager.CollectBdaWrites();
+    if(writes.dropped)m_exact_producer_reads.RetireMirrors(0,0);
 	// If compaction overflows, every resident buffer is treated conservatively as written.
 	RangeSet touched;
 	if (writes.overflow) {
@@ -3581,6 +3657,8 @@ void BufferCache::SettleBdaWrites(uint64_t shader_hash) {
 			++settled;
 		}
 	});
+    // All actual touched ranges went through MarkWritten/Invalidate above.
+    m_exact_mirror_bda_open=false;
 	static std::atomic<uint32_t> reports {0};
 	if ((writes.dropped != 0 || writes.overflow || settled != 0) &&
 	    reports.fetch_add(1, std::memory_order_relaxed) < 96) {

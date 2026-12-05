@@ -2,6 +2,7 @@
 #include "graphics/host_gpu/renderer/demonsHotVolumePolicy.h"
 #include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 #include "graphics/host_gpu/renderer/NativeProducerInputProof.h"
+#include "common/srtBatchCompare.h"
 #include <cassert>
 #include <cstdio>
 #include <limits>
@@ -180,7 +181,7 @@ static void CheckAll15Consumers() {
             else {baseline.complete=false;if(have[768])baseline.known.set(768);}
             const bool ok=CaptureSparseTable(std::span(recovered).first(words),availability,
                 [&](size_t first,std::span<uint32_t> out){++calls;return read(first,out);});
-            assert(calls<=64);
+            assert(calls<=(words==796?5u:22u));
             if(!ok){assert(!availability.Any());continue;}
             ReadTable table;
             assert(table.Arm(shape,std::span(recovered).first(words),std::array{words,words,0u,0u},
@@ -195,7 +196,7 @@ static void CheckAll15Consumers() {
                 else assert(value==0xdeadbeefu && recovered[i]==0xdeadbeefu);
                 ++checks;
             }
-            for(unsigned i:words==180?std::array{156u,72u,80u,168u}:std::array{768u,608u,180u,24u})
+            for(unsigned i:words==180?std::array{48u,156u,72u,80u,168u}:std::array{48u,768u,608u,180u,24u})
                 assert(availability.Has(i)==have[i]);
             table.Invalidate(shape.destination.address,4);assert(!table.Find(shape.destination.address,4));
         }
@@ -220,9 +221,84 @@ static void CheckAll15Consumers() {
         native.Invalidate(shape.source.address,4);
         assert(!native.Read(&owner,shape.source.address+first*4ull,{1,2},std::span(&result,1)));
     }
-    std::printf("0x15 complete table admission: %u per-lane tests, canonical 180/796, 64-probe budget, owner invalidation passed\n",checks);
+    std::printf("0x15 complete table admission: %u per-lane tests, canonical 180/796, 5/22-probe budget, owner invalidation passed\n",checks);
+}
+static void CheckExactProducerMirror() {
+    namespace E=Libs::Graphics::ExactProducerMirror;
+    namespace B=::Common::SrtBatchCompare;
+    std::mt19937 rng(979);
+    unsigned validations=0,reads=0;
+    for(unsigned words:{180u,796u}) {
+        const auto base=words==180?E::Shared:E::Matrix;
+        const Shape shape{{0x200300000ull,words*4u},{base,words*4u},
+            {0x2174ff4f8ull,16},words,(words+63)/64};
+        ReadTable table;
+        std::array<uint32_t,MaxWords> input{},reference{};
+        for(unsigned trial=0;trial<1000;++trial) {
+            for(unsigned i=0;i<words;++i)input[i]=rng();
+            const auto seed=words==180?M::Canonical180Seed:M::CanonicalSeed;
+            for(unsigned i=0;i<words;++i)reference[i]=input[M::Index(i,words,seed)];
+            const auto params=std::array{words,words,0u,0u};
+            assert(table.Arm(shape,std::span(input).first(words),params,{1,2},trial+1,1,{},true));
+            auto* record=table.Find(base,4);assert(record&&record->mirror.Available());
+            const auto verify=[&]{++validations;return true;};
+            const auto old=validations;
+            for(unsigned i=0;i<256;++i) {
+                const auto first=rng()%words;
+                assert(record->mirror.Admit(true,1,verify));
+                assert(record->source[first]==reference[first]);
+                ++reads;
+            }
+            assert(validations==old+1);
+            assert(!record->mirror.Admit(false,1,verify)); // pending publication or remap
+            assert(record->mirror.Admit(true,1,verify)); // temporary blocker is not cached
+            assert(validations==old+1);
+            // A batch compares exact and actual clean backing groups together.
+            B::Plan plan;plan.valid=true;
+            plan.parts={{base,4,0},{base+4,4,4},{0x200000000ull,4,8}};
+            plan.groups={{base,8,0,2},{0x200000000ull,4,2,1}};
+            std::array<uint32_t,3> expected{reference[0],reference[1],0x12345678u};
+            uint32_t clean=expected[2];
+            auto as_bytes=[&]{return std::span<const uint8_t>(
+                reinterpret_cast<const uint8_t*>(expected.data()),sizeof(expected));};
+            auto compare=[&]{return B::Compare(plan,as_bytes(),[&](uint64_t address,uint32_t bytes)->const uint8_t* {
+                if(E::KnownSpan(address,bytes)&&record->mirror.Available())
+                    return reinterpret_cast<const uint8_t*>(record->source.data())+(address-base);
+                if(address==0x200000000ull&&bytes==4)return reinterpret_cast<const uint8_t*>(&clean);
+                return nullptr;
+            });};
+            assert(compare()==B::Result::Equal);
+            expected[1]^=1;assert(compare()==B::Result::Different);expected[1]^=1;
+            clean^=1;assert(compare()==B::Result::Different);clean^=1;
+            table.RetireMirrors(base&~uint64_t{4095},4096);
+            assert(table.Find(base,4)==record && !record->mirror.Available());
+            assert(compare()==B::Result::Refused);
+            assert(!record->mirror.Admit(true,2,verify));
+            // Rearming a new writer resets authority. New image overlap
+            // refuses and remains retired until an actual new writer.
+            assert(table.Arm(shape,std::span(input).first(words),params,{1,2},trial+1,1,{},true));
+            record=table.Find(base,4);assert(record->mirror.Admit(true,1,verify));
+            assert(!record->mirror.Admit(true,2,[]{return false;}));
+            assert(!record->mirror.Admit(true,3,verify));
+            table.Invalidate(base+4,4);assert(!table.Find(base,4));
+            SourceAvailability partial;partial.complete=false;partial.known.set(48);
+            assert(table.Arm(shape,std::span(input).first(words),params,{1,2},trial+1,1,partial,true));
+            record=table.Find(base,4);assert(record&&!record->mirror.Available());
+            uint32_t result=0;
+            assert(E::MeasuredScalar(0x16,base+192,4));
+            assert(record->Word(base+192,result)&&result==reference[48]);
+            assert(!record->Word(base+196,result));
+            assert(!E::MeasuredScalar(0x16,base+192,12)); // not dispatch arguments
+            table.Invalidate(base,4);
+            assert(table.Arm(shape,std::span(input).first(words),params,{1,2},trial+1,1,{},false));
+            assert(!table.Find(base,4)->mirror.Available());
+            table.Invalidate(base,4);
+        }
+    }
+    std::printf("exact SRT view: %u reads, %u validations, batch mismatch, publication, image epoch, partial 0x16 and rearm passed\n",reads,validations);
 }
 int main() {
+    CheckExactProducerMirror();
     CheckAll15Consumers();
     using Libs::Graphics::DemonsHotVolumePolicy::Skip;
     static_assert(Skip(true,true,0xb358b44018ddbcafull,0x15));

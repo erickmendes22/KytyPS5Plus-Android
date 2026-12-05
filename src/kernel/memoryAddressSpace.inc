@@ -252,13 +252,15 @@ public:
 	}
 
 	::Common::SrtBatchCompare::Result CompareSrtBacking(
-	        const ::Common::SrtBatchCompare::Plan& plan,std::span<const uint8_t> expected) {
+	        const ::Common::SrtBatchCompare::Plan& plan,std::span<const uint8_t> expected,
+            std::span<const uint8_t* const> exact_groups={}) {
 		using namespace ::Common::SrtBatchCompare;
-		if(!IsAvailable())return Result::Refused;
+		if(!IsAvailable() || (!exact_groups.empty()&&exact_groups.size()!=plan.groups.size()))return Result::Refused;
 		const std::shared_lock lock(m_mutex);
 		// The shared map lock pins the mapping for this batch only.
 		// Neighboring SRT groups frequently belong to the same mapping.
 		MapEntry entry{};
+        size_t group_index=0;
 		return Compare(plan,expected,[&](uint64_t guest,uint32_t bytes)->const uint8_t*{
 			uint64_t address=0;
 			if(!Kernel::AddressFold::FoldSpan(guest,bytes,&address))return nullptr;
@@ -269,7 +271,12 @@ public:
 			}
 			const auto offset=entry.backing_offset+address-entry.vaddr;
 			if(!RangeOk(offset,bytes))return nullptr;
-			return reinterpret_cast<const uint8_t*>(m_backing_base)+offset;
+            // The renderer prevalidated these immutable producer bytes before
+            // entering the backing lock. Keep the same group/part comparator
+            // and live mapping validation; no renderer callbacks under lock.
+            const auto* exact=exact_groups.empty()?nullptr:exact_groups[group_index];
+            ++group_index;
+			return exact?exact:reinterpret_cast<const uint8_t*>(m_backing_base)+offset;
 		});
 	}
 
@@ -930,8 +937,9 @@ public:
 	}
 
 	::Common::SrtBatchCompare::Result CompareSrtBacking(
-	        const ::Common::SrtBatchCompare::Plan& plan,std::span<const uint8_t> expected) {
-		return m_backing->CompareSrtBacking(plan,expected);
+	        const ::Common::SrtBatchCompare::Plan& plan,std::span<const uint8_t> expected,
+            std::span<const uint8_t* const> exact_groups={}) {
+		return m_backing->CompareSrtBacking(plan,expected,exact_groups);
 	}
 	bool TryReadBacking(uint64_t vaddr, void* data, uint64_t size) {
 		return m_backing->TryReadBacking(HostAddress(vaddr, size), data, size);

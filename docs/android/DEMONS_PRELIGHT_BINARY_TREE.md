@@ -9,6 +9,12 @@ PPSA01341 1.07. Controle: 144 flips em 30,265 s na captura 110207. Dois cortes i
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Contrato ativo após #978 — eliminar custo repetido da SRT
+
+Caso testemunha #975/978: 120 janelas de 110702 e 171627, 12,52 -> 10,44 flips/s, mesma ordem de work/flip; 0x15 11,64 -> 0,78 ms/flip e 0x16 0,084 -> 10,03 ms/flip. Produtor 22e0328668b00aa3 -> tabela canônica -> scalar do 0x16 (b0667a34/0x20ed7fd70 e 7d5ad40f/0x2088800d0) ou estrutura 0x15 -> replay/materialização. A primeira divergência local é a ausência de reaproveitamento da prova e a exclusão do 0x16 SRT da admissão anterior. O produtor original e sincronização nativa continuam. Visão somente SRT sobre a fonte integral, autoridade validada por writer, mapping atual, owner, ausência de publicação e epoch de imagem; compare os mesmos bytes com referência de identidade e fallback original. Retirar cópias nativas redundantes apenas quando visão é válida, usar gate escalar medido quando parcial. Não modificar dirty ledger ou proteção guest. 5.120.000 consultas e 40.000 casos de fonte parcial passaram na bancada; CI e gameplay pendentes.
+
+MATCH: baixar conjuntamente PM4/materialize/snapshots e espera agregada 0x15+0x16 sem nova migração. DIVERGENCE: identificar versão, motivo de recusa e custo de replay, corrigir mesma aresta; INCOMPLETE: não inferir ms/FPS de modelos. Sem conclusão de eliminação de ramo do jogo até próxima captura.
+
 ## Contrato ativo após #977 — ampliar o certificado para o produtor, não o primeiro consumidor
 
 22e0328668b00aa3 → entrada real do binding → RNE no GPU (períodos 180/796) → saída por palavra → leitor 0x15. Testemunhas da #975 em 110702: 3854cd9e/0x208880c10, 75c33e9d/0x208880990, 71e0e299/0x20ed7ff20, 796a4b72/0x20ed7fdd0, ced3513f/0x20ed7fdf0, a8ae237b/0x2088802e0, 3e39aa8d/0x208880070, 7cbb6b7b e 69918998/0x20ed7ff50; ramificação 2c94b316/0x20ec7ff70 preservada. A primeira divergência local era restrição de captura/admissão; ampliar sem remover os guardas de autoridade. 1.952.000 comparações aritméticas independentes, 40.000 casos de máscara com teto 64 sondagens, 480.000 consultas de cache nativo; resultado local, não desempenho real.

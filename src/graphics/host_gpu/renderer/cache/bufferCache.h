@@ -112,6 +112,10 @@ public:
         bool canonical_period796 = false);
     [[nodiscard]] bool TryReadExactProducer(uint64_t address, void* data, uint64_t bytes,
                                             uint64_t shader,bool ordinary_matrix_run=false);
+    // SRT-only immutable source bytes, never guest backing or a native
+    // ownership transfer. Valid until the next serial renderer mutation.
+    [[nodiscard]] const uint8_t* ExactProducerMirrorBytes(uint64_t address,uint64_t bytes,
+        ExactSmallProducer::MappingStamp* stamp=nullptr);
     [[nodiscard]] bool CanCaptureCurrentMatrixLeaf(uint64_t address);
     [[nodiscard]] bool GetProducerSamplerMirror(uint64_t address, ProducerSamplerDomain::Samplers& output);
     [[nodiscard]] uint64_t GetProducerWritableCandidate(uint64_t address, std::array<uint32_t, 4>& expected);
@@ -374,6 +378,7 @@ private:
 	// changes take the lock exclusively, the front's queries shared (record-thread reads need none).
 	RangeSet                                          m_gpu_modified_ranges;
     ExactSmallProducer::ReadTable m_exact_producer_reads;
+    bool m_exact_mirror_bda_open=false;
     ColorMetadataFillProof::Table m_color_metadata_fills;
     NativeProducerInputProof::Table m_native_input_proofs;
     DemonsSamplerWitness::Tracker m_sampler_witness;
