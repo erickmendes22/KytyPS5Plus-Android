@@ -65,9 +65,14 @@ constexpr Proof MatrixProof() {
     const auto corrected = Corrected(MatrixSeed, MatrixPeriod);
     return {corrected, corrected, MatrixPeriod};
 }
-static_assert([]{for(uint32_t i=0;i<MatrixPeriod;++i)
-    if(Index(i,MatrixPeriod,MatrixSeed)!=i || !MatrixProof().Certifies(i))return false;
-    return true;}());
+static_assert([] {
+    for (uint32_t i = 0; i < MatrixPeriod; ++i) {
+        if (Index(i, MatrixPeriod, MatrixSeed) != i || !MatrixProof().Certifies(i)) {
+            return false;
+        }
+    }
+    return true;
+}());
 constexpr Proof Compile(uint32_t period) {
     const auto seeds=BoundSeeds(period);if(!seeds.valid)return {};
     // readfirstlane selects the seed used in the scalar correction, but
