@@ -203,7 +203,9 @@ def run(args, output):
                repo / "src/graphics/host_gpu/pageManager.h", repo / "src/graphics/host_gpu/regionManager.h",
                repo / "src/graphics/host_gpu/rangeSet.h", repo / "src/kernel/addressFold.h",
                repo / "src/graphics/host_gpu/renderer/cache/multiLevelPageTable.h",
-               repo / "src/graphics/host_gpu/renderer/ExactWriterTickMap.h"]
+               repo / "src/graphics/host_gpu/renderer/ExactWriterTickMap.h",
+               repo / "src/graphics/host_gpu/renderer/ExactSmallProducerRead.h",
+               repo / "src/graphics/host_gpu/renderer/cache/ColorMetadataFillProof.h"]
     manifest = {
         "status": "pass", "command": command, "passed_controls": controls,
         "source_sha256": {str(path.relative_to(repo)): hashlib.sha256(path.read_bytes()).hexdigest()
