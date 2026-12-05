@@ -106,7 +106,7 @@ struct WaitSnapshot {
                                      WaitCause fallback = WaitCause::Other);
 void Add(Site site, uint64_t duration_ns, WaitTag wait);
 [[nodiscard]] WaitSnapshot TakeWaitAttribution();
-[[nodiscard]] std::string FormatWaitAttribution(const WaitSnapshot& snapshot, double seconds);
+[[nodiscard]] std::string FormatWaitAttribution(const WaitSnapshot& snapshot, double seconds, bool ufc = false);
 void NoteDescriptor(bool reused);
 void NoteSubmit(uint32_t work_items);
 void NoteBatch(uint32_t queued_command_buffers);

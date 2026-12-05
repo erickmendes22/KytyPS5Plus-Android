@@ -406,14 +406,14 @@ WaitSnapshot TakeWaitAttribution() {
     }
     return snapshot;
 }
-std::string FormatWaitAttribution(const WaitSnapshot& snapshot, double seconds) {
+std::string FormatWaitAttribution(const WaitSnapshot& snapshot, double seconds, bool ufc) {
     constexpr std::array families {"timeline", "finish", "priority"};
     constexpr std::array causes {"stream", "mesh_ring", "download", "read_fault", "write_fault",
         "indirect", "metadata", "gc_buffer", "gc_image", "gc_image_chunk",
         "fault_buffer", "swapchain", "descriptors", "flush",
         "finish", "background_priority", "other"};
     static_assert(families.size() == WaitFamilyCount && causes.size() == WaitCauseCount);
-    auto line = fmt::format("[DS_WAIT] dt_s={:.6f} scope=elapsed_calls sampled=0 families_may_overlap=1", seconds);
+    auto line = fmt::format("[{}] dt_s={:.6f} scope=elapsed_calls sampled=0 families_may_overlap=1", ufc ? "UFC6_WAIT" : "DS_WAIT", seconds);
     for (size_t family = 0; family < WaitFamilyCount; ++family) {
         const auto total = snapshot.families[family].Total();
         line += fmt::format(" {}_count={} {}_ns={}", families[family], total.count, families[family], total.ns);
@@ -646,7 +646,7 @@ void ReportMaybe() {
         const auto index = static_cast<size_t>(s);
         return counts[index] ? static_cast<double>(total[index]) / counts[index] / 1000.0 : 0.0;
     };
-    if (EnvEnabled("KYTY_DS_PERF")) Log::WriteToConsoleAndLog(FormatWaitAttribution(wait_snapshot, seconds));
+    Log::WriteToConsoleAndLog(FormatWaitAttribution(wait_snapshot, seconds, !EnvEnabled("KYTY_DS_PERF")));
     if (EnvEnabled("KYTY_UFC6_PERF")) {
         const auto [hits, walks] = ::Common::UfcPureSrtStats::Take();
         Log::WriteToConsoleAndLog(fmt::format("[UFC6_PURE_SRT] dt={:.2f}s hits={} capture_walks={}\n", seconds, hits, walks));

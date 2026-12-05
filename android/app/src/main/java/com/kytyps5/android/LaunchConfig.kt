@@ -200,6 +200,8 @@ object LaunchArgs {
                     // exclude other workers. No frequency/priority changes.
                     "--env", "KYTY_CPU_PLACE=17",
                     "--env", "KYTY_UFC6_RESERVE_PM4=1",
+                    "--env", "KYTY_DS_SRT_COHERENT=0",
+                    "--env", "KYTY_DS_LOOKUP_FAST=1",
                     // #958 formatted more than 409 million guest HLE events during one session.
                     "--env", "KYTY_RECENT_HLE_RING=0",
                     // CPU-side memo of pure CB register -> render target descriptions.

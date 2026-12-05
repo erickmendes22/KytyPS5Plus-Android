@@ -741,3 +741,9 @@ No UFC a captura 224038 confirma afinidade PM4 e consumo dos quatro blocos do co
 Capturas 212058, 223756 e 231859. Nos últimos 60 intervalos DS_PERF, as taxas foram 11,40, 10,30 e 10,21 flips/s. O componente 0x16 da espera de download subiu de 0,10 para 20,15 e 12,01 ms/flip. As cenas não têm sincronização suficiente para atribuir toda a diferença a uma instrução. Restaurar conjuntamente os blobs de renderização, recompilação e testes da revisão 0bfee38 (#951). Não há novo corte causal em gameplay; a próxima comparação mede recuperação com mesmo save, percurso e câmera. As alterações do árbitro e da afinidade UFC permanecem.
 
 UFC PPSA23566, captura 232123. 516 flips em 60,20 s, 8,57 flips/s. O último evento do anel HLE foi 409439702. Desligar o anel no perfil normal do UFC elimina a formatação e as escritas de diagnóstico na execução dos thunks. O custo eliminado é conhecido em operações; o efeito no tempo de quadro ainda precisa de medição no aparelho.
+
+### UFC após #959 — captura 233735
+
+Os 171 membros ds-lighting-capture do ZIP têm os mesmos nomes e CRCs do ZIP anterior 232123. A exportação passa pelo mesmo opt-in 7/8 do gravador. O renderizador de Demon’s Souls mantém a política da #959. Nenhum novo ramo causal de Demon’s Souls eliminado.
+
+UFC: 527 flips em 60,31 s nas últimas 60 janelas, CPU PM4 78,40 ms/flip e espera de timeline 33,59 ms/flip, métricas de escopos distintos. A política explícita do launcher resolve a decisão de coerência antes da consulta recorrente a TITLE_ID; habilita as consultas versionadas de metadados. Reutilizar os contadores já coletados para distinguir a origem da espera. Comparar no mesmo round e câmera. O ganho em gameplay está pendente.

@@ -177,11 +177,16 @@ void PipelineCacheLog(fmt::format_string<Args...> format, Args&&... args) {
 // The Android launcher supplies an explicit, title-scoped switch so all
 // material / BVH / lighting producer and consumer programs use the same path.
 bool DsCoherentSrtEnabled() {
-	static const bool forced = [] {
+	// A normal UFC launch explicitly selects ordinary reads. Avoid locking
+	// the SFO registry for every shader scalar on this hot path.
+	static const auto policy = []() -> std::optional<bool> {
 		const char* value = std::getenv("KYTY_DS_SRT_COHERENT");
-		return value != nullptr && value[0] == '1' && value[1] == '\0';
+		if (value && std::strcmp(value, "0") == 0) return false;
+		if (value && std::strcmp(value, "1") == 0) return true;
+		return std::nullopt;
 	}();
-	if (forced) {
+	if (policy == false) return false;
+	if (policy == true) {
 		static const bool reported = [] {
 			PipelineCacheLog("[DS_SRT_COHERENCE] enabled=1 source=launch early_title_safe=1");
 			return true;
