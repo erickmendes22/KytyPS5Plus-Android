@@ -289,7 +289,6 @@ void BufferCache::DeleteBuffer(BufferId id) {
 
 template <bool async>
 bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size) {
-    if constexpr (!async) m_matrix_word_witness={};
 	std::vector<vk::BufferCopy> copies;
 	uint64_t                    total_size     = 0;
 	const auto                  buffer_address = buffer.CpuAddress();
@@ -317,6 +316,7 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 	uint64_t exact_writer = 0, read_tick = 0;
 	bool profile_srt = false;
 	if constexpr (!async) {
+        m_matrix_word_witness={};
 		if (m_targeted_readback || Common::PerfStats::Enabled()) {
 			start_ns = Common::PerfStats::Detail::MonotonicNs();
 			for (const auto& copy: copies) {
