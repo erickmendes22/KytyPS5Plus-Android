@@ -20,46 +20,59 @@ namespace Common::UfcVisualOverlay {
 // Only read views are substituted, after all selected extents pass both hashes.
 struct Delta { uint32_t at; std::string_view before,after; };
 struct Spec { std::string_view file; uint64_t at; uint32_t size; std::string_view before,after; std::vector<Delta> deltas; };
-inline constexpr std::string_view Game="Patch/Ps5/superbundlelayout/ufc_installpackage_00/cas_02.cas";
-inline constexpr std::string_view Data="Data/Ps5/superbundlelayout/ufc_installpackage_00/cas_03.cas";
-inline constexpr std::string_view Manifest="Patch/Ps5/superbundlelayout/ufc_installpackage_00/cas_03.cas";
-inline constexpr std::string_view OriginalGame="740bc5b7a53776fbfce0ab8d9deab2b5bbbd6fc896efcca7bb83519eac3db5f2";
-inline std::vector<Spec> ActorSpecs(unsigned mask) {
-    if(mask==0||mask>3)return {};
-    const bool slc=mask&1,ref=mask&2;
-    const std::string_view game_sha=slc?(ref?"d6ad31119416ff711c787deaf81d0df1a14a6380a7c4783b6769520072042a75":"b263473bace3101d28fb0e609ceae795bd3a88c6eb276624570c1d6d1bebc2f9"):"0b8a049ed06eb9ab5c61cd63d6ffab2c9d9a3ba5d5227888def475d10c38c4dc";
-    const std::string_view game_sha1=slc?(ref?"7161f6b3e62d001737e90d50868aaba3103445a8":"af4997046ee762bf59c61fa9a802925263813712"):"5d4a84208f3f10d8d3dede0177e9940ca5813420";
-    std::vector<Delta> game;
-    if(slc){game.push_back({635470,"536877","486964"});game.push_back({635488,"536877","486964"});}
-    if(ref)game.push_back({2073416,"1831","570c"});
-    std::vector<Spec> out{{Game,262879045,4306592,OriginalGame,game_sha,std::move(game)}};
-    if(slc)out.push_back({Data,248999104,474,"cb582999c1100e94f32f916f2615d23b9b73ed78d1663dad7afaa8466ae3b511","9693e5c2597dfe4c6feaa9341f29a6cda736be6650005d1564376aacaa74d4cd",{{249,"53484f57","48494445"},{276,"53484f57","48494445"},{303,"536877","486964"},{321,"536877","486964"}}});
-    if(ref)out.push_back({Data,244903612,560,"be6a496e6f29de63953c98f530acbea7b6bb84148dad66549300b505b06b6288","c08bf71146f102a3b5bbd15bb69cc121a617d2fa4414d695965382b2e11e9b84",{{236,"00","01"}}});
-    for(unsigned i=0;i<2;++i){
-        const std::string_view before=i?"2814f6db9db0e7b9adc8cab9cc2c3ad457c9922f8eef32e53fa83535d7756908":"30c1d61143ce901db4c23f20f94db5c1bbfb8e85201b5b3e44ce24dc776506f4";
-        const std::string_view after=i?(slc?(ref?"b8ca3f6b53f49244604b0bb2db062e6937116322d23c1c6baad58234bec8ec8a":"e3b4dceeb68232ef3ae78f5509f8a7207dad53de73f1cc60c854368b6df36fba"):"99ba67488d97b86848d45b24f556712efe3b638259d0f75168e3557de88fa5e3"):(slc?(ref?"b6e351c34b7c33d078e52a6552a579412a833af25e4de9175ecbb0b41fcebff4":"f9dfcf9a08921a20a913fce67ff81914f75a3aff6b7825cf742137e8cc7eead8"):"a9ae09bd3ff88b249f655c7707aa743fad633766068825d7de0ec657ce7e722f");
-        std::vector<Delta> changes{{796,"7c07aec6eff296e6e52cd3514bb3218d6f3a006b",game_sha1}};
-        if(ref)changes.push_back({i?57796u:58176u,"e9bb4b41be27d9050e3a91982074c37ce5b3d350","26bd1bad378284fe9a483caafbd4fcb613eaeed9"});
-        if(slc)changes.push_back({i?119856u:120236u,"7be7bf35e373442532b15c1a849bd5036a2254f0","c77d64500d6c3f75bc84bceb9ce22934f904fda0"});
-        out.push_back({Manifest,i?42045969u:42832005u,i?786036u:975965u,before,after,std::move(changes)});
-    }
-    return out;
-}
-inline std::vector<Spec> PlanarSpecs(){
-    return {
-        {"Data/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",25842322,394,"25f065e40e1bb6e3c0c6c80602b8820e372622ed2e245a9b2cad21d6eaf47c1a","0d7d0e93e0b0334a68c5891394db64233f707cc2f3a993f2bc7e44648466f8e6",{{151,"00","01"}}},
-        {"Data/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",774674188,410,"402f675583cd10d7f79ecfbe4343d067d9461b2b185ba8b08fac2751c7c1c3bd","d7611eb4ac150c3b55360d2e98407a948916b6dc80cef03461acb1f45989133b",{{151,"00","01"}}},
-        {"Data/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",774674598,420,"624e5ffc3403ad693609293c35ebb07a54f8c354be0d2ae5c5d03bf21db14211","d9cad7b73693f41da30bcf5d01a03bf2ae3c40743fcc39bbdcca3c1d778f8e64",{{151,"00","01"}}},
-        {"Data/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",116869396,402,"0fec5e95c42a52ae6709d6503b8639a91e82eb650421a1820d6851144a471c67","fb87de527abc8881a225411d15c8723d2f2802ab983b58a1e87b8a97df29127e",{{151,"00","01"}}},
-        {"Data/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",774675018,396,"ea6c85bfe6beaeebcc9336d10720985879c415ac511cad0dce91ba879176f466","8e4503e17b8e4ff3d579c0866fa8c40f08575fbb1b59f61bf61c9c79e37e1c61",{{151,"00","01"}}},
-        {"Patch/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",74435909,8540082,"88bc251986e0dd2f604d802e71566a28a18f8d95b8b07950ef6c45b9999180ab","183002042766933e38da47673ed97a30a862861a4574a3b213dd507d98e326ce",{{272796,"cffaf7c112b54da9c374c946d21d5734f446307d","257b8725e61884194b359255bdf599b5358f01cc"},{1492556,"c2569fdb448b928d18deb8d2593a8c685e274045","63d739e8cb92a9db78e4bd4f3b8a10394b6ce681"},{1492576,"eb91859df1697387b83bdc974cf0f8ab539a3e3b","513a48723d7ea11a5247bf2054d666869033fc3a"},{1492596,"c33619651e7ca2dd47113ff01ff7e1ecab4feaa8","6fcf70914d80dbe2de0a078f76641c5df65bb393"}}},
-        {"Patch/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",9388222,3950613,"22e464ad48d1f1c815a778e236e89bab5e894cde3abccafb1ebf6c1e43bfc490","86171487e63a6d3ce50b10c987b783371bc2ccf0785f191c7f6eac37189b84ac",{{329236,"5c1d4b729f726c394c0195dc24a11ac9b9e74612","c2de14ddb82b2bafba3d64ba3c5180905e61e9bf"}}},
-    };
-}
-inline std::vector<Spec> Specs(unsigned mask){
-    if(mask>7)return {};
-    auto out=ActorSpecs(mask&3u);
-    if(mask&4u){auto planar=PlanarSpecs();out.insert(out.end(),planar.begin(),planar.end());}
+inline std::vector<Spec> Specs(unsigned mask) {
+    if(mask>15)return {};
+    std::vector<Spec> out;
+    // slc_viewexclusion_prefab
+    switch(mask&1u) {
+    case 1u: out.push_back({"Patch/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",103239499,8056,"df8b509dbdf169d748610c76204201e0d4806b58e81a207ee802efba9c3d6901","f798766094618ea7e38697633ff65734a68a9cccbb088c7231be1305df57b0be",{{6188,"01000000","00000000"}}}); break;
+    default: break; }
+    // fighter_lod_group
+    switch(mask&4u) {
+    case 4u: out.push_back({"Data/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",25842322,394,"25f065e40e1bb6e3c0c6c80602b8820e372622ed2e245a9b2cad21d6eaf47c1a","244f00a62e273b7fe3dedd5c1618a6180732f5992973eddc5cdd66439829ac21",{{116,"00004842","0000c841"},{104,"0000c842","00004842"},{108,"00001643","00009642"},{128,"00004843","0000c842"},{144,"00007a43","0000fa42"},{124,"00208044","00200044"}}}); break;
+    default: break; }
+    // slc_gameplay_night_lodgrp
+    switch(mask&5u) {
+    case 1u: out.push_back({"Data/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",774674188,410,"402f675583cd10d7f79ecfbe4343d067d9461b2b185ba8b08fac2751c7c1c3bd","ce2b58e1f03417a4fa2fd05176450d46e279044d89a4e38fc642ae5c96e3dafd",{{96,"0ad7a33c","3333733f"}}}); break;
+    case 4u: out.push_back({"Data/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",774674188,410,"402f675583cd10d7f79ecfbe4343d067d9461b2b185ba8b08fac2751c7c1c3bd","39fb551ab2447814baf6406f5bbe60234130b4d30901d4f0e3a6dfca4c889769",{{116,"00004040","0000c03f"},{104,"00002041","0000a040"},{108,"00007041","0000f040"},{128,"0000c841","00004841"},{144,"00009642","00001642"},{124,"0000c842","00004842"}}}); break;
+    case 5u: out.push_back({"Data/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",774674188,410,"402f675583cd10d7f79ecfbe4343d067d9461b2b185ba8b08fac2751c7c1c3bd","844fc53fa39f1d07b9a1d09b545fc6d918fd40c48281d63fd49c85c203f8a539",{{116,"00004040","0000c03f"},{104,"00002041","0000a040"},{108,"00007041","0000f040"},{128,"0000c841","00004841"},{144,"00009642","00001642"},{124,"0000c842","00004842"},{96,"0ad7a33c","3333733f"}}}); break;
+    default: break; }
+    // slc_gameplay_night_xbss_lodgrp
+    switch(mask&5u) {
+    case 1u: out.push_back({"Data/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",774674598,420,"624e5ffc3403ad693609293c35ebb07a54f8c354be0d2ae5c5d03bf21db14211","e7e4cc36a4575311c622aa9dbb96d27ed43e38701852b73a1ecb8652f9a9140e",{{96,"0ad7a33c","3333733f"}}}); break;
+    case 4u: out.push_back({"Data/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",774674598,420,"624e5ffc3403ad693609293c35ebb07a54f8c354be0d2ae5c5d03bf21db14211","5504d5342e8828a4028f989e182dd64efad2a88a3eb4018e1e8e73559180a743",{{104,"00002041","0000a040"},{108,"00007041","0000f040"},{128,"0000c841","00004841"},{144,"00009642","00001642"},{124,"0000c842","00004842"}}}); break;
+    case 5u: out.push_back({"Data/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",774674598,420,"624e5ffc3403ad693609293c35ebb07a54f8c354be0d2ae5c5d03bf21db14211","f33497dd261cb64fefef7d38be58d014ef5b7e8e9cb6292dab4b7302dcafe3e6",{{104,"00002041","0000a040"},{108,"00007041","0000f040"},{128,"0000c841","00004841"},{144,"00009642","00001642"},{124,"0000c842","00004842"},{96,"0ad7a33c","3333733f"}}}); break;
+    default: break; }
+    // ufc_default_lod_group
+    switch(mask&4u) {
+    case 4u: out.push_back({"Data/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",116869396,402,"0fec5e95c42a52ae6709d6503b8639a91e82eb650421a1820d6851144a471c67","5c5fe50ae294d9daaf4624d932d761a1f8199cf3c7628ccadee4c781448a95b6",{{116,"00004842","0000c841"},{104,"0000c842","00004842"},{108,"00001643","00009642"},{128,"00004843","0000c842"},{144,"00007a43","0000fa42"},{124,"00208044","00200044"}}}); break;
+    default: break; }
+    // slc_referee_lodgrp
+    switch(mask&6u) {
+    case 2u: out.push_back({"Data/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",774675018,396,"ea6c85bfe6beaeebcc9336d10720985879c415ac511cad0dce91ba879176f466","61769e2ef45b3a9404b1cde1f8235d05a73116a8d517fbff7f4396ff8904abbc",{{96,"0ad7a33c","3333733f"}}}); break;
+    case 4u: out.push_back({"Data/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",774675018,396,"ea6c85bfe6beaeebcc9336d10720985879c415ac511cad0dce91ba879176f466","86d21ed257ef39b54d240fd60e0ef08735035ed256faf40e9d9b9437cd1fde77",{{116,"0000a040","00002040"},{104,"00002041","0000a040"},{108,"00007041","0000f040"},{128,"0000c841","00004841"},{144,"00009642","00001642"},{124,"0000c842","00004842"}}}); break;
+    case 6u: out.push_back({"Data/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",774675018,396,"ea6c85bfe6beaeebcc9336d10720985879c415ac511cad0dce91ba879176f466","8bf919007e49c8a38cbf9525c726cecec6d6b6ead7d469b48c3342406b4e00e1",{{116,"0000a040","00002040"},{104,"00002041","0000a040"},{108,"00007041","0000f040"},{128,"0000c841","00004841"},{144,"00009642","00001642"},{124,"0000c842","00004842"},{96,"0ad7a33c","3333733f"}}}); break;
+    default: break; }
+    // deferredgameplay_upsampled
+    switch(mask&8u) {
+    case 8u: out.push_back({"Data/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",538242205,2230,"1eba3752b213a2bdad332b371559db17297cd8ad6897d89c366fb79f33dba13a","82125f03c7a507ca962f341594487397538f678b0652f321952b5557290cb420",{{816,"00020000","00010000"},{888,"78010000","bc000000"},{1296,"00040000","00010000"},{1368,"f0020000","bc000000"},{976,"00080000","00010000"},{1048,"e0050000","bc000000"}}}); break;
+    default: break; }
+    // manifest 3
+    switch(mask&7u) {
+    case 1u: out.push_back({"Patch/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",74435909,8540082,"88bc251986e0dd2f604d802e71566a28a18f8d95b8b07950ef6c45b9999180ab","a9320b63ebfbcfd77519837ff2bceb60c32dff2a130c351a04709339a4894b83",{{270476,"58f9fbe29ea5a0ab29bae31ead92cb8233750297","277f2d269f2be0f749711aa59ff9150a5b420197"},{1492556,"c2569fdb448b928d18deb8d2593a8c685e274045","8bacbe126a67a38bb0d29db3d15cbc71608bceb8"},{1492576,"eb91859df1697387b83bdc974cf0f8ab539a3e3b","5ad1642a20548323cf1df2276ea3e1e5c89f23ff"}}}); break;
+    case 2u: out.push_back({"Patch/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",74435909,8540082,"88bc251986e0dd2f604d802e71566a28a18f8d95b8b07950ef6c45b9999180ab","2b9b504d0134d8c3d28c7c5bd5eb34a5f54af044ec0511f3689389f6f7164cc2",{{1492596,"c33619651e7ca2dd47113ff01ff7e1ecab4feaa8","792688f51e204a0c372d1ba219911ac849a7def6"}}}); break;
+    case 3u: out.push_back({"Patch/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",74435909,8540082,"88bc251986e0dd2f604d802e71566a28a18f8d95b8b07950ef6c45b9999180ab","4f7184705261fa86de57f5dd44b53e9f702e8e97e60302ed64a93183ae40ddd7",{{270476,"58f9fbe29ea5a0ab29bae31ead92cb8233750297","277f2d269f2be0f749711aa59ff9150a5b420197"},{1492556,"c2569fdb448b928d18deb8d2593a8c685e274045","8bacbe126a67a38bb0d29db3d15cbc71608bceb8"},{1492576,"eb91859df1697387b83bdc974cf0f8ab539a3e3b","5ad1642a20548323cf1df2276ea3e1e5c89f23ff"},{1492596,"c33619651e7ca2dd47113ff01ff7e1ecab4feaa8","792688f51e204a0c372d1ba219911ac849a7def6"}}}); break;
+    case 4u: out.push_back({"Patch/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",74435909,8540082,"88bc251986e0dd2f604d802e71566a28a18f8d95b8b07950ef6c45b9999180ab","40702ec2f92bebf70c847bee1c13763fc1a75c82c8f9910d87d3c9e3ba089819",{{272796,"cffaf7c112b54da9c374c946d21d5734f446307d","14d86e9a2035ff6b434190eae69b15ba0f2dae21"},{1492556,"c2569fdb448b928d18deb8d2593a8c685e274045","e2fab94610cc872db6c6c8d87f99d0619c3e705c"},{1492576,"eb91859df1697387b83bdc974cf0f8ab539a3e3b","b23b3221c3e40ef7f9cce6849cf4e70d1a90c0cd"},{1492596,"c33619651e7ca2dd47113ff01ff7e1ecab4feaa8","aaad4013e7290d5e3a2125417e0c968d50e96951"}}}); break;
+    case 5u: out.push_back({"Patch/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",74435909,8540082,"88bc251986e0dd2f604d802e71566a28a18f8d95b8b07950ef6c45b9999180ab","3d443b753de3667a672f86bda97810857484136c42a3f62632857e7283246a3b",{{270476,"58f9fbe29ea5a0ab29bae31ead92cb8233750297","277f2d269f2be0f749711aa59ff9150a5b420197"},{272796,"cffaf7c112b54da9c374c946d21d5734f446307d","14d86e9a2035ff6b434190eae69b15ba0f2dae21"},{1492556,"c2569fdb448b928d18deb8d2593a8c685e274045","c132b2f772259074c2425d23954a209770d83b07"},{1492576,"eb91859df1697387b83bdc974cf0f8ab539a3e3b","d7cc476753b81f89fcc217bc38c95251905372c9"},{1492596,"c33619651e7ca2dd47113ff01ff7e1ecab4feaa8","aaad4013e7290d5e3a2125417e0c968d50e96951"}}}); break;
+    case 6u: out.push_back({"Patch/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",74435909,8540082,"88bc251986e0dd2f604d802e71566a28a18f8d95b8b07950ef6c45b9999180ab","fed55f89efec31dd528b021554f563f4c75fa5ba034f389468771347f259583a",{{272796,"cffaf7c112b54da9c374c946d21d5734f446307d","14d86e9a2035ff6b434190eae69b15ba0f2dae21"},{1492556,"c2569fdb448b928d18deb8d2593a8c685e274045","e2fab94610cc872db6c6c8d87f99d0619c3e705c"},{1492576,"eb91859df1697387b83bdc974cf0f8ab539a3e3b","b23b3221c3e40ef7f9cce6849cf4e70d1a90c0cd"},{1492596,"c33619651e7ca2dd47113ff01ff7e1ecab4feaa8","91a2da70797d95db713f17aadf914391b2b9ecb4"}}}); break;
+    case 7u: out.push_back({"Patch/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",74435909,8540082,"88bc251986e0dd2f604d802e71566a28a18f8d95b8b07950ef6c45b9999180ab","8a9fbcc1a23fce10f618282dfef231159ab00093e8de81a3d581af481e0a058a",{{270476,"58f9fbe29ea5a0ab29bae31ead92cb8233750297","277f2d269f2be0f749711aa59ff9150a5b420197"},{272796,"cffaf7c112b54da9c374c946d21d5734f446307d","14d86e9a2035ff6b434190eae69b15ba0f2dae21"},{1492556,"c2569fdb448b928d18deb8d2593a8c685e274045","c132b2f772259074c2425d23954a209770d83b07"},{1492576,"eb91859df1697387b83bdc974cf0f8ab539a3e3b","d7cc476753b81f89fcc217bc38c95251905372c9"},{1492596,"c33619651e7ca2dd47113ff01ff7e1ecab4feaa8","91a2da70797d95db713f17aadf914391b2b9ecb4"}}}); break;
+    default: break; }
+    // manifest 4
+    switch(mask&12u) {
+    case 4u: out.push_back({"Patch/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",9388222,3950613,"22e464ad48d1f1c815a778e236e89bab5e894cde3abccafb1ebf6c1e43bfc490","5106e71c9cf5a4bd9bdf53f9005c04b9ce08f4c533baa04910f771aba293e149",{{329236,"5c1d4b729f726c394c0195dc24a11ac9b9e74612","7b0c70a2cd1605ecd6538842258d3f6a6b3cbea8"}}}); break;
+    case 8u: out.push_back({"Patch/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",9388222,3950613,"22e464ad48d1f1c815a778e236e89bab5e894cde3abccafb1ebf6c1e43bfc490","40b7dd3083ed4439ab51e26f1692b4d80a47db072d23aa92fee7f8ee7db52cef",{{373056,"755c67173b0cbba6845e4d04199769560b129efc","7d2061420a0016eb379b6a783eb8fb7c954cda83"}}}); break;
+    case 12u: out.push_back({"Patch/Ps5/superbundlelayout/ufc_installpackage_01/cas_01.cas",9388222,3950613,"22e464ad48d1f1c815a778e236e89bab5e894cde3abccafb1ebf6c1e43bfc490","df42e6085f94be53740680b536e5d0697aef8d5ee5ce625e96e410bd114de625",{{329236,"5c1d4b729f726c394c0195dc24a11ac9b9e74612","7b0c70a2cd1605ecd6538842258d3f6a6b3cbea8"},{373056,"755c67173b0cbba6845e4d04199769560b129efc","7d2061420a0016eb379b6a783eb8fb7c954cda83"}}}); break;
+    default: break; }
     return out;
 }
 inline std::string Sha256(std::span<const uint8_t> bytes) {
@@ -122,7 +135,7 @@ inline std::shared_ptr<const State> active;
 inline void Clear(){std::lock_guard lock(state_mutex);active.reset();}
 inline bool Enabled(const char* key){const char* v=std::getenv(key);return v&&std::string_view(v)=="1";}
 inline bool Install(const std::filesystem::path& root,std::string_view title,unsigned mask){
-    Clear();if(!mask)return true;if(title!="PPSA23566"||mask>7)return false;
+    Clear();if(!mask)return true;if(title!="PPSA23566"||mask>15)return false;
     std::vector<std::shared_ptr<FileView>> files;
     for(const auto& spec:Specs(mask)){
         std::error_code ec;auto path=std::filesystem::canonical(root/std::filesystem::path(spec.file),ec);

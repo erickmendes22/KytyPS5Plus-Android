@@ -136,6 +136,7 @@ void BufferCache::WriteDataBuffer(Buffer& buffer, uint64_t address, const void* 
 }
 
 void BufferCache::Register(BufferId id) {
+    if(m_native_input_proofs.Active()) {const auto& b=m_slot_buffers[id];m_native_input_proofs.Invalidate(b.CpuAddress(),b.Size());}
     if (m_sampler_witness.active) {
         const auto& b=m_slot_buffers[id];
         InvalidateHotSamplerWitness(b.CpuAddress(),b.Size(),"owner_register");
@@ -150,6 +151,7 @@ void BufferCache::Register(BufferId id) {
 }
 
 void BufferCache::Unregister(BufferId id) {
+    if(m_native_input_proofs.Active()) {const auto& b=m_slot_buffers[id];m_native_input_proofs.Invalidate(b.CpuAddress(),b.Size());}
     if (m_sampler_witness.active) {
         const auto& b=m_slot_buffers[id];
         InvalidateHotSamplerWitness(b.CpuAddress(),b.Size(),"owner_unregister");
@@ -626,6 +628,7 @@ bool BufferCache::ConsumeReadbackLead() {
 }
 
 void BufferCache::MarkWritten(uint64_t vaddr, uint64_t size) {
+    if(m_native_input_proofs.Active())m_native_input_proofs.Invalidate(vaddr,size);
     if(m_sampler_witness.active)InvalidateHotSamplerWitness(vaddr,size,"gpu_write");
     if (m_exact_producer_reads.Active()) m_exact_producer_reads.Invalidate(vaddr,size);
 	PipelineProbe::OnGpuWrite(vaddr, size);
@@ -1279,6 +1282,16 @@ void BufferCache::NoteHotSamplerPublication(uint64_t address,const void* data,ui
         ticket.serial,ticket.tick,raw[0],raw[1],raw[2],raw[3]));
 }
 
+void BufferCache::WatchExactProducerInputs(const ExactSmallProducer::Shape& shape) {
+    if(!shape.Valid() || shape.words!=180 || shape.destination.address!=DemonsSamplerWitness::Table ||
+       !DemonsSrtHot::Enabled() || !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() ||
+       GpuPipeline::BackIfCreated()!=nullptr)return;
+    NativeProducerInputProof::Mapping stamp{};
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virt))return;
+    m_native_input_proofs.Watch(shape.source.address,shape.source.bytes,stamp);
+    m_native_input_proofs.Watch(shape.params.address,shape.params.bytes,stamp);
+}
+
 bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
         const vk::DescriptorBufferInfo& bound,uint32_t adjustment,std::span<uint32_t> output) {
     if (output.size_bytes()!=bytes || output.size()>ExactSmallProducer::MaxWords || !bytes ||
@@ -1304,14 +1317,47 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
     auto& owner=m_slot_buffers[*id];
     if(owner.Handle()!=bound.buffer || !owner.IsInBounds(address,bytes) ||
        owner.Offset(address)!=offset)return false;
+    // The bytes of a preceding upload, retained under the live owner and
+    // mapping, are a stronger source than rereading a neighboring dirty page.
+    // Never use this path for a GPU-dirty source or a competing image.
+    const auto upload_eligible=[&] {
+        return !m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) &&
+               !HasGpuDirtyBytes(address,bytes) && !HasPendingBackingPublication(address,bytes) &&
+               !m_texture_cache.HasCachedImageOverlap(address,bytes);
+    };
+    NativeProducerInputProof::Mapping upload_stamp{},upload_after{};
+    if(m_native_input_proofs.Active() && output.size()<=NativeProducerInputProof::Table::MaxWords &&
+       upload_eligible() && LibKernel::Memory::GetShaderResourceMappingStamp(upload_stamp.backing,upload_stamp.virt)) {
+        std::array<uint32_t,NativeProducerInputProof::Table::MaxWords> native{};
+        if(m_native_input_proofs.Read(&owner,address,upload_stamp,std::span(native).first(output.size())) &&
+           upload_eligible() && LibKernel::Memory::GetShaderResourceMappingStamp(upload_after.backing,upload_after.virt) &&
+           upload_after==upload_stamp) {
+            std::copy_n(native.begin(),output.size(),output.begin());
+            static thread_local uint64_t hits=0;
+            const auto n=++hits;
+            if(n<=16||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+                "[DS_NATIVE_INPUT_PROOF] count={} address=0x{:x} bytes={} tick={}\n",
+                n,address,bytes,m_scheduler.CurrentTick()));
+            return true;
+        }
+    }
     const auto clean=[&] {
-        return !m_scheduler.HasOutstandingPriorityOperations() && !IsRegionCpuModified(address,bytes) &&
+        return !m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) && !IsRegionCpuModified(address,bytes) &&
                !HasGpuDirtyBytes(address,bytes) && !HasPendingBackingPublication(address,bytes) &&
                !m_texture_cache.HasCachedImageOverlap(address,bytes);
     };
     // Exact byte coverage, rather than a page-level false conflict, proves
     // backing authority for this already-bound immutable native input.
-    if(clean() && LibKernel::Memory::TryReadBacking(address,output.data(),bytes) && clean())return true;
+    if(clean() && LibKernel::Memory::TryReadBacking(address,output.data(),bytes) && clean()){
+        // Existing authority proof: seed only the currently watched native
+        // owner, so later disjoint publications do not erase these bytes.
+        if(m_native_input_proofs.Active() &&
+           LibKernel::Memory::GetShaderResourceMappingStamp(upload_after.backing,upload_after.virt) &&
+           upload_after==upload_stamp)
+            m_native_input_proofs.Upload(&owner,address,std::span<const uint8_t>(
+                reinterpret_cast<const uint8_t*>(output.data()),static_cast<size_t>(bytes)));
+        return true;
+    }
     // The original binding can also be an already-completed, fully GPU-owned
     // host-coherent native input. Read only its actual mapped native bytes,
     // never wait on or publish the source page. The bound VkBuffer/offset
@@ -1952,6 +1998,7 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 			return;
 		}
 		if(is_write && m_sampler_witness.active)InvalidateHotSamplerWitness(vaddr,size,"cpu_write");
+        if(is_write && m_native_input_proofs.Active())m_native_input_proofs.Invalidate(vaddr,size);
         if(is_write && m_exact_producer_reads.Active())m_exact_producer_reads.Invalidate(vaddr,size);
 		const UfcPerf::ScopedDownloadReader download_reader(reader);
 		m_readback_reader = reader;
@@ -2352,6 +2399,7 @@ bool BufferCache::SynchronizeBuffer(Buffer& buffer, uint64_t vaddr, uint64_t siz
         remaining -= window_size;
     }
     if (is_texel_buffer && !is_written) {
+        if(m_native_input_proofs.Active())m_native_input_proofs.Invalidate(vaddr,size);
         return SynchronizeBufferFromImage(buffer, vaddr, size);
     }
     return false;
@@ -2370,6 +2418,8 @@ vk::Buffer BufferCache::UploadCopies(Buffer& buffer, std::span<vk::BufferCopy> c
 			if (!LibKernel::Memory::CopySparseMemory(address, mapped + copy.srcOffset, copy.size)) {
 				EXIT("BufferCache: failed to read sparse guest buffer memory\n");
 			}
+            if(m_native_input_proofs.Active())m_native_input_proofs.Upload(&buffer,address,
+                std::span<const uint8_t>(mapped+copy.srcOffset,static_cast<size_t>(copy.size)));
             DemonsPrelightTrace::NoteVertexUpload(m_scheduler.CurrentTick(),address,mapped+copy.srcOffset,copy.size);
 			DemonsIndirectWitness::Signal(DemonsIndirectWitness::SignalKind::Upload,address,copy.size,true,
 			    m_scheduler.CurrentTick(),mapped+copy.srcOffset);
@@ -3221,6 +3271,7 @@ void BufferCache::PollRtHalfCheck() {
 }
 
 void BufferCache::PrepareBdaWrites() {
+    if(m_native_input_proofs.Active())m_native_input_proofs.Invalidate(0,0);
 	m_fault_manager.PrepareBdaWrites();
 }
 

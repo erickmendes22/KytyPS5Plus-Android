@@ -19,6 +19,7 @@
 #include "graphics/host_gpu/renderer/demonsReadbackLead.h"
 #include "graphics/host_gpu/renderer/ExactWriterTickMap.h"
 #include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
+#include "graphics/host_gpu/renderer/NativeProducerInputProof.h"
 #include "graphics/host_gpu/renderer/demonsSamplerWitness.h"
 #include "graphics/host_gpu/renderer/LocalDirtyProofEpoch.h"
 
@@ -99,6 +100,7 @@ public:
     void NoteHotSamplerRead(uint64_t address,const char* refusal,const ProducerSamplerDomain::Samplers& raw);
     void NoteHotSamplerPublication(uint64_t address,const void* data,uint64_t bytes);
     void InvalidateHotSamplerWitness(uint64_t address,uint64_t bytes,const char* reason);
+    void WatchExactProducerInputs(const ExactSmallProducer::Shape& shape);
     [[nodiscard]] bool CopyExactProducerInput(uint64_t address, uint64_t bytes,
         const vk::DescriptorBufferInfo& bound, uint32_t adjustment, std::span<uint32_t> output);
     [[nodiscard]] bool ArmExactProducer(const ExactSmallProducer::Shape& shape,
@@ -358,6 +360,7 @@ private:
 	// changes take the lock exclusively, the front's queries shared (record-thread reads need none).
 	RangeSet                                          m_gpu_modified_ranges;
     ExactSmallProducer::ReadTable m_exact_producer_reads;
+    NativeProducerInputProof::Table m_native_input_proofs;
     DemonsSamplerWitness::Tracker m_sampler_witness;
     ExactSmallProducer::MappingStamp m_sampler_witness_mapping{};
     unsigned m_sampler_witness_missing=0;

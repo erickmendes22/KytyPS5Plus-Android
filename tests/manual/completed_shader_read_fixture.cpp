@@ -184,6 +184,8 @@ struct Harness {
  void SetWriteTick(uint64_t,uint64_t,uint64_t);
  uint64_t WriterTick(uint64_t,uint64_t)const;
  Common::PerfStats::ReadbackMode ReadBackInPlace(Buffer&,const std::vector<std::pair<uint64_t,uint64_t>>&,uint64_t);
+ // The isolated publication fixture checks native byte visibility, not the optional witness logger.
+ void NoteHotSamplerPublication(uint64_t,const void*,uint64_t) {}
  std::vector<vk::BufferCopy> CollectPage(uint64_t,uint64_t);
  bool TryReadShaderBytesBeforePagePublication(uint64_t,void*,uint64_t,bool=true,bool=false);
  std::shared_ptr<const NativeSrtSnapshot> CaptureNativeShaderTable(uint64_t,uint64_t);

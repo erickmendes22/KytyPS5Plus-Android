@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "id": "noreferee",
-  "name": "Ocultar árbitro durante a luta (experimental)",
-  "description": "Ativa a configuração original de visibilidade do árbitro durante o combate. Não altera regras de interrupção ou separação.",
+  "name": "Reduzir visibilidade do árbitro (experimental)",
+  "description": "Aumenta o limite de área de culling no grupo exclusivo do árbitro. Não modifica as regras da luta. O desaparecimento efetivo do modelo precisa ser validado.",
   "launch": {
     "env": {
       "KYTY_UFC_HIDE_REFEREE": "1"

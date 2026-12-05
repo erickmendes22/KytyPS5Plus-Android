@@ -61,53 +61,11 @@ class Ufc6CrowdPatchTest {
         assertEquals(emptySet<String>(), GamePresets.effectivePresetIds("PPSA23566",emptySet()))
     }
 
-    @Test fun shadowMapsAreIndependentAndCombineWithEitherCrowdPreset() {
-        val title = "PPSA23566"
-        val presets = GamePresets.activePerformancePresets(title, catalog.forTitle(title))
-        val shadows = presets.single { it.id == "noshadowmaps" }
-        assertTrue(shadows.launch.env.isEmpty())
-        assertNull(shadows.launch.renderScale)
-        assertEquals(setOf("noshadowmaps"), GamePresets.effectivePresetIds(title, setOf("noshadowmaps")))
-        assertEquals(setOf("nocrowdprep", "noshadowmaps"),
-            GamePresets.effectivePresetIds(title, setOf("nocrowd", "nocrowdprep", "noshadowmaps")))
-        val directory = java.nio.file.Files.createTempDirectory("ufc-shadow-test").toFile()
-        try {
-            fun patchFile(preset: GamePreset): File = File(directory, preset.id + ".json").apply {
-                writeBytes(catalog.launchFileBytes(preset, requireNotNull(preset.launch.gamePatch)))
-            }
-            val shadowFile = patchFile(shadows)
-            val shadowJson = JSONObject(shadowFile.readText())
-            assertEquals("@ufc6-shadowmaps-signatures-v1", shadowJson.getString("version"))
-            val writes = shadowJson.getJSONArray("mods").getJSONObject(0).getJSONArray("memory")
-            assertEquals(11, writes.length())
-            for ((crowdId, expectedWrites) in listOf("nocrowd" to 4, "nocrowdprep" to 6)) {
-                val crowdFile = patchFile(presets.single { it.id == crowdId })
-                val combiner = PresetGamePatchCombiner(directory)
-                for (sources in listOf(listOf(crowdId to crowdFile, shadows.id to shadowFile),
-                        listOf(shadows.id to shadowFile, crowdId to crowdFile))) {
-                    val combined = JSONObject(combiner.combine(title, sources).readText())
-                    assertEquals("@ufc6-effects-combined-v2", combined.getString("version"))
-                    val mods = combined.getJSONArray("mods")
-                    assertEquals(2, mods.length())
-                    assertEquals(expectedWrites + 11, (0 until mods.length()).sumOf {
-                        mods.getJSONObject(it).getJSONArray("memory").length()
-                    })
-                }
-                val duplicate = runCatching {
-                    combiner.combine(title, listOf(shadows.id to shadowFile, shadows.id to shadowFile))
-                }
-                assertTrue(duplicate.isFailure)
-            }
-        } finally {
-            directory.deleteRecursively()
-        }
-    }
-
     @Test fun visualDataPatchesAreIndependentAndOptIn() {
         val title="PPSA23566"
         val active=GamePresets.activePerformancePresets(title,catalog.forTitle(title))
-        val controls=mapOf("noslc" to "KYTY_UFC_HIDE_SLC","noreferee" to "KYTY_UFC_HIDE_REFEREE","noplanarlod" to "KYTY_UFC_PLANAR_LOD")
-        for (mask in 0..7) {
+        val controls=mapOf("noslc" to "KYTY_UFC_HIDE_SLC","noreferee" to "KYTY_UFC_HIDE_REFEREE","noplanarlod" to "KYTY_UFC_PLANAR_LOD","noshadowmaps" to "KYTY_UFC_REDUCE_SHADOWS")
+        for (mask in 0..15) {
             val ids=controls.keys.filterIndexed { i,_ -> mask and (1 shl i) != 0 }.toSet()
             val selected=GamePresets.effectivePresetIds(title,ids+"nocrowdprep")
             assertEquals(ids+"nocrowdprep",selected)

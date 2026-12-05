@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/renderer/demonsSamplerWitness.h"
 #include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
+#include "graphics/host_gpu/renderer/NativeProducerInputProof.h"
 #include <cassert>
 #include <cstdio>
 #include <limits>
@@ -113,7 +114,39 @@ static void CheckHotSamplerWitness() {
 
 }
 
+static void CheckNativeUploadProof() {
+    using Libs::Graphics::NativeProducerInputProof::Table;
+    using Libs::Graphics::NativeProducerInputProof::Mapping;
+    unsigned owner1=0,owner2=0;
+    constexpr uint64_t base=0x200300500ull;
+    for(unsigned n=1;n<=96;++n){
+        Table t;const Mapping stamp{n,1};
+        std::array<uint32_t,180> input{},out{};out.fill(0xdeadbeefu);
+        for(unsigned i=0;i<input.size();++i)input[i]=i*19u+n;
+        const auto data=std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(input.data()),sizeof(input));
+        t.Watch(base,sizeof(input),stamp);
+        assert(!t.Read(&owner1,base+320,stamp,std::span(out).first(4)));
+        t.Upload(&owner1,base,data.first(320));
+        assert(!t.Read(&owner1,base+320,stamp,std::span(out).first(4)));
+        t.Upload(&owner1,base+320,data.subspan(320));
+        assert(t.Read(&owner1,base+320,stamp,std::span(out).first(4)));
+        assert(std::equal(out.begin(),out.begin()+4,input.begin()+80));
+        assert(!t.Read(&owner2,base+320,stamp,std::span(out).first(4)));
+        t.Invalidate(base+720,4);
+        assert(t.Read(&owner1,base,stamp,out)&&out==input);
+        t.Upload(&owner1,base+321,data.subspan(321,1));
+        assert(!t.Read(&owner1,base+320,stamp,std::span(out).first(4)));
+        t.Upload(&owner2,base,data);
+        assert(!t.Read(&owner1,base,stamp,out));
+        assert(t.Read(&owner2,base,stamp,out)&&out==input);
+        t.Invalidate(base+1,1);assert(!t.Read(&owner2,base,stamp,out));
+        t.Upload(&owner2,base,data);t.Watch(base,sizeof(input),{n,2});
+        assert(!t.Read(&owner2,base,stamp,out));assert(!t.Read(&owner2,base,{n,2},out));
+    }
+    std::puts("native upload identity/partial upload/overwrite/remap checks passed");
+}
 int main() {
+    CheckNativeUploadProof();
     CheckHotSamplerWitness();
     CheckSparseSource();
     // Replay the 796-word producer shape with diverse input values and

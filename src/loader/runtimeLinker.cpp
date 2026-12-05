@@ -1723,7 +1723,8 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
         std::string title;
         const unsigned mask=(VisualOverlay::Enabled("KYTY_UFC_HIDE_SLC")?1u:0u) |
                             (VisualOverlay::Enabled("KYTY_UFC_HIDE_REFEREE")?2u:0u) |
-                            (VisualOverlay::Enabled("KYTY_UFC_PLANAR_LOD")?4u:0u);
+                            (VisualOverlay::Enabled("KYTY_UFC_PLANAR_LOD")?4u:0u) |
+                            (VisualOverlay::Enabled("KYTY_UFC_REDUCE_SHADOWS")?8u:0u);
         if(mask && SystemContentParamSfoGetString("TITLE_ID",&title) && title=="PPSA23566"){
             if(m_programs.empty() || !VisualOverlay::Install(m_programs.front()->file_name.parent_path(),title,mask))
                 std::printf("[UFC_VISUAL] preflight failed; original assets retained\n");

@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "id": "noslc",
-  "name": "Ocultar operadores de câmera e seguranças (experimental)",
-  "description": "Aplica a regra original de ocultação de cameraman e security durante a luta, sem desativar a lógica dos lutadores.",
+  "name": "Reduzir personagens laterais (experimental)",
+  "description": "Exclusão da vista principal no prefab compartilhado de personagens secundários e limite de área nos grupos SLC. Não remove a lógica dos atores. Alcance visual precisa ser medido; pode afetar outros personagens que compartilham o prefab.",
   "launch": {
     "env": {
       "KYTY_UFC_HIDE_SLC": "1"

@@ -1,9 +1,11 @@
 {
   "schemaVersion": 2,
   "id": "noshadowmaps",
-  "name": "Desativar mapas de sombra (experimental)",
-  "description": "Desativa ShadowmapsEnable e TransparencyShadowmapsEnable nas cópias de configuração e na preparação confirmada de sombras. Independente da plateia; não desativa sombras planares nem modifica a lógica da luta. Ganho em combate precisa ser medido.",
+  "name": "Sombras em resolução baixa (experimental)",
+  "description": "Substitui o corte que causou tela preta. Limita resolução de sombras de luz local ao nível Low original (256, override 188), sem desligar mapas nem alterar a lógica de iluminação.",
   "launch": {
-    "gamePatch": "ufc6_shadowmaps_off.json"
+    "env": {
+      "KYTY_UFC_REDUCE_SHADOWS": "1"
+    }
   }
 }

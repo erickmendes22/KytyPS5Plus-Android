@@ -7246,6 +7246,20 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
     }
 	const uint64_t ds_preparation_tick = m_context.GetCommandScheduler().CurrentTick();
 	PrepareBindings(input_info.stage, bindings);
+    // Register the actual source and parameter spans before FindBuffers
+    // records the native uploads. The existing exact ISA predicate is required.
+    if(exact_small_producer && !use_thread_dimensions && thread_group_y==1 && thread_group_z==1) {
+        auto shape=ExactSmallProducer::Describe(bindings.runtime->resources->user_data,thread_group_x);
+        if(shape.Valid()) {
+            bool valid=true;
+            for(auto* r:{&shape.source,&shape.destination,&shape.params}) {
+                uint64_t folded=0;
+                if(!Kernel::AddressFold::FoldSpan(r->address,r->bytes,&folded)){valid=false;break;}
+                r->address=folded;
+            }
+            if(valid)m_context.GetBufferCache().WatchExactProducerInputs(shape);
+        }
+    }
 	if (program.bindings.dispatch_thread_dword != ShaderRecompiler::IR::PushData::NoStart) {
 		std::copy(std::begin(input_info.dispatch_threads_num), std::end(input_info.dispatch_threads_num),
 		          bindings.shader_data.begin() + program.bindings.dispatch_thread_dword);

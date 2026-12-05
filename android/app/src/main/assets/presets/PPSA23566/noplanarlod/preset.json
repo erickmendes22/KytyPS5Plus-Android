@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "id": "noplanarlod",
-  "name": "Excluir LODs da vista de sombras planares (experimental)",
-  "description": "Ativa ExcludeLODsFromPlanarShadowView em cinco grupos originais de MeshLodGroup. Não altera a vista principal; não garante eliminar todas as sombras planares.",
+  "name": "LOD mais baixo a menor distância",
+  "description": "Reduz pela metade as seis distâncias de LOD dos cinco grupos de modelos. Mantém a ordenação, zeros e a vista principal. Não desativa sombras planares.",
   "launch": {
     "env": {
       "KYTY_UFC_PLANAR_LOD": "1"

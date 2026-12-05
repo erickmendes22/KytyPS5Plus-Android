@@ -23,19 +23,19 @@ int main(int argc,char**argv){
         std::vector<uint8_t> buf(n,77);view.Read(p,buf);
         for(size_t i=0;i<n;++i)assert(buf[i]==(p+i>=20&&p+i<26?changed[p+i-20]:77));
     }
-    for(unsigned mask=0;mask<8;++mask){
+    for(unsigned mask=0;mask<16;++mask){
         auto specs=U::Specs(mask);
-        assert(specs.size()==((mask&3)?((mask&3)==3?5u:4u):0u)+((mask&4)?7u:0u));
+        assert(specs.empty()==(mask==0));
         for(size_t i=0;i<specs.size();++i){
             const auto& a=specs[i];assert(a.before.size()==64&&a.after.size()==64);
             for(size_t j=0;j<i;++j){const auto& b=specs[j];assert(a.file!=b.file||a.at+a.size<=b.at||b.at+b.size<=a.at);}
         }
     }
-    assert(!U::Install("missing","PPSA23566",1));assert(!U::Install("missing","PPSA01341",7));assert(U::Install("missing","PPSA23566",0));
+    assert(!U::Install("missing","PPSA23566",1));assert(!U::Install("missing","PPSA01341",7));assert(U::Install("missing","PPSA23566",0));assert(!U::Install("missing","PPSA23566",16));
     unsigned checks=0;
     if(argc==2){
         const std::filesystem::path root=argv[1];std::mt19937 rng(23566);
-        for(unsigned mask=1;mask<=7;++mask){
+        for(unsigned mask=1;mask<=15;++mask){
             assert(U::Install(root,"PPSA23566",mask));
             for(const auto& spec:U::Specs(mask)){
                 auto file=U::Find(root/std::filesystem::path(spec.file));assert(file);
@@ -45,7 +45,7 @@ int main(int argc,char**argv){
                 for(size_t p=0;p<raw.size();){auto n=std::min<size_t>(raw.size()-p,rng()%32768+1);file->Read(spec.at+p,std::span(raw).subspan(p,n));p+=n;++checks;}
                 assert(raw==expected);
             }
-            U::Clear();assert(!U::Find(root/std::filesystem::path(U::Game)));
+            U::Clear();for(const auto& spec:U::Specs(mask))assert(!U::Find(root/std::filesystem::path(spec.file)));
         }
     }
     std::cout<<"UFC visual overlay: synthetic guards passed; "<<checks<<" real-extent fragmented checks\n";
