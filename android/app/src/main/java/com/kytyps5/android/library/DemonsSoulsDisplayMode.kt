@@ -92,10 +92,15 @@ object DemonsSoulsDisplayMode {
         Control("r_waterEnableGeo", 0x9604b5, "488d055609b101", 0x2470e12,
             witnesses = listOf(witness(0xa0f67f, "4180bd28090000010f850c010000"))),
     )
-    private fun gamePatchControls(shadows: Boolean, particles: Boolean, water: Boolean): List<Control> =
-        (if (shadows) productionShadows else emptyList()) +
+    private fun gamePatchControls(shadows: Boolean, particles: Boolean, water: Boolean,
+                                  staticWater: Boolean = false, ssr16: Boolean = false,
+                                  tessellationDistance: Boolean = false): List<Control> =
+        (if (shadows) productionShadows.map {
+            if (ssr16 && it.key == "r_ssrMaxIterations") it.copy(cap = 16.0) else it
+        } else if (ssr16) listOf(productionShadows.last().copy(cap = 16.0)) else emptyList()) +
         (if (particles) particleCuts else emptyList()) +
-        (if (water) productionWater else emptyList())
+        (if (water) productionWater else if (staticWater) productionWater.take(1) else emptyList()) +
+        (if (tessellationDistance) geometry else emptyList())
 
     // Legacy profiles are recognized for reversible migration, not presented in the launcher.
     private fun selectedControls(post: Boolean, light: Boolean, geo: Boolean, shadows: Boolean, particles: Boolean): List<Control> =
@@ -154,8 +159,9 @@ object DemonsSoulsDisplayMode {
     private fun knownConfig(original: String, actual: String): Boolean {
         // Exact recognition of the current profile (including the new native gates)
         // before testing old layouts: order is significant for appended keys.
-        for (mask in 0 until 16) {
-            val selected = gamePatchControls(mask and 2 != 0, mask and 4 != 0, mask and 8 != 0)
+        for (mask in 0 until 128) {
+            val selected = gamePatchControls(mask and 2 != 0, mask and 4 != 0, mask and 8 != 0,
+                mask and 16 != 0, mask and 32 != 0, mask and 64 != 0)
             if (runCatching { profileConfig(original, mask and 1 != 0, selected) }.getOrNull() == actual)
                 return true
         }
@@ -198,12 +204,14 @@ object DemonsSoulsDisplayMode {
         }
     }
 
-    /** Production entrypoint: the three render-config game patches; camera is memory-only. */
+    /** Production entrypoint: reversible render-config patches; camera is memory-only. */
     fun configureGamePatches(gameDir: File, enabled: Boolean, requirePerfFiles: Boolean = false,
                              shadows: Boolean = false, particles: Boolean = false,
-                             water: Boolean = false): Result =
-        configureControls(gameDir, enabled, requirePerfFiles, gamePatchControls(shadows, particles, water),
-            "shadowsOff=$shadows particlesOff=$particles waterOff=$water")
+                             water: Boolean = false, staticWater: Boolean = false,
+                             ssr16: Boolean = false, tessellationDistance: Boolean = false): Result =
+        configureControls(gameDir, enabled, requirePerfFiles,
+            gamePatchControls(shadows, particles, water, staticWater, ssr16, tessellationDistance),
+            "shadowsOff=$shadows particlesOff=$particles waterOff=$water staticWater=$staticWater ssr16=$ssr16 tessellationDistance=$tessellationDistance")
 
     /** Retained for regression/migration of deterministic historical configs. */
     internal fun configure(gameDir: File, enabled: Boolean, litePostFx: Boolean = false,

@@ -1889,13 +1889,41 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
 	if (first >= layers || count > layers - first) {
 		EXIT("TextureCache: color view exceeds its native metadata slices\n");
 	}
+    // UFC6: only the selected metadata slices are consumed. A CMASK
+    // for which zero cannot decode has no other supported clear code.
+    static const bool ufc=[] {
+        const char* v=std::getenv("KYTY_UFC6_PERF");
+        return v && std::strcmp(v,"1")==0;
+    }();
+    const auto slice_size = range.size / layers;
+    if (ufc && desc.info.metadata.kind==ImageMetadataKind::Cmask) {
+        vk::ClearColorValue candidate{};
+        if (!DecodeColorClear(desc,0,candidate)) return;
+    }
+    if (ufc && count==0) return;
+    const auto read_address=ufc ? range.address+slice_size*first : range.address;
+    const auto read_bytes=ufc ? slice_size*count : range.size;
+    // Known GPU fill + undecodable clear: no conversion is possible.
+    // Keep native GPU ownership; actual guest accesses still publish it.
+    if (ufc) {
+        uint8_t code=0;
+        vk::ClearColorValue candidate{};
+        if (m_buffer_cache.TryKnownColorMetadataByte(read_address,read_bytes,code) &&
+            !DecodeColorClear(desc,code,candidate)) {
+            static thread_local uint64_t hits=0;
+            const auto n=++hits;
+            if (n<=4 || (n&(n-1))==0)
+                LOGF("[UFC6_COLOR_PROOF] no_clear count=%" PRIu64 " bytes=%" PRIu64 " code=%u\n",
+                     n,read_bytes,unsigned(code));
+            return;
+        }
+    }
 	// Finish native metadata writes before reading backing bytes. This can submit the scheduler,
 	// so discovery runs before final draw uploads and never holds the texture lock across it.
-	if (m_buffer_cache.IsRegionGpuModified(range.address, range.size)) {
+	if (m_buffer_cache.IsRegionGpuModified(read_address, read_bytes)) {
 		const Common::PerfStats::ScopedWaitSite site(Common::PerfStats::Wait::SemMetadata);
-		m_buffer_cache.ReadMemory(range.address, range.size, false);
+		m_buffer_cache.ReadMemory(read_address, read_bytes, false);
 	}
-	const auto slice_size = range.size / layers;
 	for (uint32_t slice = 0; slice < count; slice++) {
 		const auto address = range.address + slice_size * (first + slice);
 		uint8_t code = 0;

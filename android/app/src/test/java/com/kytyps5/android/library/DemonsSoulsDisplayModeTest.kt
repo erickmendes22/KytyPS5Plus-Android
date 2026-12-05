@@ -44,6 +44,8 @@ class DemonsSoulsDisplayModeTest {
             Triple(0x9604b5, "488d055609b101", "r_waterEnableGeo"),
             Triple(0x97421d, "488d058312a801", "r_projectedDecalEnable"),
             Triple(0x95d37d, "488d05615ab201", "r_windSimEnable"),
+            Triple(0x961da7, "488d059be1a601", "r_tessellationFadeOutStart"),
+            Triple(0x961e44, "488d055960aa01", "r_tessellationFadeOutRange"),
         )) {
             val sig = bytes(hex)
             sig.copyInto(image, codeOffset + va - codeVa)
@@ -103,6 +105,36 @@ class DemonsSoulsDisplayModeTest {
             }
             val refused = DemonsSoulsDisplayMode.configureGamePatches(root, true, water = true)
             assertFalse(refused.ok)
+            assertEquals(original, config.readText())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun newIndependentProfilesKeepWaterGeometryAndRestoreOriginal() {
+        val root = Files.createTempDirectory("ds-independent-cuts").toFile()
+        try {
+            productionFixture(root)
+            val misc = File(root, "misc").apply { mkdirs() }
+            val config = File(misc, "renderconfig_ps5_perf.txt")
+            val original = "+r_waterEnableGeo = true\n+r_ssrMaxIterations = 128\n+r_tessellationFadeOutStart = 100\n+r_tessellationFadeOutRange = 40\n"
+            config.writeText(original)
+            for (mask in (0 until 32).reversed()) {
+                val water = mask and 1 != 0
+                val staticWater = mask and 2 != 0
+                val shadows = mask and 4 != 0
+                val ssr = mask and 8 != 0
+                val tess = mask and 16 != 0
+                val result = DemonsSoulsDisplayMode.configureGamePatches(root, false, shadows = shadows,
+                    water = water, staticWater = staticWater, ssr16 = ssr, tessellationDistance = tess)
+                assertTrue(result.message, result.ok)
+                val actual = config.readText()
+                assertEquals(water, actual.contains("+r_waterEnableGeo = false"))
+                assertEquals(water || staticWater, actual.contains("+r_waterEnableSim = false"))
+                assertTrue(actual.contains("+r_ssrMaxIterations = " + if (ssr) "16" else if (shadows) "32" else "128"))
+                assertTrue(actual.contains("+r_tessellationFadeOutStart = " + if (tess) "60" else "100"))
+                assertTrue(actual.contains("+r_tessellationFadeOutRange = 40"))
+                assertFalse(DemonsSoulsDisplayMode.configureGamePatches(root, false, shadows = shadows,
+                    water = water, staticWater = staticWater, ssr16 = ssr, tessellationDistance = tess).changed)
+            }
             assertEquals(original, config.readText())
         } finally { root.deleteRecursively() }
     }

@@ -719,7 +719,8 @@ class MainActivity : Activity() {
                 perGame.demonsSouls1080p || perGame.demonsSouls720p,
                 requirePerfFiles = perGame.demonsSouls720p,
                 shadows = perGame.dsNoSpotShadows, particles = perGame.dsNoParticles,
-                water = perGame.dsNoWater)
+                water = perGame.dsNoWater, staticWater = perGame.dsStaticWater,
+                ssr16 = perGame.dsSsr16, tessellationDistance = perGame.dsTessellationDistance)
             if (!display.ok) {
                 // Never boot with an old managed fog cut when restoration
                 // cannot be verified; preserve unknown user edits and explain why.

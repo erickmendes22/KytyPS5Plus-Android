@@ -71,6 +71,21 @@ namespace {
 constexpr uint64_t MiB           = 1024 * 1024;
 constexpr uint64_t GdsBufferSize = 64 * 1024;
 
+bool UfcColorProofEnabled() {
+    static const bool enabled=[] {
+        const char* v=std::getenv("KYTY_UFC6_PERF");
+        return v && std::strcmp(v,"1")==0;
+    }();
+    return enabled;
+}
+bool HotSamplerWitnessEnabled() {
+    static const bool enabled=[] {
+        const char* v=std::getenv("KYTY_DS_HOT_SAMPLER_WITNESS");
+        return v && std::strcmp(v,"1")==0;
+    }();
+    return enabled;
+}
+
 std::pair<Buffer*, uint64_t> UploadMemory(GraphicContext& graphics, CommandScheduler& scheduler,
                                         StreamBuffer& staging, uint64_t size, uint64_t alignment,
                                         vk::BufferUsageFlags usage, const auto& write) {
@@ -136,6 +151,7 @@ void BufferCache::WriteDataBuffer(Buffer& buffer, uint64_t address, const void* 
 }
 
 void BufferCache::Register(BufferId id) {
+    if (m_color_metadata_fills.active) {const auto& b=m_slot_buffers[id];m_color_metadata_fills.Invalidate(b.CpuAddress(),b.Size());}
     if(m_native_input_proofs.Active()) {const auto& b=m_slot_buffers[id];m_native_input_proofs.Invalidate(b.CpuAddress(),b.Size());}
     if (m_sampler_witness.active) {
         const auto& b=m_slot_buffers[id];
@@ -151,6 +167,7 @@ void BufferCache::Register(BufferId id) {
 }
 
 void BufferCache::Unregister(BufferId id) {
+    if (m_color_metadata_fills.active) {const auto& b=m_slot_buffers[id];m_color_metadata_fills.Invalidate(b.CpuAddress(),b.Size());}
     if(m_native_input_proofs.Active()) {const auto& b=m_slot_buffers[id];m_native_input_proofs.Invalidate(b.CpuAddress(),b.Size());}
     if (m_sampler_witness.active) {
         const auto& b=m_slot_buffers[id];
@@ -628,6 +645,7 @@ bool BufferCache::ConsumeReadbackLead() {
 }
 
 void BufferCache::MarkWritten(uint64_t vaddr, uint64_t size) {
+    if (m_color_metadata_fills.active) m_color_metadata_fills.Invalidate(vaddr,size);
     if(m_native_input_proofs.Active())m_native_input_proofs.Invalidate(vaddr,size);
     if(m_sampler_witness.active)InvalidateHotSamplerWitness(vaddr,size,"gpu_write");
     if (m_exact_producer_reads.Active()) m_exact_producer_reads.Invalidate(vaddr,size);
@@ -1129,6 +1147,29 @@ uint64_t BufferCache::PrepareGuestRead(uint64_t vaddr, uint64_t size) {
 	return writer;
 }
 
+bool BufferCache::TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, uint8_t& code) {
+    if (!m_color_metadata_fills.active || !UfcColorProofEnabled() || !GuestGpu::IsGpuThread() ||
+        GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
+        m_scheduler.Current().IsInvalid() || !bytes || bytes>UINT64_MAX-address) return false;
+    address=Kernel::AddressFold::Fold(address);
+    if (!GuestRange{address,bytes}.Valid()) return false;
+    ExactSmallProducer::MappingStamp stamp{},after{};
+    if (!LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) ||
+        !stamp.Valid()) return false;
+    const auto* record=m_color_metadata_fills.Find(address,bytes,stamp.backing,stamp.virtual_mapping,m_unregister_epoch);
+    if (!record || !LibKernel::Memory::IsMappedRange(address,bytes) ||
+        HasPendingBackingPublication(address,bytes) || m_scheduler.HasOutstandingPriorityOperations() ||
+        IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes) ||
+        m_texture_cache.HasCachedImageOverlap(address,bytes)) return false;
+    const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
+    if (!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(address,bytes) ||
+        !HasExactProducerWriter(address,bytes,record->tick) ||
+        !LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) ||
+        !(stamp==after)) return false;
+    code=record->code;
+    return true;
+}
+
 bool BufferCache::HasExactProducerWriter(uint64_t address, uint64_t bytes, uint64_t writer) const {
     const std::shared_lock lock(m_gpu_modified_mutex);
     return m_gpu_modified_ranges.Contains(address, bytes) &&
@@ -1141,7 +1182,7 @@ bool BufferCache::HasExactProducerWriter(uint64_t address, uint64_t bytes, uint6
 // already-recorded dispatch, in the existing command buffer.
 DemonsSamplerWitness::Ticket BufferCache::BeginHotSamplerWitness(uint64_t target) {
     using namespace DemonsSamplerWitness;
-    if(target!=Table || !DemonsSrtHot::Enabled() || !GuestGpu::IsGpuThread() ||
+    if(!HotSamplerWitnessEnabled() || target!=Table || !DemonsSrtHot::Enabled() || !GuestGpu::IsGpuThread() ||
        GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr ||
        !m_scheduler.Active() || m_scheduler.Current().IsInvalid())return {};
     return m_sampler_witness.Begin(m_scheduler.CurrentTick());
@@ -1235,6 +1276,7 @@ void BufferCache::CaptureHotSamplerWitness(DemonsSamplerWitness::Ticket ticket,c
     });
 }
 void BufferCache::NoteHotSamplerRead(uint64_t address,const char* refusal,const ProducerSamplerDomain::Samplers& raw){
+    if(!HotSamplerWitnessEnabled())return;
     using namespace DemonsSamplerWitness;
     if(!GuestGpu::IsGpuThread() || GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr)return;
     if(address!=Address || Common::PerfStats::CurrentTraceShader()!=Reader ||
@@ -1997,6 +2039,7 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 		if (is_write && !IsRegionRegistered(vaddr, size)) {
 			return;
 		}
+        if(is_write && m_color_metadata_fills.active)m_color_metadata_fills.Invalidate(vaddr,size);
 		if(is_write && m_sampler_witness.active)InvalidateHotSamplerWitness(vaddr,size,"cpu_write");
         if(is_write && m_native_input_proofs.Active())m_native_input_proofs.Invalidate(vaddr,size);
         if(is_write && m_exact_producer_reads.Active())m_exact_producer_reads.Invalidate(vaddr,size);
@@ -2618,6 +2661,7 @@ void BufferCache::FillBuffer(uint64_t vaddr, uint64_t size, uint32_t value, bool
 		IndirectWitnessTransfer("dma_fill","before",vaddr,0,size,value);
 		DemonsIndirectWitness::Mutation(vaddr,size,"dma_fill");
 	}
+    if (m_color_metadata_fills.active) m_color_metadata_fills.Invalidate(vaddr,size);
 	NoteProbeRayWrite(vaddr, size, "dma_fill", value);
 	if(DemonsPcRenderParity::Enabled()) {
 		(void)m_texture_cache.ClearMetaRange(vaddr,size,value,true,"dma_fill");
@@ -2644,6 +2688,14 @@ void BufferCache::FillBuffer(uint64_t vaddr, uint64_t size, uint32_t value, bool
 	m_texture_cache.InvalidateMemoryFromGPU(vaddr, size);
 	auto [dst, dst_offset] = ObtainBuffer(vaddr, size, true, true);
 	dst->Fill(dst_offset, size, value);
+    // A real recorded uniform GPU fill, not an assumed clear or stale backing.
+    if (UfcColorProofEnabled() && GuestGpu::IsGpuThread() && !GpuPipeline::Enabled() &&
+        GpuPipeline::BackIfCreated()==nullptr && m_texture_cache.IsColorMetadataRange(vaddr,size)) {
+        ExactSmallProducer::MappingStamp stamp{};
+        if (LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) && stamp.Valid())
+            m_color_metadata_fills.RecordFill(vaddr,size,value,m_scheduler.CurrentTick(),stamp.backing,
+                stamp.virtual_mapping,m_unregister_epoch);
+    }
 	if(ds_capture)IndirectWitnessTransfer("dma_fill_gpu","after",vaddr,0,size,value);
 }
 
@@ -2660,6 +2712,8 @@ void BufferCache::CopyBuffer(uint64_t dst_vaddr, uint64_t src_vaddr, uint64_t si
 		     " size=0x%016" PRIx64 " src_gds=%d dst_gds=%d\n",
 		     src_vaddr, dst_vaddr, size, static_cast<int>(src_gds), static_cast<int>(dst_gds));
 	}
+    if (dst_memory && m_color_metadata_fills.active)
+        m_color_metadata_fills.Invalidate(Kernel::AddressFold::Fold(dst_vaddr),size);
 	if (dst_memory) NoteProbeRayWrite(dst_vaddr, size, src_memory ? "dma_copy" : "gds_copy", src_vaddr);
 	const bool ds_capture=dst_memory&&DemonsIndirectWitness::Matches(dst_vaddr,size);
 	if(ds_capture){
@@ -3271,6 +3325,7 @@ void BufferCache::PollRtHalfCheck() {
 }
 
 void BufferCache::PrepareBdaWrites() {
+    m_color_metadata_fills.Invalidate(0,0);
     if(m_native_input_proofs.Active())m_native_input_proofs.Invalidate(0,0);
 	m_fault_manager.PrepareBdaWrites();
 }

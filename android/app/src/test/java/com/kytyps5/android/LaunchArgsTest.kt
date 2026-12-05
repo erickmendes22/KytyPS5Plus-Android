@@ -7,6 +7,24 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class LaunchArgsTest {
+    @Test fun demonsPackedDefaultAndExperimentalShaderAreTitleScoped() {
+        val ds = "PPSA01341"
+        val game = GameSettings(envVars = listOf(EnvVar("KYTY_PACKED_INTERP", "1"), EnvVar("KYTY_DS_SKIP_HOT_VOLUME", "1")))
+        val opts = LaunchOptions.resolve(Resolution.HD_720, globalHud = false, globalTouch = true, game = game, titleId = ds)
+        assertEquals(emptyList<EnvVar>(), game.forTitle(ds).envVars)
+        assertEquals(listOf(EnvVar("KYTY_PACKED_INTERP","0")), opts.env)
+        val normal = LaunchArgs.forSettings("/g", ds, opts, game)
+        assertEquals(1, normal.count { it == "KYTY_PACKED_INTERP=0" })
+        assertEquals(1, normal.count { it == "KYTY_DS_SKIP_HOT_VOLUME=0" })
+        val selected = game.copy(dsSkipHotVolume = true, dsStaticWater = true, dsSsr16 = true, dsTessellationDistance = true)
+        assertEquals(selected, GameSettings.fromJson(selected.toJson()))
+        assertEquals(1, LaunchArgs.forSettings("/g", ds, opts, selected).count { it == "KYTY_DS_SKIP_HOT_VOLUME=1" })
+        val ufcOptions = LaunchOptions.resolve(Resolution.HD_720, globalHud = false, globalTouch = true, game = GameSettings.DEFAULT, titleId = "PPSA23566")
+        assertEquals(emptyList<EnvVar>(), ufcOptions.env)
+        val ufc = LaunchArgs.forSettings("/g", "PPSA23566", ufcOptions, selected)
+        assertEquals(0, ufc.count { it.startsWith("KYTY_PACKED_INTERP=") || it.startsWith("KYTY_DS_SKIP_HOT_VOLUME=") })
+    }
+
     @Test
     fun retiredDsExperimentsAreAbsentFromLaunch() {
         val keys = listOf("KYTY_DS_SRT_DIRECT_BATCH", "KYTY_DS_SRT_EXACT_BUFFER_REBASE", "KYTY_DS_SRT_ROOT_REPLAY", "KYTY_DS_SRT_OBSERVED_USER_DATA", "KYTY_DS_PM4_EMPTY_OWNER", "KYTY_DS_PM4_EXACT_WRITER_TICKS", "KYTY_DS_SRT_LOCAL_DIRTY_EPOCH", "KYTY_DS_GUEST_WRITE_WAIT")

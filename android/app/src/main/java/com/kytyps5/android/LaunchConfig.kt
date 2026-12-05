@@ -118,6 +118,7 @@ object LaunchArgs {
                 "--env", "KYTY_DS_PC_DPP=0", "--env", "KYTY_DS_ISOLATE_DEPTH_OCCLUDERS=0",
                 "--env", "KYTY_DS_HTILE_FILL_SEMANTICS=1",
                 "--env", "KYTY_DS_RAY_SOURCE_HISTORY=" + if (matrix == 7) "1" else "0")
+            args += arrayOf("--env", "KYTY_DS_SKIP_HOT_VOLUME=" + if (perGame.dsSkipHotVolume) "1" else "0")
             if (matrix == 5) {
                 // Match the tested PC fork's synchronous guest-frame boundary:
                 // drain all queues before the boundary, without the Android
@@ -272,6 +273,8 @@ object LaunchArgs {
                     // indirect lighting dispatch. Vulkan still reads the actual
                     // arguments; the existing clamp handles device limits.
                     "--env", "KYTY_DS_GPU_ZERO_INDIRECT=1",
+                    // Device-tested V39 workaround, title-scoped; keep native barycentrics.
+                    "--env", "KYTY_PACKED_INTERP=0",
                     // Match U59 guest-visible renderer semantics; no debug depth suppression.
                     "--env", "KYTY_DS_PC_RENDER_PARITY=1",
                     // Turnip lacks native shared 64-bit atomics. Only compute
@@ -478,7 +481,10 @@ data class LaunchOptions(
                 hud = game.hud ?: globalHud,
                 hudMode = game.hudMode ?: globalHudMode,
                 touchControls = game.touchControls ?: globalTouch,
-                env = game.forTitle(titleId).envVars,
+                // Apply before SDL/native libraries load as well as in the native arguments.
+                env = game.forTitle(titleId).envVars +
+                    (if (titleId.equals("PPSA01341", ignoreCase = true))
+                        listOf(EnvVar("KYTY_PACKED_INTERP", "0")) else emptyList()),
                 renderScale = if (GameResolutionPolicy.usesOwnInternalResolution(titleId))
                     RenderScale.NATIVE else game.renderScale ?: globalRenderScale,
                 shadowScale = if (titleId.equals("PPSA01341", ignoreCase = true))

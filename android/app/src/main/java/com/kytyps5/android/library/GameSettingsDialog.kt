@@ -72,6 +72,10 @@ class GameSettingsDialog(
         val noWater = patch("Água: desativar simulação e passes de superfície", current.dsNoWater)
         val particles = patch("Partículas: reduzir passes e modelos", current.dsNoParticles)
         val cameraDown = patch("Câmera próxima 35°: distância fixa (corrigida)", current.dsCameraDown)
+        val staticWater = patch("Água estática: manter a superfície", current.dsStaticWater)
+        val ssr16 = patch("Reflexos SSR: até 16 iterações", current.dsSsr16)
+        val tessellationDistance = patch("Tesselação: reduzir detalhes distantes (experimental)", current.dsTessellationDistance)
+        val skipHotVolume = patch("Experimental: omitir shader 0x15 b358b440", current.dsSkipHotVolume)
         val env = EditText(activity).apply {
             setText(EnvVars.format(current.envVars))
             hint = "TU_DEBUG=sysmem"
@@ -124,6 +128,11 @@ class GameSettingsDialog(
                 addView(noWater)
                 addView(particles)
                 addView(cameraDown)
+                addView(staticWater)
+                addView(ssr16)
+                addView(tessellationDistance)
+                addView(skipHotVolume)
+                addView(label("Omitir shader 0x15 pode deixar iluminação volumétrica incorreta ou dados antigos. Desligado por padrão; use apenas para teste.", secondary = true))
                 addView(label("A água pode perder detalhes ou superfície visível; os reflexos SSR são limitados pelo patch de sombras. Névoa atmosférica preservada.", secondary = true))
             } else if (nativeResolution) {
                 addView(label("Resolução interna gerenciada pelo próprio jogo.", secondary = true))
@@ -202,6 +211,10 @@ class GameSettingsDialog(
                     dsNoParticles = isDs && particles.isChecked,
                     dsCameraDown = isDs && cameraDown.isChecked,
                     dsNoWater = isDs && noWater.isChecked,
+                    dsStaticWater = isDs && staticWater.isChecked,
+                    dsSsr16 = isDs && ssr16.isChecked,
+                    dsTessellationDistance = isDs && tessellationDistance.isChecked,
+                    dsSkipHotVolume = isDs && skipHotVolume.isChecked,
                 ).forTitle(game.titleId)
                 settings.setGameSettings(game.path, updated)
                 if (titleId != null && presetSwitches.isNotEmpty()) {

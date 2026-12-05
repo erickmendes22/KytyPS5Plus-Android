@@ -1,4 +1,5 @@
 #include "graphics/host_gpu/renderer/demonsSamplerWitness.h"
+#include "graphics/host_gpu/renderer/demonsHotVolumePolicy.h"
 #include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 #include "graphics/host_gpu/renderer/NativeProducerInputProof.h"
 #include <cassert>
@@ -146,6 +147,12 @@ static void CheckNativeUploadProof() {
     std::puts("native upload identity/partial upload/overwrite/remap checks passed");
 }
 int main() {
+    using Libs::Graphics::DemonsHotVolumePolicy::Skip;
+    static_assert(Skip(true,true,0xb358b44018ddbcafull,0x15));
+    static_assert(!Skip(true,false,0xb358b44018ddbcafull,0x15));
+    static_assert(!Skip(false,true,0xb358b44018ddbcafull,0x15));
+    static_assert(!Skip(true,true,0xb358b44018ddbcafull,0x16));
+    static_assert(!Skip(true,true,0xb358b44018ddbcafull^1u,0x15));
     CheckNativeUploadProof();
     CheckHotSamplerWitness();
     CheckSparseSource();

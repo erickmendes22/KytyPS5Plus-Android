@@ -18,6 +18,7 @@
 #include "graphics/host_gpu/renderer/demonsIndirectWitnessPolicy.h"
 #include "graphics/host_gpu/renderer/demonsReadbackLead.h"
 #include "graphics/host_gpu/renderer/ExactWriterTickMap.h"
+#include "graphics/host_gpu/renderer/cache/ColorMetadataFillProof.h"
 #include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 #include "graphics/host_gpu/renderer/NativeProducerInputProof.h"
 #include "graphics/host_gpu/renderer/demonsSamplerWitness.h"
@@ -208,6 +209,7 @@ public:
 	void PublishWalkView(WalkReader::ViewPublisher& publisher) const;
 	[[nodiscard]] bool IsRegionCpuModified(uint64_t vaddr, uint64_t size);
 	[[nodiscard]] bool IsRegionGpuModified(uint64_t vaddr, uint64_t size);
+    [[nodiscard]] bool TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, uint8_t& code);
 	void               ProcessFaultBuffer();
 	void               PrepareBdaWrites();
 	void               SettleBdaWrites(uint64_t shader_hash);
@@ -360,6 +362,7 @@ private:
 	// changes take the lock exclusively, the front's queries shared (record-thread reads need none).
 	RangeSet                                          m_gpu_modified_ranges;
     ExactSmallProducer::ReadTable m_exact_producer_reads;
+    ColorMetadataFillProof::Table m_color_metadata_fills;
     NativeProducerInputProof::Table m_native_input_proofs;
     DemonsSamplerWitness::Tracker m_sampler_witness;
     ExactSmallProducer::MappingStamp m_sampler_witness_mapping{};

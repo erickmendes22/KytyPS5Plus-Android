@@ -7,6 +7,7 @@
 #include "graphics/host_gpu/renderer/demonsP8Reference.h"
 #include "graphics/host_gpu/renderer/demonsIndirectWitness.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
+#include "graphics/host_gpu/renderer/demonsHotVolumePolicy.h"
 #include "graphics/host_gpu/renderer/demonsNativeBufferClear.h"
 #include "graphics/shader/shaderCompiler.h"
 #include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
@@ -7133,6 +7134,21 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 		    GpuPipeline::BackIfCreated() == nullptr) {
 			input_info.host_subgroup_size = m_context.GetGraphics().SupportsComputeWave64() ? 64u : 32u;
 			const auto params = PrepareProgram(cs_regs, sh_regs, input_info);
+            // Explicit opt-in, before the expensive SRT read. The original
+            // path is untouched by default; this is not a correctness fix.
+            static const bool skip_hot_volume=[] {
+                const char* value=std::getenv("KYTY_DS_SKIP_HOT_VOLUME");
+                return value && std::strcmp(value,"1")==0;
+            }();
+            if (DemonsHotVolumePolicy::Skip(DemonsSrtHot::Enabled(), skip_hot_volume,
+                    params.hash, Common::PerfStats::CurrentPm4Opcode())) {
+                static thread_local uint64_t skipped=0;
+                const auto n=++skipped;
+                if (n<=4 || (n&(n-1))==0)
+                    LOGF("[DS_SKIP_HOT_VOLUME] shader=b358b44018ddbcaf count=%" PRIu64 " experimental=1\n",n);
+                ResetBindings();
+                return;
+            }
 			if (params.hash == DemonsNativeBufferClear::Shader &&
 			    !TryRecordDsNativeBufferClear(buffer, params, input_info, mode, thread_group_x)) return;
 			auto& scheduler = m_context.GetCommandScheduler();

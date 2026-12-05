@@ -51,6 +51,10 @@ data class GameSettings(
     val dsNoDecals: Boolean = false,
     val dsNoWind: Boolean = false,
     val dsNoWater: Boolean = false,
+    val dsStaticWater: Boolean = false,
+    val dsSsr16: Boolean = false,
+    val dsTessellationDistance: Boolean = false,
+    val dsSkipHotVolume: Boolean = false,
     val dsNoAmbient: Boolean = false,
     val dsNoFog: Boolean = false,
     val demonsSouls720p: Boolean = false,
@@ -81,7 +85,7 @@ data class GameSettings(
             demonsSoulsPcDpp = false, demonsSoulsPcMrt = false,
             demonsSoulsIsolateDepthOccluders = false, demonsSoulsMatrix = 0,
             demonsSoulsDepthEqualRelax = 0, dsNoFog = false,
-            // Only four visible gameplay patches survive this production profile.
+            // Preserve the current explicitly selected gameplay patches.
             // Legacy optional effects are restored, never applied invisibly.
             dsNoDecals = false, dsNoWind = false, dsNoAmbient = false, dsNoBloom = false,
             demonsSoulsLitePostFx = false, demonsSoulsLiteLighting = false,
@@ -118,6 +122,10 @@ data class GameSettings(
         .put("dsNoDecals", dsNoDecals)
         .put("dsNoWind", dsNoWind)
         .put("dsNoWater", dsNoWater)
+        .put("dsStaticWater", dsStaticWater)
+        .put("dsSsr16", dsSsr16)
+        .put("dsTessellationDistance", dsTessellationDistance)
+        .put("dsSkipHotVolume", dsSkipHotVolume)
         .put("dsNoAmbient", dsNoAmbient)
         .put("dsNoFog", dsNoFog)
         .put("demonsSouls720p", demonsSouls720p)
@@ -142,6 +150,7 @@ data class GameSettings(
         // Exact environment keys from the six matching last-launch captures.
         // Do not erase arbitrary unrelated custom driver variables.
         private val FIXED_DS_KEYS = setOf(
+            "KYTY_PACKED_INTERP", "KYTY_DS_SKIP_HOT_VOLUME",
             "KYTY_DS_GPU_ZERO_INDIRECT",
             "KYTY_DS_PC_RENDER_PARITY",
             "KYTY_DS_LDS64_STORAGE",
@@ -237,6 +246,10 @@ data class GameSettings(
                     dsNoDecals = obj.optBoolean("dsNoDecals", false),
                     dsNoWind = obj.optBoolean("dsNoWind", false),
                     dsNoWater = obj.optBoolean("dsNoWater", false),
+                    dsStaticWater = obj.optBoolean("dsStaticWater", false),
+                    dsSsr16 = obj.optBoolean("dsSsr16", false),
+                    dsTessellationDistance = obj.optBoolean("dsTessellationDistance", false),
+                    dsSkipHotVolume = obj.optBoolean("dsSkipHotVolume", false),
                     dsNoAmbient = obj.optBoolean("dsNoAmbient", false),
                     dsNoFog = obj.optBoolean("dsNoFog", false),
                     demonsSouls720p = obj.optBoolean("demonsSouls720p", false),

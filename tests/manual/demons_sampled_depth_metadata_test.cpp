@@ -1,4 +1,5 @@
 #include "graphics/host_gpu/renderer/pipeline/sampledDepthMetadataPolicy.h"
+#include "graphics/host_gpu/renderer/cache/ColorMetadataFillProof.h"
 
 #include <cassert>
 #include <cstdint>
@@ -26,7 +27,40 @@ static_assert(!IsSupportedDepthMetadataControl(0x00000003u, true, false));
 static_assert(!IsSupportedDepthMetadataControl(0x00200003u, true, false));
 static_assert(!IsSupportedDepthMetadataControl(0x002804ffu, true, false));
 
+static void CheckColorMetadataFillProof() {
+    using Libs::Graphics::ColorMetadataFillProof::Table;
+    for (unsigned code=0; code<256; ++code) {
+        Table t;
+        t.RecordFill(0x10000,0x4000,code*0x01010101u,7,1,2,3);
+        for(unsigned j=0;j<4;++j) {
+            auto* rec=t.Find(0x10000+j*0x1000,0x1000,1,2,3);
+            assert(rec && rec->code==code && rec->tick==7);
+        }
+        assert(!t.Find(0x10000,0x4001,1,2,3));
+        assert(!t.Find(0x10000,0x1000,2,2,3));
+        assert(!t.Find(0x10000,0x1000,1,3,3));
+        assert(!t.Find(0x10000,0x1000,1,2,4));
+        t.Invalidate(0x14000,4);
+        assert(t.Find(0x10000,0x4000,1,2,3));
+        t.Invalidate(0x12004,4);
+        assert(!t.Find(0x10000,0x1000,1,2,3));
+        t.RecordFill(0x10000,0x4000,code*0x01010101u,7,1,2,3);
+        t.RecordFill(0x11000,0x1000,0x01020304,7,1,2,3);
+        assert(!t.Find(0x11000,0x1000,1,2,3));
+        t.RecordFill(0x10000,0x4000,code*0x01010101u,7,1,2,3);
+        t.Invalidate(0,0);
+        assert(!t.Find(0x10000,0x4000,1,2,3));
+    }
+    Table t;
+    t.RecordFill(UINT64_MAX-1,4,0xffffffff,1,1,2,3);
+    assert(!t.Find(UINT64_MAX-1,4,1,2,3));
+    for(unsigned i=0;i<9;++i)t.RecordFill(0x10000+0x1000*i,0x1000,0xffffffff,1+i,1,2,3);
+    assert(!t.Find(0x10000,0x1000,1,2,3));
+    assert(t.Find(0x18000,0x1000,1,2,3));
+}
+
 int main() {
+    CheckColorMetadataFillProof();
     assert(IsSupportedDepthMetadataControl(3u, false, false));
     assert(!IsSupportedDepthMetadataControl(3u, true, false));
     return 0;

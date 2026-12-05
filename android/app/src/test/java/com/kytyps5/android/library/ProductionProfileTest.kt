@@ -12,6 +12,7 @@ import org.junit.Test
 class ProductionProfileTest {
     private val expectedEnv = """
         KYTY_DS_GPU_ZERO_INDIRECT=1
+        KYTY_PACKED_INTERP=0
         KYTY_DS_PC_RENDER_PARITY=1
         KYTY_DS_LDS64_STORAGE=1
         KYTY_DS_NATIVE_TSC=1
@@ -71,9 +72,10 @@ class ProductionProfileTest {
         KYTY_DS_ISOLATE_DEPTH_OCCLUDERS=0
         KYTY_DS_HTILE_FILL_SEMANTICS=1
         KYTY_DS_RAY_SOURCE_HISTORY=0
+        KYTY_DS_SKIP_HOT_VOLUME=0
     """.trimIndent().lines()
 
-    @Test fun completeActualLaunchMatchesAll60RecordedEnvironmentValues() {
+    @Test fun completeActualLaunchMatchesAll62ProductionEnvironmentValues() {
         val saved = GameSettings(resolution = Resolution.HD_720, gpuTurbo = false,
             demonsSouls720p = true, demonsSouls1080p = true, demonsSoulsNexusRoute = true,
             reservePm4 = true, projectSrt = true, scalarReadback = false, readbackLead = true,
@@ -102,7 +104,8 @@ class ProductionProfileTest {
             assertFalse(options.env.any { it.key in setOf("KYTY_DS_IDLE_MIN", "KYTY_DS_SRT_ORDERED_FLAT") })
             val args = LaunchArgs.forSettings("/g", "PPSA01341", options, old, "/driver").toList()
             val env = args.indices.filter { args[it] == "--env" }.map { args[it+1] }
-            assertEquals(60, expectedEnv.size)
+            assertEquals(62, expectedEnv.size)
+            assertEquals(listOf(EnvVar("KYTY_PACKED_INTERP","0")), options.env.filter { it.key == "KYTY_PACKED_INTERP" })
             assertEquals(expectedEnv, env)
             assertEquals(env.size, env.map { it.substringBefore('=') }.toSet().size)
             val other = args.filterIndexed { i,v -> v != "--env" && (i == 0 || args[i-1] != "--env") }
