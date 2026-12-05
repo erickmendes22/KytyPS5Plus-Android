@@ -132,6 +132,9 @@ GpuTimer::GpuTimer(GraphicContext& graphics, MasterSemaphore& master)
 	if ((!Common::PerfStats::Enabled() && !m_light) || graphics.queue_family == static_cast<uint32_t>(-1)) {
 		return;
 	}
+	// Keep lightweight DS cost collection unless explicitly disabled. Full per-region
+	// timestamps serialize adjacent GPU work; users can opt out without dropping CPU stats.
+	if (EnvLong("KYTY_GPU_TIMER", 1) == 0) return;
 	const auto families = graphics.physical_device.getQueueFamilyProperties();
 	if (graphics.queue_family >= families.size()) {
 		return;

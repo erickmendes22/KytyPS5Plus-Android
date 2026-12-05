@@ -2807,23 +2807,23 @@ static std::vector<std::vector<uint8_t>> ReadDsNativeSlices(RenderContext& conte
     return result;
 }
 
-static void CommitVertexBuffers(vk::CommandBuffer            vk_buffer,
+static void CommitVertexBuffers(RecordShadow& shadow, vk::CommandBuffer vk_buffer,
                                 const PreparedVertexBuffers& prepared) {
 	for (uint32_t i = 0; i < prepared.count; i++) {
 		EXIT_IF(prepared.buffers[i] == nullptr);
 	}
 	if (prepared.count != 0) {
 		// Guest descriptor bounds must survive allocation merging in the cache.
-		vk_buffer.bindVertexBuffers2(0, prepared.count, prepared.buffers.data(),
-		                             prepared.offsets.data(), prepared.sizes.data(), nullptr);
+		shadow.BindVertexBuffers(vk_buffer, prepared.count, prepared.buffers.data(),
+		                         prepared.offsets.data(), prepared.sizes.data());
 	}
 }
 
-static void CommitIndexBuffer(vk::CommandBuffer vk_buffer, const PreparedIndexBuffer& prepared) {
+static void CommitIndexBuffer(RecordShadow& shadow, vk::CommandBuffer vk_buffer, const PreparedIndexBuffer& prepared) {
 	if (prepared.buffer == nullptr) {
 		return;
 	}
-	vk_buffer.bindIndexBuffer(prepared.buffer, prepared.offset, prepared.type);
+	shadow.BindIndexBuffer(vk_buffer, prepared.buffer, prepared.offset, prepared.type);
 }
 
 static void LogDrawStateIfNeeded(const CommandBuffer& buffer, const DrawCallInfo& draw,
@@ -4884,13 +4884,14 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	               std::span {state.color_info, state.color_count}, state.depth_info);
 	const auto vk_buffer = buffer.PassHandle();
     const auto p8_marker=DemonsP8Reference::MarkUse(vk_buffer,std::move(p8_use));
+	auto& shadow = buffer.StateShadow();
+	shadow.BeginDraw(vk_buffer, buffer.PassSerial(), pipeline.pipeline_layout, RecordShadow::Mask());
 	if (!mesh_active) {
-		CommitVertexBuffers(vk_buffer, vertex_bindings);
+		CommitVertexBuffers(shadow, vk_buffer, vertex_bindings);
 	}
 	if (mesh_emulated) {
-		RecordBindings(vk_buffer, vk::PipelineBindPoint::eGraphics, pipeline);
-		vk_buffer.bindIndexBuffer(emulated_mesh.index_buffer, emulated_mesh.index_offset,
-		                          vk::IndexType::eUint32);
+		RecordBindings(vk_buffer, vk::PipelineBindPoint::eGraphics, pipeline, &shadow);
+		shadow.BindIndexBuffer(vk_buffer, emulated_mesh.index_buffer, emulated_mesh.index_offset, vk::IndexType::eUint32);
 		// MeshVertexPullData: record address, record count, out-of-range counter address.
 		const uint32_t vertex_data[] {
 		    static_cast<uint32_t>(emulated_mesh.vertex_address),
@@ -4899,12 +4900,12 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		    static_cast<uint32_t>(emulated_mesh.out_of_range_counter >> 32u)};
 		static_assert(sizeof(vertex_data) <=
 		              ShaderRecompiler::IR::PushData::MeshEmulationDrawDwordCount * sizeof(uint32_t));
-		vk_buffer.pushConstants(pipeline.pipeline_layout, pipeline.push_constant_stages, 0,
-		                        sizeof(vertex_data), vertex_data);
+		shadow.PushConstants(vk_buffer, pipeline.pipeline_layout, pipeline.push_constant_stages,
+		                     sizeof(vertex_data), vertex_data);
 	} else {
-		RecordBindings(vk_buffer, vk::PipelineBindPoint::eGraphics, pipeline);
+		RecordBindings(vk_buffer, vk::PipelineBindPoint::eGraphics, pipeline, &shadow);
 		if (!mesh_active) {
-			CommitIndexBuffer(vk_buffer, index_binding);
+			CommitIndexBuffer(shadow, vk_buffer, index_binding);
 		}
 		const auto draw_dwords = ShaderRecompiler::IR::PushData::GraphicsDrawDwords(
 		    mesh_active, state.ps_input_info.object_primitive_id);
@@ -4914,8 +4915,8 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 				draw_data    = {};
 				draw_data[0] = buffer.GetUserConfig().GetObjectId();
 			}
-			vk_buffer.pushConstants(pipeline.pipeline_layout, pipeline.push_constant_stages, 0,
-			                        draw_dwords * sizeof(uint32_t), draw_data.data());
+			shadow.PushConstants(vk_buffer, pipeline.pipeline_layout, pipeline.push_constant_stages,
+			                     draw_dwords * sizeof(uint32_t), draw_data.data());
 		}
 	}
 

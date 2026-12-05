@@ -1,3 +1,4 @@
+#include "graphics/shader/recompiler/ir/MeshEmulationLayout.h"
 #include "graphics/shader/demonsV4LightTrace.h"
 #include "graphics/shader/recompiler/backend/spirv/spirvEmitterInternal.h"
 #include "graphics/shader/recompiler/ir/BindlessBindings.h"
@@ -293,8 +294,9 @@ void DefineDescriptors(EmitterState& state) {
 	auto& buffer_count = counts[static_cast<size_t>(Kind::Buffers)];
 	auto& uniform_count = counts[static_cast<size_t>(Kind::UniformBuffers)];
 	// Storage-buffer slots first, then uniform buffers (IR::Bindings::BufferSlotCount).
+	const bool merge_storage = MeshMerged(state) && IR::MeshMergeUniformAsStorage();
 	for (auto& buffer: info.buffers) {
-		if (buffer.uniform && (!buffer.live ||
+		if (buffer.uniform && (!buffer.live || merge_storage ||
 		                       uniform_count >= state.device_features.uniform_buffers_per_stage)) {
 			buffer.uniform = false;
 		} else if (buffer.uniform) {

@@ -134,12 +134,15 @@ static bool IsMultisampledTexture(Prospero::ImageType type) {
 
 static vk::DescriptorBufferInfo
 NativeStorageBuffer(RenderContext& context, const PreparedBindings::BufferSource& source,
-                    const ShaderRecompiler::IR::BufferResource& resource, uint32_t& buffer_offset) {
+                    const ShaderRecompiler::IR::BufferResource& resource, uint32_t& buffer_offset,
+                    uint64_t* capacity = nullptr) {
 	buffer_offset = 0;
 
 	const auto& [address, size, id] = source;
 	if (address == 0 || size == 0) {
-		return {context.GetBufferCache().GetBuffer(NULL_BUFFER_ID).Handle(), 0, 16};
+		const auto& null_buffer = context.GetBufferCache().GetBuffer(NULL_BUFFER_ID);
+		if (capacity) *capacity = 0; // preserve null descriptor's exact 16-byte range
+		return {null_buffer.Handle(), 0, 16};
 	}
 	const auto& graphics  = context.GetGraphics();
 	const auto& limits    = graphics.GetPhysicalDeviceProperties().limits;
@@ -175,6 +178,7 @@ NativeStorageBuffer(RenderContext& context, const PreparedBindings::BufferSource
 			    "its end within the last 16 bytes return buffer memory instead of zero\n", size));
 		}
 	}
+	if (capacity) *capacity = buffer->Size();
 	const vk::DescriptorBufferInfo result {buffer->Handle(), aligned_offset, size + adjustment};
 	if (resource.written) {
 		// Upstream GPU-image ownership fix (Jetsku/KytyPS5 842e708058):
@@ -1370,6 +1374,8 @@ void RenderExecutor::RebindBuffers(PreparedBindings& prepared) {
 	EXIT_IF(prepared.buffer_sources.size() != layout.BufferSlotCount());
 
 	prepared.buffers.resize(layout.BufferSlotCount());
+	if (program.info.mesh_emulation) prepared.buffer_capacity.assign(layout.BufferSlotCount(), 0);
+	else prepared.buffer_capacity.clear();
 	EXIT_IF(prepared.shader_data.size() != layout.ShaderDataDwords());
 	std::fill(prepared.shader_data.begin() + layout.memory_offset_dword,
 	          prepared.shader_data.end(), 0);
@@ -1428,7 +1434,8 @@ void RenderExecutor::RebindBuffers(PreparedBindings& prepared) {
 		}
 		uint32_t buffer_offset = 0;
         const auto native = NativeStorageBuffer(m_context, source,
-                                                resource, buffer_offset);
+                                                resource, buffer_offset,
+                                                resource.chunk_bytes == 0 && !prepared.buffer_capacity.empty() ? &prepared.buffer_capacity[index] : nullptr);
         if (resource.chunk_bytes == 0) {
             prepared.buffers[index] = native;
         } else {
@@ -1458,6 +1465,7 @@ void RenderExecutor::RebindBuffers(PreparedBindings& prepared) {
         }
 		pack_memory_offset(index, buffer_offset);
 	}
+	prepared.flattened_srt_capacity = 0;
 	if (layout.descriptor_counts[static_cast<size_t>(BindingKind::FlattenedSrt)] != 0) {
         if (snapshot.native_srt) {
             EXIT_IF(!prepared.bindless_patches.empty());
@@ -1478,6 +1486,8 @@ void RenderExecutor::RebindBuffers(PreparedBindings& prepared) {
             prepared.flattened_srt = NativeUpload(m_context, m_bindless_srt,
                                                    prepared.flattened_srt_upload);
         }
+        if (program.info.mesh_emulation && !snapshot.native_srt && prepared.bindless_patches.empty())
+            prepared.flattened_srt_capacity = m_context.GetBufferCache().GetUtilityBuffer(MemoryUsage::Stream).Size();
 	}
 	if (layout.descriptor_counts[static_cast<size_t>(BindingKind::ShaderData)] != 0) {
 		prepared.shader_data_buffer = NativeUpload(m_context, prepared.shader_data,
@@ -2262,15 +2272,20 @@ void RenderExecutor::WriteRescalePushData(std::span<PreparedBindings* const> pre
 
 void RenderExecutor::RecordBindings(vk::CommandBuffer              target,
                                     vk::PipelineBindPoint          pipeline_bind_point,
-                                    const PipelineCache::Pipeline& pipeline) {
+                                    const PipelineCache::Pipeline& pipeline, RecordShadow* shadow) {
 	const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::Descriptors);
 	for (auto& copy: m_pending_native_srt) {
 		m_context.GetCommandScheduler().DeferOperation([pin = std::move(copy)] {});
 	}
 	m_pending_native_srt.clear();
 	if (m_pending_push) {
-		target.pushConstants(pipeline.pipeline_layout, m_pending_push_stages, 0,
-		                     sizeof(m_pending_push_data), m_pending_push_data.dwords.data());
+		if (shadow != nullptr) {
+			shadow->PushConstants(target, pipeline.pipeline_layout, m_pending_push_stages,
+			                      sizeof(m_pending_push_data), m_pending_push_data.dwords.data());
+		} else {
+			target.pushConstants(pipeline.pipeline_layout, m_pending_push_stages, 0,
+			                     sizeof(m_pending_push_data), m_pending_push_data.dwords.data());
+		}
 		m_pending_push = false;
 	}
 
@@ -2282,6 +2297,7 @@ void RenderExecutor::RecordBindings(vk::CommandBuffer              target,
 		    m_address_buffers[0].buffer != nullptr && m_address_buffers[0].buffer != table->Handle()) {
 			m_address_buffers[0] = vk::DescriptorBufferInfo {table->Handle(), 0, table->Size()};
 		}
+		if (shadow != nullptr) RecordShadow::NoteDescriptors(pipeline.uses_push_descriptors, static_cast<uint32_t>(m_descriptor_writes.size()));
 		if (pipeline.uses_push_descriptors) {
 			target.pushDescriptorSetKHR(pipeline_bind_point, pipeline.pipeline_layout, 0,
 			                            static_cast<uint32_t>(m_descriptor_writes.size()),

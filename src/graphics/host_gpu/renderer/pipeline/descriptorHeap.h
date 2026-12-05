@@ -47,6 +47,8 @@ private:
     DescriptorPoolPolicy::Counts m_current_capacities {};
     std::deque<RetiredPool> m_pending_pools;
 	std::unordered_map<vk::DescriptorSetLayout, Batch>  m_sets;
+	vk::DescriptorSetLayout m_last_layout = nullptr;
+	Batch* m_last_batch = nullptr;
 
 	friend struct DescriptorHeapTestAccess;
 };

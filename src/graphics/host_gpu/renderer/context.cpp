@@ -85,13 +85,15 @@ void CommandBuffer::BindGraphicsPipeline(vk::Pipeline pipeline) const {
 		const char* value = std::getenv("KYTY_DS_PIPE_STATE");
 		return value && value[0] == '1' && value[1] == '\0';
 	}();
-	const bool skip = enabled && m_pass_pipeline == pipeline;
+	const bool shadow = enabled || (RecordShadow::Mask() & RecordShadowModel::Pipeline) != 0;
+	const bool skip = shadow && m_pass_pipeline == pipeline;
 	if (!skip) PassHandle().bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
 	m_pass_pipeline = pipeline;
-	if (enabled) UfcPerf::NoteStateBind(skip);
+	if (shadow) UfcPerf::NoteStateBind(skip);
 }
 
 void CommandBuffer::Begin() {
+	m_record_shadow.Reset();
 	m_pass_pipeline = nullptr;
 	EXIT_IF(m_rendering || IsInvalid());
 	auto buffer = Handle();
@@ -145,7 +147,10 @@ void CommandBuffer::BeginRendering(const RenderState& state) const {
 	}
 	EXIT_IF(state.width == 0 || state.height == 0 || state.num_layers == 0 ||
 	        state.num_color_attachments > RENDER_COLOR_ATTACHMENTS_MAX);
-	EndRendering(PassEnd::State);
+	if (m_rendering) {
+		// (Not unconditionally: opening a pass is not "something else recorded", PrimaryEpoch.)
+		EndRendering(PassEnd::State);
+	}
 	MarkGpu("misc");
 	if (DefersRenderPasses()) {
 		BeginPassBuffer(state);
@@ -155,6 +160,7 @@ void CommandBuffer::BeginRendering(const RenderState& state) const {
 	m_render_state = state;
 	m_rendering    = true;
 	m_pass_serial++;
+	m_record_shadow.Reset();
 	m_pass_pipeline = nullptr;
 }
 
@@ -271,6 +277,10 @@ void CommandBuffer::OrderPassBeforeLaterWork() const {
 }
 
 void CommandBuffer::EndRendering(PassEnd reason) const {
+	if (m_rendering || (reason != PassEnd::State && reason != PassEnd::Attach)) {
+		m_primary_epoch++;
+		m_epoch_reason = reason;
+	}
 	if (!m_rendering) {
 		return;
 	}
@@ -302,6 +312,7 @@ void CommandBuffer::EndRendering(PassEnd reason) const {
 	m_pass_shader  = 0;
 	m_pass_draws   = 0;
 	m_pass_indices = 0;
+	m_record_shadow.Reset();
 	m_pass_pipeline = nullptr;
 	m_rendering    = false;
 	m_render_state = {};

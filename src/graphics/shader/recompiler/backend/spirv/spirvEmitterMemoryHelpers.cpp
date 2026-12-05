@@ -4,6 +4,9 @@
 namespace Libs::Graphics::ShaderRecompiler::Spirv::Emitter {
 
 uint32_t EmitPushDataLoad(EmitterState& state, uint32_t index) {
+	if (state.mesh_merge_record != 0) {
+		return EmitMeshMergeRecordLoad(state, index);
+	}
 	const auto pointer = state.builder.AllocateId();
 	const auto value   = state.builder.AllocateId();
 	state.builder.AddFunction(spv::OpAccessChain, TypePushConstantElementPointer(state),
@@ -39,17 +42,28 @@ uint32_t EmitBinaryU32(EmitterState& state, spv::Op opcode, uint32_t lhs, uint32
 	return ret;
 }
 
+uint32_t EmitFlattenedSrtWord(EmitterState& state, uint32_t index) {
+	const auto load = [&](uint32_t at) {
+		const auto pointer = state.builder.AllocateId();
+		state.builder.AddFunction(spv::OpAccessChain, TypeStorageBufferElementPointer(state), pointer,
+		                          state.flattened_srt_variable, ConstantU32(state, 0), at);
+		return EmitNative<spv::OpLoad, IR::Type::U32>(state, pointer);
+	};
+	if (state.mesh_merge_srt_base == 0) return load(index);
+	const auto length = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpArrayLength, TypeU32(state), length,
+	                          state.flattened_srt_variable, 0);
+	const auto bounded = Select(state, TypeU32(state),
+	    Binary(state, spv::OpIEqual, TypeBool(state), state.mesh_merge_srt_length, ConstantU32(state, 0)),
+	    length, state.mesh_merge_srt_length);
+	return EmitValueOrZeroIfCondition(state,
+	    Binary(state, spv::OpULessThan, TypeBool(state), index, bounded),
+	    [&] { return load(EmitAddU32(state, index, state.mesh_merge_srt_base)); });
+}
+
 uint32_t EmitIndirectResourceIndex(EmitterState& state, uint32_t key, uint32_t mapping_offset,
                                    uint32_t search_iterations, uint32_t default_resource) {
-	const auto LoadMapping = [&](uint32_t index) {
-		const auto pointer = state.builder.AllocateId();
-		state.builder.AddFunction(spv::OpAccessChain, TypeStorageBufferElementPointer(state),
-		                          pointer, state.flattened_srt_variable, ConstantU32(state, 0),
-		                          index);
-		const auto value = state.builder.AllocateId();
-		state.builder.AddFunction(spv::OpLoad, TypeU32(state), value, pointer);
-		return value;
-	};
+	const auto LoadMapping = [&](uint32_t index) { return EmitFlattenedSrtWord(state, index); };
 	const auto mapping = ConstantU32(state, mapping_offset);
 	const auto count = LoadMapping(mapping);
 	if (search_iterations == 0u) {
@@ -132,6 +146,13 @@ uint32_t SharedIndirectBufferResource(const EmitterState& state, uint32_t resour
 		if (ordinal != 0u) next_child_slot = candidate.descriptor_index + 1u;
 	}
 	return representative;
+}
+
+// KYTY_MESH_MERGE: where the draw's record keeps its buffers' descriptor offsets (IR::MeshMergeOffsetDword),
+// NoStart when this is no merged mesh stage.
+static uint32_t MeshMergeOffsets(const EmitterState& state) {
+	return state.mesh_merge_record != 0 ? IR::MeshMergeOffsetDword(state.program.bindings)
+	                                    : IR::PushData::NoStart;
 }
 
 void EmitMemoryOffsets(EmitterState& state) {
@@ -268,6 +289,20 @@ MemoryResourceAccess PrepareStorageBufferResourceAccess(EmitterState& state,
 	access.length      = state.builder.AllocateId();
 	state.builder.AddFunction(spv::OpArrayLength, TypeU32(state), access.length,
 	                          access.object_pointer, 0);
+	if (const auto offsets = MeshMergeOffsets(state); offsets != IR::PushData::NoStart) {
+		const auto base = EmitMeshMergeRecordLoad(state,
+		    EmitAddU32(state, ConstantU32(state, offsets), array_index));
+		const auto original = EmitMeshMergeRecordLoad(state,
+		    EmitAddU32(state, ConstantU32(state, IR::MeshMergeEndDword(state.program.bindings)), array_index));
+		const auto bits = &buffer == &state.storage_buffers[0] ? 8u :
+		                  &buffer == &state.storage_buffers[1] ? 16u :
+		                  &buffer == &state.storage_buffers[3] ? 64u : 32u;
+		const auto shift = ConstantU32(state, std::countr_zero(bits / 8u));
+		access.mesh_base_elements = Binary(state, spv::OpShiftRightLogical, TypeU32(state), base, shift);
+		access.length = Select(state, TypeU32(state),
+		    Binary(state, spv::OpIEqual, TypeBool(state), original, ConstantU32(state, 0)),
+		    access.length, Binary(state, spv::OpShiftRightLogical, TypeU32(state), original, shift));
+	}
 	return access;
 }
 
@@ -367,6 +402,7 @@ uint32_t EmitStorageBufferElementPointer(EmitterState& state,
                                          const MemoryResourceAccess& access, uint32_t index,
                                          uint32_t pointer_type) {
     auto object = access.object_pointer;
+    if (access.mesh_base_elements != 0) index = EmitAddU32(state, index, access.mesh_base_elements);
     if (access.chunk_bytes != 0) {
         const auto elements = access.chunk_bytes / (access.element_bits / 8u);
         const auto chunk = Binary(state, spv::OpShiftRightLogical, TypeU32(state), index,

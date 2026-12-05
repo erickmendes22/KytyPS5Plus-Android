@@ -410,6 +410,14 @@ jobs:
             g++ -std=c++20 -Wall -Wextra -Werror -Isrc "tests/manual/${test}.cpp" -o "/tmp/${test}"
             "/tmp/${test}"
           done
+      - name: Validate global draw cache and presentation pacing
+        run: |
+          g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/RecordShadowTests.cpp -o /tmp/record-shadow
+          /tmp/record-shadow
+          g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/FrameGenPacerTests.cpp src/graphics/presentation/frameGenPacer.cpp -o /tmp/framegen-pacer
+          /tmp/framegen-pacer
+          g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/PresentFxConfigTests.cpp src/graphics/presentation/presentFxConfig.cpp -o /tmp/present-fx-config
+          /tmp/present-fx-config
       - name: Exhaustively validate GPU sampler descriptor domain
         shell: bash
         run: |

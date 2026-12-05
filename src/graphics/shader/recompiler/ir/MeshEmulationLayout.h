@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <span>
 #include <vector>
 
@@ -19,6 +21,60 @@ namespace Libs::Graphics::ShaderRecompiler::IR {
 // gl_VertexIndex for one indexed triangle-list draw. Primitive order follows workgroup order,
 // as with native mesh shading.
 inline constexpr uint32_t MeshEmulationIndexDwords = 3u;
+
+// KYTY_MESH_MERGE (ShaderMeshInputInfo::merge): one dispatch serves several draws. Push dwords
+// 0..1 hold the device address of a table (one slot per dispatch):
+//   header dword 0: draws in the slot (filled in as draws join), 1: workgroups of those draws
+//           in all, MeshMergeEndsDword + i: the workgroup index where draw i ends (running sum);
+//   at MeshMergeHeaderBytes: one MeshMergeRecordDwords record per draw, the push data (PushData)
+//           the draw would have had if it were dispatched alone.
+// Workgroup g of the dispatch belongs to the first draw that ends after g (found by a binary
+// search over the ends); its ids within the draw are the ones the draw's own dispatch would give.
+// Workgroups past the last draw return at once (the dispatch is recorded before the last draw is
+// known, with room for more draws).
+inline constexpr uint32_t MeshMergeRecordDwords      = 128u;
+inline constexpr uint32_t MeshMergeRecordBytes       = MeshMergeRecordDwords * sizeof(uint32_t);
+inline constexpr uint32_t MeshMergeHeaderBytes       = 256;
+inline constexpr uint32_t MeshMergeCountDword        = 0;
+inline constexpr uint32_t MeshMergeTotalDword        = 1;
+inline constexpr uint32_t MeshMergeEndsDword         = 4;
+inline constexpr uint32_t MeshMergeMaxDraws          = 60;
+// The merge variant reads its constant buffers as storage buffers, bound whole with the draw's
+// offset in the record (default), instead of through 64 KiB uniform windows that draws of
+// different offsets often miss (KYTY_MESH_MERGE_UBO=uniform opts out).
+[[nodiscard]] inline bool MeshMergeUniformAsStorage() {
+	static const bool value = [] {
+		const char* text = std::getenv("KYTY_MESH_MERGE_UBO");
+		return text == nullptr || std::strcmp(text, "uniform") != 0;
+	}();
+	return value;
+}
+static_assert((MeshMergeEndsDword + MeshMergeMaxDraws) * sizeof(uint32_t) <= MeshMergeHeaderBytes);
+
+// Draws of one merged dispatch share their descriptors, but a draw's storage buffers sit at
+// different offsets of the same host buffer, and its flattened SRT (the draw's constants, which the
+// renderer uploads per draw) at another offset of the upload buffer. The dispatch binds each such
+// buffer whole and the record carries the offsets, in the push range after the shader data:
+// dword MeshMergeOffsetDword(bindings) + slot stores the physical byte base; MeshMergeEndDword
+// holds the original descriptor byte length (0 means not broadened). SRT stores base and length. NoStart: no room, the draws'
+// offsets must match to share a dispatch.
+[[nodiscard]] inline uint32_t MeshMergeOffsetDword(const Bindings& bindings) {
+	if (!bindings.UsesPushData()) {
+		return PushData::NoStart;
+	}
+	const uint32_t slots = bindings.BufferSlotCount();
+	return slots <= (MeshMergeRecordDwords - PushData::DwordCount - 2u) / 2u
+	    ? PushData::DwordCount : PushData::NoStart;
+}
+
+[[nodiscard]] inline uint32_t MeshMergeEndDword(const Bindings& bindings) {
+	const auto start = MeshMergeOffsetDword(bindings);
+	return start == PushData::NoStart ? start : start + bindings.BufferSlotCount();
+}
+[[nodiscard]] inline uint32_t MeshMergeSrtDword(const Bindings& bindings) {
+	const auto start = MeshMergeEndDword(bindings);
+	return start == PushData::NoStart ? start : start + bindings.BufferSlotCount();
+}
 
 struct MeshEmulationField {
 	StageOutputKind kind       = StageOutputKind::Position;

@@ -42,7 +42,11 @@ vk::DescriptorSet DescriptorHeap::Commit(
     KYTY_PROFILER_FUNCTION();
     EXIT_IF(layout == nullptr);
 
-    auto& batch = m_sets[layout];
+    if (m_last_layout != layout || m_last_batch == nullptr) {
+        m_last_batch = &m_sets[layout];
+        m_last_layout = layout;
+    }
+    auto& batch = *m_last_batch;
     if (batch.size != 0) {
         return batch.sets[--batch.size];
     }
@@ -72,8 +76,12 @@ vk::DescriptorSet DescriptorHeap::Commit(
         CreateDescriptorPool(requirements);
     }
 
+    m_last_batch = nullptr;
+    m_last_layout = nullptr;
     m_sets.clear();
     auto& fresh_batch = m_sets[layout];
+    m_last_batch = &fresh_batch;
+    m_last_layout = layout;
     if (Allocate(layout, fresh_batch)) {
         return fresh_batch.sets[--fresh_batch.size];
     }
@@ -85,8 +93,12 @@ vk::DescriptorSet DescriptorHeap::Commit(
     m_graphics.device.destroyDescriptorPool(m_current_pool, nullptr);
     m_current_pool = nullptr;
     CreateDescriptorPoolExact(requirements);
+    m_last_batch = nullptr;
+    m_last_layout = nullptr;
     m_sets.clear();
     auto& exact_batch = m_sets[layout];
+    m_last_batch = &exact_batch;
+    m_last_layout = layout;
     if (!Allocate(layout, exact_batch)) {
         EXIT("descriptor allocation failed even on an exact-layout pool: "
              "layout=%p storage=%u uniform=%u sampled=%u storage_image=%u sampler=%u\\n",

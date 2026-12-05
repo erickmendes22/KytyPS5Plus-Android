@@ -890,6 +890,7 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
             if (presented) ++sample_guest_flips;
             else ++sample_empty_vblanks;
         }
+        if (!presented) presented = m_presenter.PresentGenerated();
 		if (!presented && m_presenter.NeedsSystemOverlayRefresh()) {
 			if (m_presenter.PresentLastFrame()) {
 				presented = true;
