@@ -10,8 +10,8 @@ namespace Libs::Graphics::NativeProducerInputProof {
 // Actual bytes transferred to the native owner, not a remembered guest value.
 // Only the serial recorder may mutate or consult this table.
 struct Mapping { uint64_t backing=0, virt=0; bool operator==(const Mapping&) const=default; };
-template<size_t Words=180,size_t Slots=16> struct TableOf {
-    static constexpr size_t MaxWords=Words, Capacity=Slots;
+struct Table {
+    static constexpr size_t MaxWords=180, Capacity=16;
     struct Entry {
         uint64_t address=0,bytes=0;
         Mapping mapping{};
@@ -23,11 +23,6 @@ template<size_t Words=180,size_t Slots=16> struct TableOf {
     size_t next=0;
     bool Active() const {return next!=0;}
     static bool Valid(uint64_t a,uint64_t n){return n&&!(a&3u)&&!(n&3u)&&n<=MaxWords*4&&n<=UINT64_MAX-a;}
-    bool Tracks(uint64_t a,uint64_t n) const {
-        if(!Active() || !Valid(a,n))return false;
-        for(const auto& e:entries)if(e.bytes>=n&&a>=e.address&&a-e.address<=e.bytes-n)return true;
-        return false;
-    }
     void Watch(uint64_t a,uint64_t n,Mapping mapping){
         if(!Valid(a,n)||!mapping.backing||!mapping.virt)return;
         for(auto& e:entries)if(e.address==a&&e.bytes==n){
@@ -64,6 +59,4 @@ template<size_t Words=180,size_t Slots=16> struct TableOf {
         return false;
     }
 };
-using Table=TableOf<>;
-using MatrixTable=TableOf<796,6>;
 }

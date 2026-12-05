@@ -249,8 +249,7 @@ data class GameSettings(
                     dsStaticWater = obj.optBoolean("dsStaticWater", false),
                     dsSsr16 = obj.optBoolean("dsSsr16", false),
                     dsTessellationDistance = obj.optBoolean("dsTessellationDistance", false),
-                    // Preserve the user-selected prior profile; never force a shader omission.
-                    dsSkipHotVolume = obj.optBoolean("dsSkipHotVolume", obj.optBoolean("dsSkipHotVolumeV2", false)),
+                    dsSkipHotVolume = obj.optBoolean("dsSkipHotVolume", false),
                     dsNoAmbient = obj.optBoolean("dsNoAmbient", false),
                     dsNoFog = obj.optBoolean("dsNoFog", false),
                     demonsSouls720p = obj.optBoolean("demonsSouls720p", false),

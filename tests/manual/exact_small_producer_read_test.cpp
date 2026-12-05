@@ -1,12 +1,10 @@
 #include "graphics/host_gpu/renderer/demonsSamplerWitness.h"
 #include "graphics/host_gpu/renderer/demonsHotVolumePolicy.h"
-#include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 #include "graphics/host_gpu/renderer/NativeProducerInputProof.h"
 #include <cassert>
 #include <cstdio>
 #include <limits>
-#include <bit>
 using namespace Libs::Graphics::ExactSmallProducer;
 namespace M=Libs::Graphics::ExactModuloCertificate;
 
@@ -127,10 +125,7 @@ static void CheckNativeUploadProof() {
         std::array<uint32_t,180> input{},out{};out.fill(0xdeadbeefu);
         for(unsigned i=0;i<input.size();++i)input[i]=i*19u+n;
         const auto data=std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(input.data()),sizeof(input));
-        assert(!t.Tracks(base,sizeof(input)));
         t.Watch(base,sizeof(input),stamp);
-        assert(t.Tracks(base,sizeof(input))&&t.Tracks(base+4,16));
-        assert(!t.Tracks(base-4,16)&&!t.Tracks(base+716,8)&&!t.Tracks(base+720,4));
         assert(!t.Read(&owner1,base+320,stamp,std::span(out).first(4)));
         t.Upload(&owner1,base,data.first(320));
         assert(!t.Read(&owner1,base+320,stamp,std::span(out).first(4)));
@@ -151,73 +146,7 @@ static void CheckNativeUploadProof() {
     }
     std::puts("native upload identity/partial upload/overwrite/remap checks passed");
 }
-static void CheckRecordedMatrixCopy() {
-    // Independently replay the original binary32 reciprocal and MUL, followed
-    // by the unsigned high multiply and two subtracts. Check all active lanes.
-    volatile float divisor=796.0f;
-    volatile float reciprocal=1.0f/divisor;
-    volatile float product=reciprocal*std::bit_cast<float>(0x4f7ffffeu);
-    const auto seed=static_cast<uint32_t>(product);
-    assert(seed==MatrixSeed);
-    const Shape shape{{0x200300000ull,3184},{MatrixDestination,3184},{0x216ffe810ull,16},796,13};
-    std::array<uint32_t,796> source{};
-    for(uint32_t i=0;i<source.size();++i)source[i]=0x9e3779b9u*i;
-    const std::array params{796u,796u,0u,0u};
-    ReadTable table;
-    assert(table.Arm(shape,source,params,{1,2},3,1,{},true));
-    auto* r=table.Find(MatrixDestination,4);assert(r && r->recorded_matrix_copy);
-    for(uint32_t i=0;i<796;++i) {
-        uint32_t got=0;
-        assert(M::Index(i,796,seed)==i);
-        assert(r->Word(MatrixDestination+4*i,got) && got==source[i]);
-    }
-    table.Invalidate(MatrixDestination+768*4,4);assert(!table.Active());
-    auto wrong=params;wrong[1]=795;
-    assert(!table.Arm(shape,source,wrong,{1,2},4,1,{},true));
-    auto other=shape;other.destination.address+=4096;
-    assert(!table.Arm(other,source,params,{1,2},4,1,{},true));
-    SourceAvailability partial{};partial.complete=false;partial.known.set(760);
-    assert(!table.Arm(shape,source,params,{1,2},4,1,partial,true));
-    assert(table.Arm(shape,source,params,{1,2},4,1));
-    assert(!table.Find(MatrixDestination,4)->recorded_matrix_copy);
-    using Libs::Graphics::NativeProducerInputProof::MatrixTable;
-    MatrixTable upload;unsigned owner=0;
-    const Libs::Graphics::NativeProducerInputProof::Mapping mapping{1,2};
-    upload.Watch(shape.source.address,shape.source.bytes,mapping);
-    upload.Upload(&owner,shape.source.address,std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(source.data()),source.size()*4));
-    std::array<uint32_t,796> read{};
-    assert(upload.Read(&owner,shape.source.address,mapping,read)&&read==source);
-    upload.Invalidate(shape.source.address+760*4,4);
-    assert(!upload.Read(&owner,shape.source.address,mapping,read));
-    std::printf("recorded matrix: 796 identity lanes; wrong period/range/partial source and invalidation tested\n");
-}
-static void CheckHotDispatchSrtAndWholeProof() {
-    const Shape shape{{0x200300000ull,720},{HotDispatchSrtTable,720},{0x216ffe810ull,16},180,3};
-    std::array<uint32_t,180> source{};for(uint32_t i=0;i<180;++i)source[i]=i+123;
-    const std::array params{180u,180u,0u,0u};
-    ReadTable table;assert(table.Arm(shape,source,params,{1,2},11,1));
-    auto* r=table.Find(HotDispatchSrtAddress,4);assert(r);
-    assert(MayReadHotDispatchSrt(HotDispatchSrtShader,0x16,HotDispatchSrtAddress,4,shape.destination.address,720,180));
-    assert(!MayReadHotDispatchSrt(HotDispatchSrtShader,0x16,HotDispatchSrtAddress+4,4,shape.destination.address,720,180));
-    assert(!MayReadHotDispatchSrt(HotDispatchSrtShader^1,0x16,HotDispatchSrtAddress,4,shape.destination.address,720,180));
-    assert(!MayReadHotDispatchSrt(HotDispatchSrtShader,0x16,HotDispatchSrtAddress,12,shape.destination.address,720,180));
-    assert(!MayReadHotDispatchSrt(HotDispatchSrtShader,0x16,HotDispatchSrtAddress,4,shape.destination.address,720,179));
-    std::array<uint32_t,1> got{};assert(table.ReadRange(*r,HotDispatchSrtAddress,got)&&got[0]==171);
-    r->whole_proof_tick=11;r->whole_proof_image_epoch=9;
-    table.InvalidateWholeProof(HotDispatchSrtTable-4,4);assert(r->whole_proof_tick==11);
-    table.InvalidateWholeProof(HotDispatchSrtAddress,4);assert(r->whole_proof_tick==0&&table.Active());
-    r->whole_proof_tick=11;
-    assert(table.Arm(shape,source,params,{1,2},11,1));assert(table.Find(HotDispatchSrtAddress,4)->whole_proof_tick==0);
-    table.Invalidate(HotDispatchSrtAddress,4);assert(!table.Active());
-    using Libs::Graphics::DemonsSrtHot::HotSamplerLeaf;
-    static_assert(HotSamplerLeaf(0x71e0e2994d683e35ull,0x15,0x20ed7ff20ull));
-    static_assert(!HotSamplerLeaf(0x71e0e2994d683e35ull,0x16,0x20ed7ff20ull));
-    static_assert(!HotSamplerLeaf(0x71e0e2994d683e35ull,0x15,0x20ed7ff24ull));
-    std::puts("hot16 exact: index 48, scope and ownership invalidation controls passed");
-}
 int main() {
-    CheckHotDispatchSrtAndWholeProof();
-    CheckRecordedMatrixCopy();
     using Libs::Graphics::DemonsHotVolumePolicy::Skip;
     static_assert(Skip(true,true,0xb358b44018ddbcafull,0x15));
     static_assert(!Skip(true,false,0xb358b44018ddbcafull,0x15));

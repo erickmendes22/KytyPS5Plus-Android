@@ -6840,18 +6840,15 @@ static void LogHotSrtProducer(const ShaderComputeInputInfo& input,uint64_t tick,
         hash,tick,submit,args_address,counts_known,x,y,z,user,flat,descs));
 }
 
-static bool ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindings& bindings,
-        const ShaderComputeInputInfo& input,uint32_t x,uint32_t y,uint32_t z,bool record_matrix_copy=false) {
+static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindings& bindings,
+        const ShaderComputeInputInfo& input,uint32_t x,uint32_t y,uint32_t z) {
     const auto& program=*bindings.runtime->program;
     const auto& snapshot=*bindings.runtime->resources;
-    if(program.shader_hash!=ExactSmallProducer::Shader || snapshot.user_data.size()!=12)return false;
-    if(record_matrix_copy && (!DemonsSrtHot::Enabled() || snapshot.user_data[2]!=796 ||
-       Kernel::AddressFold::Fold((uint64_t{snapshot.user_data[5]&0xffffu}<<32u)|snapshot.user_data[4])!=ExactSmallProducer::MatrixDestination))return false;
+    if(program.shader_hash!=ExactSmallProducer::Shader || snapshot.user_data.size()!=12)return;
     auto& witness_cache=context.GetBufferCache();
-    const auto ticket=record_matrix_copy?DemonsSamplerWitness::Ticket{}:witness_cache.BeginHotSamplerWitness(Kernel::AddressFold::Fold(
+    const auto ticket=witness_cache.BeginHotSamplerWitness(Kernel::AddressFold::Fold(
         (uint64_t{snapshot.user_data[5]&0xffffu}<<32u)|snapshot.user_data[4]));
     const auto report=[&](bool admitted,const char* reason,uint32_t period=0) {
-        if(record_matrix_copy && !admitted)return;
         witness_cache.ReportHotSamplerArm(ticket,reason);
         const auto target=Kernel::AddressFold::Fold((uint64_t{snapshot.user_data[5]&0xffffu}<<32u)|snapshot.user_data[4]);
         if (DemonsSrtHot::Enabled() && (target==0x20ed7fcb0ull || target==DemonsSrtHot::MatrixBegin)) {
@@ -6881,16 +6878,16 @@ static bool ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
        input.async_compute || input.dispatch_thread_dimensions || !input.group_id[0] ||
        program.info.group_pack>1 || program.info.uses_dma || program.info.bda_writes || !program.info.images.empty() ||
        program.info.buffers.size()!=3 || snapshot.buffers.size()!=3) {
-        report(false,"dispatch_shape");return false;
+        report(false,"dispatch_shape");return;
     }
     for(auto* range:{&shape.source,&shape.destination,&shape.params}) {
         uint64_t folded=0;
         if(!Kernel::AddressFold::FoldSpan(range->address,range->bytes,&folded)) {
-            report(false,"fold");return false;
+            report(false,"fold");return;
         }
         range->address=folded;
     }
-    if(!shape.Valid()){report(false,"alias");return false;}
+    if(!shape.Valid()){report(false,"alias");return;}
     const std::array<ExactSmallProducer::Range,3> ranges{shape.source,shape.destination,shape.params};
     std::array<uint32_t,3> slots{UINT32_MAX,UINT32_MAX,UINT32_MAX};
     std::array<uint32_t,3> adjustments{};
@@ -6901,7 +6898,7 @@ static bool ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
         if(slot>=bindings.buffer_sources.size() || slot>=bindings.buffers.size() ||
            resource.chunk_bytes!=0 || base>=bindings.shader_data.size() ||
            slot/4>=bindings.shader_data.size()-base) {
-            report(false,"binding_layout");return false;
+            report(false,"binding_layout");return;
         }
         const auto& bound=bindings.buffer_sources[slot];
         const auto& raw=snapshot.buffers[i];
@@ -6911,22 +6908,22 @@ static bool ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
             if(slots[role]!=UINT32_MAX || resource.written!=(role==1) ||
                raw.dword_count!=4 || !std::equal(raw.dwords.begin(),raw.dwords.begin()+4,
                     snapshot.user_data.begin()+4*role)) {
-                report(false,"descriptor_identity");return false;
+                report(false,"descriptor_identity");return;
             }
             slots[role]=slot;
             adjustments[role]=(bindings.shader_data[base+slot/4]>>((slot%4)*8))&255u;
             matched=true;break;
         }
-        if(!matched){report(false,"bound_range");return false;}
+        if(!matched){report(false,"bound_range");return;}
     }
     if(std::ranges::find(slots,UINT32_MAX)!=slots.end()){
-        report(false,"missing_binding");return false;
+        report(false,"missing_binding");return;
     }
     if(ticket)witness_cache.CaptureHotSamplerWitness(ticket,shape,
         {bindings.buffers[slots[0]],bindings.buffers[slots[1]],bindings.buffers[slots[2]]},adjustments);
     ExactSmallProducer::MappingStamp mapping{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping)){
-        report(false,"mapping");return false;
+        report(false,"mapping");return;
     }
     auto& cache=context.GetBufferCache();
     std::array<uint32_t,ExactSmallProducer::MaxWords> source{};
@@ -6942,17 +6939,16 @@ static bool ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
                    return cache.CopyExactProducerInput(shape.source.address+first*4,words.size_bytes(),
                        bindings.buffers[slots[0]],adjustments[0]+uint32_t(first*4),words);
                })) {
-            report(false,"source_not_authoritative");return false;
+            report(false,"source_not_authoritative");return;
         }
     }
     if(!cache.CopyExactProducerInput(shape.params.address,shape.params.bytes,
         bindings.buffers[slots[2]],adjustments[2],params)){
-        report(false,"params_not_authoritative");return false;
+        report(false,"params_not_authoritative");return;
     }
     const bool admitted=cache.ArmExactProducer(shape,std::span(source).first(shape.words),params,
-        mapping,bindings.buffers[slots[1]],adjustments[1],availability,record_matrix_copy);
-    report(admitted,admitted?(record_matrix_copy?"recorded_matrix_copy":(availability.complete?"exact_snapshot":"exact_partial_snapshot")):"output_or_params_guard",params[1]);
-    return admitted;
+        mapping,bindings.buffers[slots[1]],adjustments[1],availability);
+    report(admitted,admitted?(availability.complete?"exact_snapshot":"exact_partial_snapshot"):"output_or_params_guard",params[1]);
 }
 
 const char* RenderExecutor::TryRecordDsNativeBufferClear(CommandBuffer& buffer, const ShaderParams& params,
@@ -7426,7 +7422,6 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 
 	vk_buffer.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline.pipeline);
 	buffer.MarkGpu("misc");
-    bool matrix_copy=false;
 	{
         p8_hzb_use=DemonsP8Reference::MarkUse(vk_buffer,std::move(p8_use));
 		const ScopedDebugLabel label(vk_buffer, "cs", program.shader_hash);
@@ -7435,10 +7430,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 		if (descriptor_dispatch.buffer) {
 			vk_buffer.dispatchIndirect(descriptor_dispatch.buffer, descriptor_dispatch.offset);
 		} else {
-            matrix_copy=exact_small_producer && !use_thread_dimensions &&
-                ArmDsExactSamplerProducer(m_context,bindings,input_info,thread_group_x,thread_group_y,thread_group_z,true);
-            if(!matrix_copy)
-			    RecordGuestDispatch(vk_buffer, ComputeGroupLimits(m_context.GetGraphics()),
+			RecordGuestDispatch(vk_buffer, ComputeGroupLimits(m_context.GetGraphics()),
 			                    {host_x, thread_group_y, thread_group_z}, program, pipeline);
 		}
 	}
@@ -7448,7 +7440,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 	buffer.MarkGpu("cs", program.shader_hash);
 	RetagDsRecordedComputeWrites(m_context, bindings, ds_preparation_tick);
 	RememberDsBufferProducers(m_context, bindings, false, submit_id);
-    if(exact_small_producer && !use_thread_dimensions && !matrix_copy)
+    if(exact_small_producer && !use_thread_dimensions)
         ArmDsExactSamplerProducer(m_context,bindings,input_info,thread_group_x,thread_group_y,thread_group_z);
 
 	// Record the shader barriers and diagnostics before the BDA settle submits the

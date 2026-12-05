@@ -9,8 +9,6 @@
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/host_gpu/renderer/ExactWriterTickMap.h"
-#include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
-#include "graphics/host_gpu/renderer/cache/ColorMetadataFillProof.h"
 namespace DemonsMixedPixel = Libs::Graphics::DemonsMixedPixel;
 namespace DemonsSrtHot = Libs::Graphics::DemonsSrtHot;
 #include "graphics/host_gpu/rangeSet.h"
@@ -145,8 +143,6 @@ struct Harness {
  PageManager pages;
  MemoryTracker m_memory_tracker{pages};
  RangeSet m_gpu_modified_ranges;
- Libs::Graphics::ExactSmallProducer::ReadTable m_exact_producer_reads;
- Libs::Graphics::ColorMetadataFillProof::Table m_color_metadata_fills;
  std::shared_mutex m_gpu_modified_mutex;
  struct WriteTick{uint64_t end,tick;};
  std::map<uint64_t,WriteTick> m_write_ticks;
@@ -414,29 +410,6 @@ int main(int argc,char** argv){
    Check(h.m_scheduler.waits.empty()&&h.publications.empty(),"disabled configuration had effects");
    std::printf("{\"case\":\"%s\",\"status\":\"pass\"}\n",std::string_view(argv[1])=="--disabled"?"configuration_opt_out":"configuration_other_title");
    return 0;
-  }
-  {
-   // Exercise the real caches with the extracted production page collector.
-   // A narrow non-publishing read leaves proofs intact; a page download
-   // invalidates overlapping metadata and whole-table ownership certificates.
-   using namespace Libs::Graphics::ExactSmallProducer;
-   Harness h; Setup(h);
-   const Shape shape{{Buffer::Base+1024,720},{Buffer::Base+64,720},{Buffer::Base+2048,16},180,3};
-   std::array<uint32_t,180> input{};
-   const std::array<uint32_t,4> params{180,180,0,0};
-   Check(h.m_exact_producer_reads.Arm(shape,input,params,{1,2},40,1),"cannot arm publication fixture proof");
-   auto* record=h.m_exact_producer_reads.Find(Buffer::Base+64,4);
-   Check(record!=nullptr,"publication fixture record missing");
-   record->whole_proof_tick=40;
-   h.m_color_metadata_fills.RecordResolved(Buffer::Base+64,4,4,1,40,1,2,3);
-   uint32_t got=0;
-   Check(h.ExactCompleted(64,4,&got)&&got==0x12345678,"proof fixture read failed");
-   Check(record->whole_proof_tick==40&&h.m_color_metadata_fills.FindResolved(Buffer::Base+64,4,4,1,1,2,3),
-      "non-publishing read invalidated proof");
-   h.OldRead(64,4);
-   Check(record->whole_proof_tick==0&&!h.m_color_metadata_fills.FindResolved(Buffer::Base+64,4,4,1,1,2,3),
-      "publication retained stale proof");
-   std::puts("{\"case\":\"publication_invalidates_reuse_proofs\",\"status\":\"pass\"}");
   }
   for(uint32_t value:{0u,0x12345678u,0xffffffffu})for(int mode=0;mode<3;++mode)CoreCase(value,mode==1,mode==2);
   {

@@ -239,14 +239,6 @@ constexpr bool SharedMatrixLeaf(uint64_t shader,uint32_t opcode,uint64_t address
     return shader && (opcode==0x15u || opcode==0x25u || opcode==0x2du || opcode==0x35u || opcode==0x38u) &&
         !(address&3u) && address>=MatrixBegin && address-MatrixBegin<=MatrixBytes-4;
 }
-// #962 late 0x15 scalar on the 180-DWORD table. This is permission
-// to attempt a GPU-only SSA leaf, not a proof of its numerical value.
-constexpr bool HotSamplerLeaf(uint64_t shader,uint32_t opcode,uint64_t address) {
-    return shader==0x71e0e2994d683e35ull && opcode==0x15u && address==0x20ed7ff20ull;
-}
-constexpr bool SharedProducerLeaf(uint64_t shader,uint32_t opcode,uint64_t address) {
-    return SharedMatrixLeaf(shader,opcode,address)||HotSamplerLeaf(shader,opcode,address);
-}
 constexpr bool MatrixRun(uint64_t shader,uint32_t opcode,uint64_t address,uint64_t bytes) {
     return shader == MatrixReaderShader && opcode == 0x35u && bytes && bytes <= 64 &&
         !((address | bytes) & 3u) && address >= MatrixBegin &&

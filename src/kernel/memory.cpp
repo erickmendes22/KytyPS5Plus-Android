@@ -1504,7 +1504,7 @@ bool CanCaptureProfiledSrtLeaf(uint64_t guest) {
     // A different host operand on this 4 KiB page is not the same writer
     // version. Only the measured open matrix producer may bypass this
     // coarse performance veto, and only for an already proven GPU leaf.
-    return SharedProducerLeaf(Common::PerfStats::CurrentTraceShader(),Common::PerfStats::CurrentPm4Opcode(),address) &&
+    return SharedMatrixLeaf(Common::PerfStats::CurrentTraceShader(),Common::PerfStats::CurrentPm4Opcode(),address) &&
         g_gpu_resources && IsMappedRange(guest,4) &&
         GetGpuResources().GetBufferCache().CanCaptureCurrentMatrixLeaf(guest);
 }
@@ -1531,7 +1531,7 @@ std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureProfiledShaderWords(
     // after an earlier leaf on that page was selected for a GPU copy.
     if (std::ranges::any_of(words, [](const auto& word) {
         return slow_srt_pages.Lookup(Kernel::AddressFold::Fold(word.address)) == SlowSrtPages::Use::HostOperand &&
-            (!SharedProducerLeaf(Common::PerfStats::CurrentTraceShader(),Common::PerfStats::CurrentPm4Opcode(),
+            (!SharedMatrixLeaf(Common::PerfStats::CurrentTraceShader(),Common::PerfStats::CurrentPm4Opcode(),
                         Kernel::AddressFold::Fold(word.address)) ||
              !g_gpu_resources || !IsMappedRange(word.address,4) ||
              !GetGpuResources().GetBufferCache().CanCaptureCurrentMatrixLeaf(word.address));

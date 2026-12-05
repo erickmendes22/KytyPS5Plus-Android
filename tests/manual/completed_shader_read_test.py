@@ -197,15 +197,13 @@ def run(args, output):
         print(name + ": " + ("PASS" if name == "production" else "rejected as required"), flush=True)
     # Leave the exact production body available when an output directory is kept.
     (output / "production-extract.inc").write_text(extracted, encoding="utf-8")
-    if controls != 130:
-        raise RuntimeError(f"Expected 65 production controls per writer mode (130 total), observed {controls}")
+    if controls != 128:
+        raise RuntimeError(f"Expected 64 production controls per writer mode (128 total), observed {controls}")
     sources = [cpp, memory, memory_header, pipeline, fixture, Path(__file__).resolve(), *units, repo / "src/graphics/host_gpu/memoryTracker.h",
                repo / "src/graphics/host_gpu/pageManager.h", repo / "src/graphics/host_gpu/regionManager.h",
                repo / "src/graphics/host_gpu/rangeSet.h", repo / "src/kernel/addressFold.h",
                repo / "src/graphics/host_gpu/renderer/cache/multiLevelPageTable.h",
-               repo / "src/graphics/host_gpu/renderer/ExactWriterTickMap.h",
-               repo / "src/graphics/host_gpu/renderer/ExactSmallProducerRead.h",
-               repo / "src/graphics/host_gpu/renderer/cache/ColorMetadataFillProof.h"]
+               repo / "src/graphics/host_gpu/renderer/ExactWriterTickMap.h"]
     manifest = {
         "status": "pass", "command": command, "passed_controls": controls,
         "source_sha256": {str(path.relative_to(repo)): hashlib.sha256(path.read_bytes()).hexdigest()
