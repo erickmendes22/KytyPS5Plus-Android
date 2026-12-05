@@ -11,7 +11,7 @@ namespace Libs::Graphics::NativeProducerInputProof {
 // Only the serial recorder may mutate or consult this table.
 struct Mapping { uint64_t backing=0, virt=0; bool operator==(const Mapping&) const=default; };
 struct Table {
-    static constexpr size_t MaxWords=180, Capacity=16;
+    static constexpr size_t MaxWords=796, Capacity=16;
     struct Entry {
         uint64_t address=0,bytes=0;
         Mapping mapping{};
@@ -34,12 +34,26 @@ struct Table {
     void Invalidate(uint64_t a,uint64_t n){
         for(auto& e:entries)if(e.bytes&&(!n||n>UINT64_MAX-a||(a<e.address+e.bytes&&e.address<a+n))){e.valid.reset();e.owner=nullptr;}
     }
+    // Exact write intervals invalidate touched words, not their untouched
+    // neighbors. Owner registration/reuse still calls the whole-entry path.
+    void InvalidateWords(uint64_t a,uint64_t n){
+        if(!n||n>UINT64_MAX-a){Invalidate(a,n);return;}
+        for(auto& e:entries){
+            if(!e.bytes||a>=e.address+e.bytes||e.address>=a+n)continue;
+            const auto first=(std::max(a,e.address)-e.address)/4;
+            const auto stop=(std::min(a+n,e.address+e.bytes)-e.address+3)/4;
+            for(size_t i=first;i<stop;++i)e.valid.reset(i);
+            if(e.valid.none())e.owner=nullptr;
+        }
+    }
     void Upload(const void* owner,uint64_t a,std::span<const uint8_t> bytes){
         if(!owner||bytes.empty()||bytes.size()>UINT64_MAX-a)return;
         for(auto& e:entries){
             if(!e.bytes||a>=e.address+e.bytes||e.address>=a+bytes.size())continue;
             if(e.owner!=owner){e.valid.reset();e.owner=owner;}
-            for(size_t i=0;i<e.bytes/4;++i){
+            const auto first=(std::max(a,e.address)-e.address)/4;
+            const auto stop=(std::min(a+bytes.size(),e.address+e.bytes)-e.address+3)/4;
+            for(size_t i=first;i<stop;++i){
                 const auto word=e.address+i*4;
                 if(word>=a+bytes.size()||a>=word+4)continue;
                 if(word<a||word+4>a+bytes.size()){e.valid.reset(i);continue;}

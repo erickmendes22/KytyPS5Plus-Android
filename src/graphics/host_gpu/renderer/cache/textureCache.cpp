@@ -1955,6 +1955,9 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
         std::array<vk::ClearValue,32> clears{};
         uint32_t clear_count=0;
         bool resolved=true;
+        uint32_t fragment_decode_mask=0;
+        bool fragment_mask_ready=false;
+        uint32_t fragment_noops=0;
         for(uint32_t slice=0;slice<count;++slice) {
             const auto address=read_address+slice_size*slice;
             uint8_t code=0;
@@ -1964,7 +1967,21 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
             const bool decodes=first && DecodeColorClear(desc,code,clears[slice].color);
             const bool different=first && decodes && !full &&
                 m_buffer_cache.TryProveDifferentColorMetadataBytes(address,slice_size,code);
-            const auto decision=GpuColorMetadataPolicy::ClassifySlice(full,first,decodes,different);
+            auto decision=GpuColorMetadataPolicy::ClassifySlice(full,first,decodes,different);
+            if(decision==SliceDecision::Unresolved) {
+                if(!fragment_mask_ready) {
+                    for(size_t i=0;i<GpuColorMetadataPolicy::Codes.size();++i) {
+                        vk::ClearColorValue value{};
+                        if(DecodeColorClear(desc,GpuColorMetadataPolicy::Codes[i],value))
+                            fragment_decode_mask|=1u<<i;
+                    }
+                    fragment_mask_ready=true;
+                }
+                if(m_buffer_cache.TryProveColorMetadataNoClear(address,slice_size,fragment_decode_mask)) {
+                    decision=SliceDecision::NoClear;
+                    ++fragment_noops;
+                }
+            }
             decisions[slice]=decision;
             if(decision==SliceDecision::Unresolved){resolved=false;break;}
             if(decision==SliceDecision::Clear)++clear_count;
@@ -1986,8 +2003,8 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
             static thread_local uint64_t hits=0;
             const auto n=++hits;
             if(n<=8||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
-                "[UFC6_COLOR_SLICE_FAST] count={} bytes={} slices={} clears={} noops={}\n",
-                n,read_bytes,count,clear_count,count-clear_count));
+                "[UFC6_COLOR_SLICE_FAST] count={} bytes={} slices={} clears={} noops={} fragment_noops={}\n",
+                n,read_bytes,count,clear_count,count-clear_count,fragment_noops));
             return;
         }
     }

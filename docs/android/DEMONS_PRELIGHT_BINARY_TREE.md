@@ -9,6 +9,12 @@ PPSA01341 1.07. Controle: 144 flips em 30,265 s na captura 110207. Dois cortes i
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Contrato ativo após #977 — ampliar o certificado para o produtor, não o primeiro consumidor
+
+22e0328668b00aa3 → entrada real do binding → RNE no GPU (períodos 180/796) → saída por palavra → leitor 0x15. Testemunhas da #975 em 110702: 3854cd9e/0x208880c10, 75c33e9d/0x208880990, 71e0e299/0x20ed7ff20, 796a4b72/0x20ed7fdd0, ced3513f/0x20ed7fdf0, a8ae237b/0x2088802e0, 3e39aa8d/0x208880070, 7cbb6b7b e 69918998/0x20ed7ff50; ramificação 2c94b316/0x20ec7ff70 preservada. A primeira divergência local era restrição de captura/admissão; ampliar sem remover os guardas de autoridade. 1.952.000 comparações aritméticas independentes, 40.000 casos de máscara com teto 64 sondagens, 480.000 consultas de cache nativo; resultado local, não desempenho real.
+
+MATCH: valor da leitura e versão autorizados, verificar se espera total 0x15 cai sem migrar para outro leitor. DIVERGENCE: mesma entrada/versão com saída diferente, recuar à primeira operação e corrigir. INCOMPLETE: fora das tabelas/versão ausente, conservar fallback e identificar o produtor faltante; não equiparar ausência de espera em um leitor à eliminação do opcode. UFC tem prova de no-clear por fragmentos com comparador independente; não permite alterar alias incompatível. CI e execução no dispositivo pendentes; nenhuma causa de produção adicional declarada eliminada.
+
 ## Contrato ativo após #917 — validação recorrente de S# singleton
 
 Produtor 22e0328668b00aa3 → faixa 0x20ed7fcb0/720 B → DWORD 80/descritor completo em 0x20ed7fdf0 → consumidor ced3513fca739c65 → memo/replay → espera 0x15. Captura 20261203-185348 (session.log somente) registra um espelho de um candidato no writer 55 e o mesmo leitor/endereço em eventos hot; não fixa a identidade de todas as versões futuras. O código da #917 volta a tratar os 16 B de singleton como leitura CPU ordinária. A correção troca essa dependência por testemunha do conjunto completo atual, sem afirmar que um conjunto múltiplo é único. MATCH: mesma saída de descritor e binding, sem reader de saída quando a autoridade e singleton se mantêm. DIVERGENCE: mudança de candidato, perda de authority ou uso CPU necessário, seguir primeiro estado divergente; reconstruir materialização ou recorrer ao reader autorizado. INCOMPLETE: falta da versão/valores da chamada, sem cortar a espera global. Teste local 100.000 casos modelados, integrado pendente.

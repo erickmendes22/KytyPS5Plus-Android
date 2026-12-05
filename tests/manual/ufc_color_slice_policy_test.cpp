@@ -105,5 +105,47 @@ int main() {
         if(observed!=G::Unresolved){assert((observed==G::Clear)==(code==0&&uniform));++resolved;}
     }
     assert(resolved>80000);
+    // The expanded proof may use any authoritative fragment, including
+    // neither endpoint. Check against a completely independent byte scan.
+    unsigned old_noops=0,new_noops=0;
+    for(unsigned j=0;j<20000;++j) {
+        ColorMetadataFillProof::Table fragments;
+        constexpr unsigned N=64;
+        std::array<uint8_t,N> data{},known{};
+        std::array<uint64_t,N> version{};
+        const auto mask=uint32_t(rng()%64);
+        const auto accepts=[&](uint8_t c) {
+            for(unsigned i=0;i<GpuColorMetadataPolicy::Codes.size();++i)
+                if(GpuColorMetadataPolicy::Codes[i]==c)return bool(mask&(1u<<i));
+            return false;
+        };
+        data.fill(GpuColorMetadataPolicy::Codes[rng()%6]);
+        if(j%3==0)data[1+rng()%(N-1)]=0xff;
+        else if(j%3==1)data[rng()%N]=GpuColorMetadataPolicy::Codes[rng()%6];
+        for(unsigned k=0;k<8;++k) {
+            unsigned x=rng()%N,len=1;
+            while(x+len<N&&len<8&&data[x+len]==data[x])++len;
+            fragments.RecordFill(base+x,len,uint32_t(data[x])*0x01010101u,k+1,1,2,3);
+            for(unsigned i=x;i<x+len;++i){known[i]=1;version[i]=k+1;}
+        }
+        if(j%7==0){unsigned x=rng()%N;data[x]^=1;known[x]=0;version[x]=0;}
+        if(j%13==0){known.fill(0);version.fill(0);}
+        const auto certify=[&](uint64_t p,uint8_t c) {
+            const auto x=p-base;
+            if(x>=N||!known[x])return false;
+            const auto* record=fragments.Find(p,1,1,2,3);
+            return record&&record->tick==version[x]&&record->code==c&&data[x]==c;
+        };
+        const bool prior=(certify(base,data[0])&&!accepts(data[0])) ||
+            (certify(base,data[0])&&certify(base+N-1,data.back())&&data[0]!=data.back());
+        const bool expanded=prior || fragments.ProveNoClear(base,N,accepts,certify);
+        const bool clear=accepts(data.front())&&std::all_of(data.begin(),data.end(),
+            [&](uint8_t c){return c==data.front();});
+        assert(!expanded||!clear);
+        assert(!fragments.ProveNoClear(base,N,accepts,[](auto,auto){return false;}));
+        old_noops+=prior;new_noops+=expanded;
+    }
+    assert(new_noops>old_noops);
+    std::printf("UFC fragment proofs: 20000 cases, endpoint=%u any_fragment=%u, zero false no-clears\n",old_noops,new_noops);
     std::printf("UFC proof: 400000 byte queries (%u accepted), 200000 slice controls (%u resolved) passed\n",admitted,resolved);
 }

@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstdio>
 #include <limits>
+#include <random>
 using namespace Libs::Graphics::ExactSmallProducer;
 namespace M=Libs::Graphics::ExactModuloCertificate;
 
@@ -146,7 +147,83 @@ static void CheckNativeUploadProof() {
     }
     std::puts("native upload identity/partial upload/overwrite/remap checks passed");
 }
+static void CheckAll15Consumers() {
+    std::mt19937 rng(978);
+    unsigned checks=0;
+    for(unsigned words:{180u,796u}) {
+        const Shape shape{{0x200300000ull,words*4u},
+            {words==180?0x20ed7fcb0ull:0x208880010ull,words*4u},
+            {0x2174ff4f8ull,16},words,(words+63)/64};
+        const volatile float period=float(words);
+        const volatile float reciprocal=1.0f/period;
+        const volatile float product=reciprocal*4294966784.0f;
+        assert(std::bit_cast<uint32_t>(float(reciprocal))==
+            (words==180?M::Canonical180ReciprocalBits:M::CanonicalReciprocalBits));
+        assert(std::bit_cast<uint32_t>(float(product))==
+            (words==180?M::Canonical180ProductBits:M::CanonicalProductBits));
+        for(unsigned trial=0;trial<400;++trial) {
+            std::array<uint32_t,MaxWords> source{}, recovered{}, old{};
+            recovered.fill(0xdeadbeefu);old.fill(0xdeadbeefu);
+            for(unsigned i=0;i<words;++i)source[i]=rng();
+            std::bitset<MaxWords> have;
+            if(trial%4==0){have.set();have.reset(rng()%words);}
+            else if(trial%4==1){for(unsigned i=0;i<words;++i)have.set(i,rng()%100<95);}
+            else if(trial%4==2){for(unsigned i=0;i<words;++i)have.set(i,rng()%100<55);}
+            const auto read=[&](size_t first,std::span<uint32_t> out) {
+                bool ok=true;
+                for(size_t i=0;i<out.size();++i){out[i]=source[first+i];ok&=have[first+i];}
+                return ok;
+            };
+            SourceAvailability availability{},baseline{};
+            unsigned calls=0;
+            if(words==180)CaptureSparse180(std::span(old).first(words),baseline,read);
+            else {baseline.complete=false;if(have[768])baseline.known.set(768);}
+            const bool ok=CaptureSparseTable(std::span(recovered).first(words),availability,
+                [&](size_t first,std::span<uint32_t> out){++calls;return read(first,out);});
+            assert(calls<=64);
+            if(!ok){assert(!availability.Any());continue;}
+            ReadTable table;
+            assert(table.Arm(shape,std::span(recovered).first(words),std::array{words,words,0u,0u},
+                {1,2},trial+1,1,availability,true));
+            auto* record=table.Find(shape.destination.address,4);assert(record);
+            for(unsigned i=0;i<words;++i) {
+                uint32_t value=0xdeadbeefu;
+                assert(!baseline.Has(i)||availability.Has(i));
+                const bool proven=record->Word(shape.destination.address+i*4ull,value);
+                assert(proven==availability.Has(i));
+                if(proven)assert(have[i] && value==source[M::Index(i,words,uint32_t(product))]);
+                else assert(value==0xdeadbeefu && recovered[i]==0xdeadbeefu);
+                ++checks;
+            }
+            for(unsigned i:words==180?std::array{156u,72u,80u,168u}:std::array{768u,608u,180u,24u})
+                assert(availability.Has(i)==have[i]);
+            table.Invalidate(shape.destination.address,4);assert(!table.Find(shape.destination.address,4));
+        }
+        std::array<uint32_t,MaxWords> complete{};
+        for(unsigned i=0;i<words;++i)complete[i]=rng();
+        ReadTable t;
+        assert(t.Arm(shape,std::span(complete).first(words),std::array{words,words,0u,0u},{1,2},1,1,{},true));
+        auto* rec=t.Find(shape.destination.address,4);assert(rec);
+        const unsigned first=words==180?168u:608u;
+        const auto mirror=rec->SamplerMirror(shape.destination.address+first*4ull);
+        assert(mirror.size()==1 && std::equal(mirror.front().begin(),mirror.front().end(),complete.begin()+first));
+        using N=Libs::Graphics::NativeProducerInputProof::Table;
+        N native;
+        int owner=0;
+        native.Watch(shape.source.address,shape.source.bytes,{1,2});
+        native.Upload(&owner,shape.source.address,std::span<const uint8_t>(
+            reinterpret_cast<const uint8_t*>(complete.data()),words*4));
+        native.InvalidateWords(shape.source.address+1,1);
+        uint32_t result=0;
+        assert(!native.Read(&owner,shape.source.address,{1,2},std::span(&result,1)));
+        assert(native.Read(&owner,shape.source.address+first*4ull,{1,2},std::span(&result,1))&&result==complete[first]);
+        native.Invalidate(shape.source.address,4);
+        assert(!native.Read(&owner,shape.source.address+first*4ull,{1,2},std::span(&result,1)));
+    }
+    std::printf("0x15 complete table admission: %u per-lane tests, canonical 180/796, 64-probe budget, owner invalidation passed\n",checks);
+}
 int main() {
+    CheckAll15Consumers();
     using Libs::Graphics::DemonsHotVolumePolicy::Skip;
     static_assert(Skip(true,true,0xb358b44018ddbcafull,0x15));
     static_assert(!Skip(true,false,0xb358b44018ddbcafull,0x15));

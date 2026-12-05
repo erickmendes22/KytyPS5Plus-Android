@@ -90,6 +90,23 @@ constexpr Proof Canonical796() {
     return {corrected,corrected,CanonicalPeriod};
 }
 static_assert([] {for(uint32_t i=0;i<CanonicalPeriod;++i)if(!Canonical796().Certifies(i))return false;return true;}());
+// The same complete guest producer also writes the shared 180-DWORD table.
+// 1/180 has exponent -8; the scaled product has exponent 24 (spacing 2).
+// Derive both rounded values independently of the host rounding mode.
+inline constexpr uint32_t Canonical180PeriodBits=0x43340000u;
+inline constexpr uint32_t Canonical180Significand=uint32_t(RoundEven(uint64_t{1}<<31,180));
+inline constexpr uint32_t Canonical180ReciprocalBits=(119u<<23)|(Canonical180Significand-(1u<<23));
+inline constexpr uint32_t Canonical180ProductSignificand=uint32_t(RoundEven(
+    uint64_t{Canonical180Significand}*((1u<<23)-1u),1u<<23));
+inline constexpr uint32_t Canonical180ProductBits=(151u<<23)|(Canonical180ProductSignificand-(1u<<23));
+inline constexpr uint32_t Canonical180Seed=Canonical180ProductSignificand*2u;
+static_assert(Canonical180ReciprocalBits==0x3bb60b61u && Canonical180ProductBits==0x4bb60b60u);
+static_assert(Canonical180Seed==23860928u);
+constexpr Proof Canonical180() {
+    const auto corrected=Corrected(Canonical180Seed,180);
+    return {corrected,corrected,180};
+}
+static_assert([] {for(uint32_t i=0;i<180;++i)if(!Canonical180().Certifies(i))return false;return true;}());
 // Constant across dispatches and independent of guest memory. Splitting the
 // constexpr calculation into blocks keeps compiler evaluation limits small.
 template<uint32_t First, uint32_t Count>

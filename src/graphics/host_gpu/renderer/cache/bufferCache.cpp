@@ -655,7 +655,7 @@ bool BufferCache::ConsumeReadbackLead() {
 
 void BufferCache::MarkWritten(uint64_t vaddr, uint64_t size) {
     if (m_color_metadata_fills.active) m_color_metadata_fills.Invalidate(vaddr,size);
-    if(m_native_input_proofs.Active())m_native_input_proofs.Invalidate(vaddr,size);
+    if(m_native_input_proofs.Active())m_native_input_proofs.InvalidateWords(vaddr,size);
     if(m_sampler_witness.active)InvalidateHotSamplerWitness(vaddr,size,"gpu_write");
     if (m_exact_producer_reads.Active()) m_exact_producer_reads.Invalidate(vaddr,size);
 	PipelineProbe::OnGpuWrite(vaddr, size);
@@ -1225,6 +1225,31 @@ bool BufferCache::TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, ui
     return true;
 }
 
+bool BufferCache::TryProveColorMetadataNoClear(uint64_t guest,uint64_t bytes,uint32_t decode_mask) {
+    if(!m_color_metadata_fills.active || !CanResolveGpuColorMetadata())return false;
+    uint64_t address=0;
+    if(!bytes || !Kernel::AddressFold::FoldSpan(guest,bytes,&address) ||
+       !GuestRange{address,bytes}.Valid())return false;
+    ExactSmallProducer::MappingStamp before{},after{};
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(before.backing,before.virtual_mapping) ||
+       !before.Valid() || IsRegionCpuModified(address,bytes) ||
+       HasPendingBackingPublication(address,bytes) || m_scheduler.HasOutstandingPriorityOperations())
+        return false;
+    const auto accepts=[&](uint8_t code) {
+        for(size_t i=0;i<GpuColorMetadataPolicy::Codes.size();++i)
+            if(GpuColorMetadataPolicy::Codes[i]==code)return bool(decode_mask&(1u<<i));
+        return false;
+    };
+    const bool result=m_color_metadata_fills.ProveNoClear(address,bytes,accepts,
+        [&](uint64_t sample,uint8_t code) {
+            uint8_t actual=0;
+            return TryKnownColorMetadataByte(guest+(sample-address),1,actual) && actual==code;
+        });
+    return result && !IsRegionCpuModified(address,bytes) && !HasPendingBackingPublication(address,bytes) &&
+        !m_scheduler.HasOutstandingPriorityOperations() &&
+        LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) && before==after;
+}
+
 bool BufferCache::TryProveDifferentColorMetadataBytes(uint64_t guest,uint64_t bytes,uint8_t expected_first) {
     // Both endpoints must be native writer certificates in the same mapping
     // generation. Do not combine independent CPU backing reads as a snapshot.
@@ -1464,8 +1489,7 @@ void BufferCache::WatchExactProducerInputs(const ExactSmallProducer::Shape& shap
        GpuPipeline::BackIfCreated()!=nullptr)return;
     NativeProducerInputProof::Mapping stamp{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virt))return;
-    if(matrix)m_native_input_proofs.Watch(shape.source.address+ExactSmallProducer::HotStructuralIndex*4u,4,stamp);
-    else m_native_input_proofs.Watch(shape.source.address,shape.source.bytes,stamp);
+    m_native_input_proofs.Watch(shape.source.address,shape.source.bytes,stamp);
     m_native_input_proofs.Watch(shape.params.address,shape.params.bytes,stamp);
 }
 
@@ -1505,7 +1529,7 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
     NativeProducerInputProof::Mapping upload_stamp{},upload_after{};
     if(m_native_input_proofs.Active() && output.size()<=NativeProducerInputProof::Table::MaxWords &&
        upload_eligible() && LibKernel::Memory::GetShaderResourceMappingStamp(upload_stamp.backing,upload_stamp.virt)) {
-        std::array<uint32_t,NativeProducerInputProof::Table::MaxWords> native{};
+        std::array<uint32_t,NativeProducerInputProof::Table::MaxWords> native;
         if(m_native_input_proofs.Read(&owner,address,upload_stamp,std::span(native).first(output.size())) &&
            upload_eligible() && LibKernel::Memory::GetShaderResourceMappingStamp(upload_after.backing,upload_after.virt) &&
            upload_after==upload_stamp) {
@@ -1647,8 +1671,11 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
     const bool hot15=opcode==0x15u && bytes==4 &&
         ((shader==0x3854cd9ed63e9e6bull && address==ExactSmallProducer::HotStructuralAddress) ||
          (shader==0x2c94b316cd9a2ecaull && address==ExactSmallProducer::HotBranchAddress));
+    // Every 0x15 shader-resource reader may use a current certificate
+    // for the actual producer and interval. Find() and the subsequent
+    // owner/mapping/writer/arithmetic guards are still mandatory.
     const bool generic = DemonsSrtHot::Enabled() &&
-        (hot15 || ordinary_matrix_run || ExactSmallProducer::MayReadOrdinary(opcode, bytes,
+        (opcode==0x15u || ordinary_matrix_run || ExactSmallProducer::MayReadOrdinary(opcode, bytes,
             DemonsSrtHot::WorthTryingScalarProof(shader, address)));
     if(!legacy&&!generic)return false;
     auto* record=m_exact_producer_reads.Find(address,4);
@@ -2204,7 +2231,7 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 		}
         if(is_write && m_color_metadata_fills.active)m_color_metadata_fills.Invalidate(vaddr,size);
 		if(is_write && m_sampler_witness.active)InvalidateHotSamplerWitness(vaddr,size,"cpu_write");
-        if(is_write && m_native_input_proofs.Active())m_native_input_proofs.Invalidate(vaddr,size);
+        if(is_write && m_native_input_proofs.Active())m_native_input_proofs.InvalidateWords(vaddr,size);
         if(is_write && m_exact_producer_reads.Active())m_exact_producer_reads.Invalidate(vaddr,size);
 		const UfcPerf::ScopedDownloadReader download_reader(reader);
 		m_readback_reader = reader;
@@ -2605,7 +2632,7 @@ bool BufferCache::SynchronizeBuffer(Buffer& buffer, uint64_t vaddr, uint64_t siz
         remaining -= window_size;
     }
     if (is_texel_buffer && !is_written) {
-        if(m_native_input_proofs.Active())m_native_input_proofs.Invalidate(vaddr,size);
+        if(m_native_input_proofs.Active())m_native_input_proofs.InvalidateWords(vaddr,size);
         return SynchronizeBufferFromImage(buffer, vaddr, size);
     }
     return false;

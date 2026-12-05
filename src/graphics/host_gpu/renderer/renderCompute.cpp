@@ -6935,26 +6935,27 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
         // #946: one unproved input span used to discard every independently
         // available S# on the shared 180-DWORD table.
         bool salvaged=false;
-        if(DemonsSrtHot::Enabled() && shape.destination.address==DemonsSrtHot::MatrixBegin &&
-           shape.words==ExactSmallProducer::MaxWords) {
-            constexpr auto index=ExactSmallProducer::HotStructuralIndex;
-            availability.complete=false;
-            if(cache.CopyExactProducerInput(shape.source.address+index*4u,4,
-                bindings.buffers[slots[0]],adjustments[0]+index*4u,std::span(source).subspan(index,1))) {
-                availability.known.set(index);salvaged=true;
-            }
+        if(DemonsSrtHot::Enabled() && ((shape.destination.address==DemonsSrtHot::MatrixBegin &&
+           shape.words==ExactSmallProducer::MaxWords) ||
+           (shape.destination.address==0x20ed7fcb0ull && shape.words==180))) {
+            unsigned attempts=0;
+            salvaged=ExactSmallProducer::CaptureSparseTable(std::span(source).first(shape.words),availability,
+                [&](size_t first,std::span<uint32_t> words) {
+                    ++attempts;
+                    return cache.CopyExactProducerInput(shape.source.address+first*4,words.size_bytes(),
+                        bindings.buffers[slots[0]],adjustments[0]+uint32_t(first*4),words);
+                });
+            static thread_local uint64_t sparse_count=0;
+            const auto n=++sparse_count;
+            if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+                "[DS_EXACT_SPARSE] count={} words={} available={} attempts={} admitted={}\n",
+                n,shape.words,availability.known.count(),attempts,salvaged));
         } else if(DemonsSrtHot::Enabled() && shape.BranchShape()) {
             availability.complete=false;
             if(cache.CopyExactProducerInput(shape.source.address,4,
                 bindings.buffers[slots[0]],adjustments[0],std::span(source).first(1))) {
                 availability.known.set(0);salvaged=true;
             }
-        } else if(DemonsSrtHot::Enabled() && shape.destination.address==0x20ed7fcb0ull && shape.words==180) {
-            salvaged=ExactSmallProducer::CaptureSparse180(std::span(source).first(shape.words),availability,
-                [&](size_t first,std::span<uint32_t> words) {
-                    return cache.CopyExactProducerInput(shape.source.address+first*4,words.size_bytes(),
-                        bindings.buffers[slots[0]],adjustments[0]+uint32_t(first*4),words);
-                });
         }
         if(!salvaged){report(false,"source_not_authoritative");return;}
     }

@@ -108,6 +108,13 @@ struct ReadRecord {
         const auto first=uint32_t((address-destination.address)/4);
         if(auto found=sampler_mirrors.find(first);found!=sampler_mirrors.end())return found->second;
         const auto words=uint32_t(destination.bytes/4);
+        if(proof.low==proof.high) {
+            ProducerSamplerDomain::Descriptor raw{};
+            bool exact=true;
+            for(size_t i=0;i<raw.size();++i)
+                if(!Word(address+i*4,raw[i])){exact=false;break;}
+            if(exact)return sampler_mirrors.emplace(first,ProducerSamplerDomain::Samplers{raw}).first->second;
+        }
         const auto& domain=ProducerSamplerDomain::Get(proof.period,first,words);
         if(!source_availability.CoversDomain(domain,ProducerSamplerDomain::Zero))return {};
         auto values=ProducerSamplerDomain::Mirror(std::span(source).first(words),domain);
@@ -199,8 +206,12 @@ public:
         const bool branch=shape.BranchShape();
         if(!shape.Valid() || (shape.words==4 && !branch) || source.size()!=shape.words || params.size()!=4 || !availability.Any() ||
            params[0]!=shape.words || params[1]<(branch?1u:2u) || params[1]>shape.words || !mapping.Valid() || !writer)return false;
+        // The existing compiled-variant flag now certifies both explicitly
+        // rounded operands (180 and 796) of this full guest instruction stream.
         auto proof=canonical_period796 && shape.words==796 && params[1]==796
-            ? ExactModuloCertificate::Canonical796() : ExactModuloCertificate::Lookup(params[1]);
+            ? ExactModuloCertificate::Canonical796()
+            : canonical_period796 && shape.words==180 && params[1]==180
+                ? ExactModuloCertificate::Canonical180() : ExactModuloCertificate::Lookup(params[1]);
         if(branch)proof={0,UINT32_MAX,params[1]};
         else if(!proof.Valid())return false;
         Invalidate(shape.destination.address,shape.destination.bytes);

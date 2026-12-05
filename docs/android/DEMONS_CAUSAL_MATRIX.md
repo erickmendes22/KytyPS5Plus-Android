@@ -9,6 +9,19 @@ PPSA01341 1.07. Controle: 144 flips em 30,265 s na captura 110207. Dois cortes i
 
 Contrato normativo: [V4](DEMONS_V4_LOCAL_CONTRACT.md).
 
+## Candidata após #977 — 0x15 por produtor/versão
+
+| Aresta | Evidência e controle | Estado |
+|---|---|---|
+| 22e0328668b00aa3 → 796 palavras → índices 768,608,180,24 | #975 190 janelas; 21053,12 ms + 2851,80 ms nos dois maiores leitores; recuperar fragmentos sem espera, variante RNE 796 preservada | MATCH aritmético local para valores variáveis; ocorrência/espera em gameplay pendente |
+| Mesmo produtor → 180 palavras → índices 156,72,80,168 | Variante RNE 180 com valores exatos recíproco/produto, 180 lanes verificadas; fallback de outros períodos | MATCH local; equivalência temporal com versões GPU antigas INCOMPLETE |
+| Upload nativo → palavra disponível | Dono/mapping/writer, invalidar só palavras tocadas; invalidação integral de proprietário/BDA | 480000 consultas sintéticas, zero resultado incorreto |
+| Consumidor 0x15 → ReadRange | Não depende de lista de hashes; exige registro de produtor e cobertura efetiva | 40000 cenários, nenhuma admissão anterior perdida, máximo 64 sondagens por fallback |
+| Leitor 5d51122b / 0x37a47fed8 e 415 eventos sem detalhe | Não há identidade e operandos suficientes no ZIP | INCOMPLETE, manter sincronização original |
+| UFC → metadados → decisão de clear | Dois bytes válidos diferentes ou código inválido; guarda de owner/versão | 200000 fatias sintéticas, 98912 no-clear contra 10861, zero incorreto; alias conflitante e tempo em luta pendentes |
+
+Contrato ativo: a mesma operação de leitura no produtor exato, identificar valor, intervalo e writer, comparar com referência independente. A candidata mantém 0x16 e não declara redução real até medir espera agregada 0x15 e PM4 no mesmo save. Sem mudança de política CI.
+
 ## Contrato local após #917 (03/12/2026)
 
 | Aresta local | Evidência e controle | Estado |

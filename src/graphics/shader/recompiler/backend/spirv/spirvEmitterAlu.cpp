@@ -425,13 +425,15 @@ uint32_t EmitFPRecipIFlag32(EmitterState& state, uint32_t arg0) {
 	const auto normal=Binary(state, spv::OpFDiv, TypeF32(state), ConstantF32(state, 0x3f800000u), arg0);
 	if(!state.program.ds_canonical_period796)return normal;
 	using namespace ExactModuloCertificate;
-	// Only one exact input of this complete guest producer. RNE is within
+	// Two measured periods of this complete guest producer. RNE is within
 	// the original native reciprocal precision contract; all other inputs
 	// retain the original operation. The source data is never substituted.
-	const auto match=Binary(state,spv::OpIEqual,TypeBool(state),
-	    EmitBitcastF32ToU32(state,arg0),ConstantU32(state,CanonicalPeriodBits));
+	const auto input=EmitBitcastF32ToU32(state,arg0);
+	const auto match796=Binary(state,spv::OpIEqual,TypeBool(state),input,ConstantU32(state,CanonicalPeriodBits));
+	const auto match180=Binary(state,spv::OpIEqual,TypeBool(state),input,ConstantU32(state,Canonical180PeriodBits));
 	state.program.ds_canonical_rcp_emitted=true;
-	return Select(state,TypeF32(state),match,ConstantF32(state,CanonicalReciprocalBits),normal);
+	const auto canonical796=Select(state,TypeF32(state),match796,ConstantF32(state,CanonicalReciprocalBits),normal);
+	return Select(state,TypeF32(state),match180,ConstantF32(state,Canonical180ReciprocalBits),canonical796);
 }
 
 uint32_t EmitFPMul32(EmitterState& state,uint32_t lhs,uint32_t rhs) {
@@ -446,8 +448,13 @@ uint32_t EmitFPMul32(EmitterState& state,uint32_t lhs,uint32_t rhs) {
 	    return Binary(state,spv::OpLogicalAnd,TypeBool(state),eq(a,CanonicalReciprocalBits),eq(b,CanonicalScaleBits));
 	};
 	const auto match=Binary(state,spv::OpLogicalOr,TypeBool(state),pair(l,r),pair(r,l));
+	const auto pair180=[&](uint32_t a,uint32_t b) {
+	    return Binary(state,spv::OpLogicalAnd,TypeBool(state),eq(a,Canonical180ReciprocalBits),eq(b,CanonicalScaleBits));
+	};
+	const auto match180=Binary(state,spv::OpLogicalOr,TypeBool(state),pair180(l,r),pair180(r,l));
 	state.program.ds_canonical_mul_emitted=true;
-	return Select(state,TypeF32(state),match,ConstantF32(state,CanonicalProductBits),normal);
+	const auto canonical796=Select(state,TypeF32(state),match,ConstantF32(state,CanonicalProductBits),normal);
+	return Select(state,TypeF32(state),match180,ConstantF32(state,Canonical180ProductBits),canonical796);
 }
 
 uint32_t EmitFPRecipSqrt32(EmitterState& state, uint32_t arg0) {

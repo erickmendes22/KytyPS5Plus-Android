@@ -74,6 +74,36 @@ struct Table {
         }
         return nullptr;
     }
+    // One certified byte outside the decoder's domain, or two certified
+    // unequal bytes anywhere in the slice, proves the original CPU path
+    // cannot clear it. The verifier checks each byte against current authority.
+    template<class Accept,class Verify>
+    constexpr bool ProveNoClear(uint64_t address,uint64_t size,Accept&& accepts,Verify&& verify) const {
+        if(!size || size>UINT64_MAX-address)return false;
+        bool known=false;uint8_t first=0;
+        const auto end=address+size;
+        // A single accepted code cannot decide no-clear. Avoid expensive
+        // authority lookups when no recorded fragment can distinguish it.
+        bool possible=false;
+        for(uint32_t bits=active;bits;bits&=bits-1) {
+            const auto& r=records[std::countr_zero(bits)];
+            if(r.begin>=end || address>=r.begin+r.bytes)continue;
+            if(!accepts(r.code) || (known && first!=r.code)){possible=true;break;}
+            known=true;first=r.code;
+        }
+        if(!possible)return false;
+        known=false;
+        for(uint32_t bits=active;bits;bits&=bits-1) {
+            const auto& r=records[std::countr_zero(bits)];
+            if(r.begin>=end || address>=r.begin+r.bytes)continue;
+            if(known && first==r.code)continue;
+            const auto sample=r.begin>address?r.begin:address;
+            if(!verify(sample,r.code))continue;
+            if(!accepts(r.code) || (known && first!=r.code))return true;
+            known=true;first=r.code;
+        }
+        return false;
+    }
     // A uniform slice can have multiple writers. Revalidate each
     // contiguous interval independently; never bridge a hole or mixed code.
     template<class Verify>

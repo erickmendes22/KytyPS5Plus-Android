@@ -16087,6 +16087,9 @@ void TestCanonicalDsProducer() {
   CheckSpirvBinaryValidates(result.spirv);
   Check(result.program.ds_canonical_rcp_emitted && result.program.ds_canonical_mul_emitted,
         "canonical producer must emit both deterministic GPU operations");
+  Check(std::ranges::find(result.spirv, ExactModuloCertificate::Canonical180ReciprocalBits)!=result.spirv.end() &&
+        std::ranges::find(result.spirv, ExactModuloCertificate::Canonical180ProductBits)!=result.spirv.end(),
+        "canonical producer missing 180-word reciprocal/product constants");
   const auto compiled=std::move(result.program).TakeCompiledInfo();
   Check(compiled.ds_canonical_period796,"compiled producer lost canonical admission");
   options.ds_canonical_period796=false;

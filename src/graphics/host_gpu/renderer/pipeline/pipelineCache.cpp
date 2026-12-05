@@ -1840,7 +1840,8 @@ struct PipelineCache::ProgramCache {
             fmt::format(" ssbo_chunk={} clock_ps={} loopguard={}/{} bindless_images={}", f.storage_buffer_chunk_bytes, f.device_clock_period_ps,
                         LoopGuard::Spec() != nullptr ? LoopGuard::Spec() : "",
                         LoopGuard::Limit(), options.bindless_images) +
-            fmt::format(" lodclamp_v2={} ds_pc_dpp={} mesh_merge_ubo={} canonical796_v1", f.shader_resource_min_lod, DemonsPcDppPolicy::Enabled(), ShaderRecompiler::IR::MeshMergeUniformAsStorage());
+            fmt::format(" lodclamp_v2={} ds_pc_dpp={} mesh_merge_ubo={} {}", f.shader_resource_min_lod, DemonsPcDppPolicy::Enabled(), ShaderRecompiler::IR::MeshMergeUniformAsStorage(),
+                DsCoherentSrtEnabled()?"canonical180_796_v2":"canonical796_v1");
 		return XXH3_64bits(text.data(), text.size()) ^ (f.invariant_position ? 0xca029dfb62ec438aull : 0);
 	}
 
