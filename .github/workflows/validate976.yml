@@ -1,0 +1,80 @@
+name: Validate 976 runtime proofs
+on:
+  push:
+    branches: [ validation/976-runtime-proofs-20f854e ]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Qualify the ambiguous identifier in the host fixture only
+        run: |
+          sed -i '/void TestCanonicalDsProducer()/,/^}/ { s/options.shader_hash=Shader;/options.shader_hash=ExactSmallProducer::Shader;/; s/MatchesCode(Shader,code)/MatchesCode(ExactSmallProducer::Shader,code)/; }' tests/shaderCfgTests.cpp
+          test "$(git diff --name-only)" = tests/shaderCfgTests.cpp
+      - name: Host build dependencies
+        # Ubuntu package mirrors can be slow even when the packages are available.
+        # Do not mistake network download latency for a shader regression.
+        timeout-minutes: 30
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install --no-install-recommends --yes clang lld ninja-build glslang-tools ccache libasound2-dev libdbus-1-dev libgl1-mesa-dev libpulse-dev libudev-dev libwayland-dev libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxkbcommon-dev libxrandr-dev libxss-dev libxtst-dev pkg-config wayland-protocols
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-native-tests-${{ github.sha }}
+          restore-keys: ccache-native-tests-
+      - name: Verify Demon's Souls original geometry fallback branch
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror tests/manual/demons_geometry_branch_test.cpp -o /tmp/demons-geometry-branch-test
+          /tmp/demons-geometry-branch-test
+
+      - name: Test sparse backing reads preserve holes and aliases
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -Isrc tests/manual/sparse_backing_read_test.cpp -o /tmp/kyty-sparse-backing-test
+          /tmp/kyty-sparse-backing-test
+
+      - name: Test completed SRT reads preserve pending page publication
+        run: python3 tests/manual/completed_shader_read_test.py --output-dir _Build/completed-srt-read-proof
+
+      - name: Test native cache compatibility and integrity guards
+        run: python3 -m unittest discover -s android/ci -p 'test_native_cache.py' -v
+
+      - name: Restore pinned host dependency sources
+        uses: actions/cache@v4
+        with:
+          path: _Build/regressions/_deps/*-src
+          key: kyty-deps-host-v1-${{ runner.os }}-${{ hashFiles('3rdparty/CMakeLists.txt', '3rdparty/patches/**', '.gitmodules') }}
+
+      - name: Verify SIGKILL provenance filter
+        run: |
+          g++ -std=c++20 -pthread -Isrc tests/manual/signal_origin_probe.cpp -o /tmp/signal-origin-test
+          timeout 30 /tmp/signal-origin-test
+      - name: Configure host regression tests
+        run: |
+          ccache --max-size=2G
+          cmake -S . -B _Build/regressions -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DKYTY_BUILD_LAUNCHER=OFF \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build audio, metadata and memory regressions
+        run: cmake --build _Build/regressions --target memory_tracker_tests shader_vertex_metadata_tests audio_out2_port_tests gpu_memory_budget_tests image_readback_chunk_tests sh_performance_patches_tests mfgt_index_transform_tests mfgt_arena_fix_tests kernel_file_system_tests address_fold_tests virtual_memory_allocation_tests --parallel 2
+      - name: Test audio, metadata and memory
+        run: ctest --test-dir _Build/regressions --verbose --output-on-failure --timeout 180 -R '^(memory_tracker|shader_vertex_metadata|audio_out2_port|gpu_memory_budget|image_readback_chunk|sh_performance_patches|mfgt_index_transform|mfgt_arena_fix|kernel_mutex_headless|address_fold|virtual_memory_allocation)$'
+      - name: Build shader regressions
+        run: cmake --build _Build/regressions --target segmented_buffer_tests realtime_clock_tests bindless_shader_topology_tests shader_cfg_tests shader_recompiler_compute_tests resource_materialization_tests srt_clean_batch_tests srt_scalar_run_tests ufc_wait_attribution_tests srt_arithmetic_program_tests demons_souls_idle_arm64_tests --parallel 2
+      - name: Run shader regressions
+        run: |
+          ulimit -c 0
+          _Build/regressions/segmented_buffer_tests
+          _Build/regressions/bindless_shader_topology_tests
+          _Build/regressions/realtime_clock_tests
+          ctest --test-dir _Build/regressions --output-on-failure --timeout 180 -R '^(shader_cfg|resource_materialization|srt_clean_batch|srt_scalar_run|srt_scalar_run_default|ufc_wait_attribution|ufc_wait_attribution_disabled|srt_arithmetic_program|demons_souls_idle_arm64)$'
+          timeout 600 _Build/regressions/shader_recompiler_compute_tests --compile-only
+          timeout 600 _Build/regressions/shader_recompiler_compute_tests --compile-only-fast-paths
