@@ -23,6 +23,11 @@ template<size_t Words=180,size_t Slots=16> struct TableOf {
     size_t next=0;
     bool Active() const {return next!=0;}
     static bool Valid(uint64_t a,uint64_t n){return n&&!(a&3u)&&!(n&3u)&&n<=MaxWords*4&&n<=UINT64_MAX-a;}
+    bool Tracks(uint64_t a,uint64_t n) const {
+        if(!Active() || !Valid(a,n))return false;
+        for(const auto& e:entries)if(e.bytes>=n&&a>=e.address&&a-e.address<=e.bytes-n)return true;
+        return false;
+    }
     void Watch(uint64_t a,uint64_t n,Mapping mapping){
         if(!Valid(a,n)||!mapping.backing||!mapping.virt)return;
         for(auto& e:entries)if(e.address==a&&e.bytes==n){

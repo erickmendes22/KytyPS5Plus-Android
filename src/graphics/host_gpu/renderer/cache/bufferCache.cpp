@@ -634,6 +634,7 @@ void BufferCache::RetagShaderWrite(uint64_t vaddr, uint64_t size, uint64_t prepa
 	// The producer's range was already marked GPU-written during binding.
 	// Only update its final command tick; do not expand protected/dirty bytes.
     m_exact_producer_reads.InvalidateWholeProof(vaddr,size);
+    if(m_color_metadata_fills.active)m_color_metadata_fills.Invalidate(vaddr,size);
 	StampPendingWrites();
 	SetWriteTick(vaddr, vaddr + size, m_scheduler.CurrentTick());
 	if (m_readback_lead_enabled) NoteReadbackLeadWrite(vaddr, size);
@@ -1207,7 +1208,7 @@ bool BufferCache::IsGpuColorMetadataResolved(uint64_t guest,uint64_t bytes,uint6
     // after the dirty bytes have been published or the owner changed.
     if(!r)return false;
     if(HasExactProducerWriter(address,bytes,r->tick))return true;
-    if(r->tick>m_scheduler.GetMasterSemaphore().KnownGpuTick())return false;
+    if(r->tick>m_scheduler.GetMasterSemaphore().KnownGpuTick() || WriterTick(address,address+bytes)>r->tick)return false;
     const std::shared_lock lock(m_gpu_modified_mutex);
     return m_gpu_modified_ranges.Contains(address,bytes);
 }
@@ -1461,7 +1462,8 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
             return true;
         }
     }
-    if(bytes==3184 && m_matrix_input_proofs.Active() && upload_eligible() &&
+    const bool matrix_input=m_matrix_input_proofs.Tracks(address,bytes);
+    if(matrix_input && upload_eligible() &&
        LibKernel::Memory::GetShaderResourceMappingStamp(upload_stamp.backing,upload_stamp.virt)) {
         std::array<uint32_t,ExactSmallProducer::MaxWords> native{};
         if(m_matrix_input_proofs.Read(&owner,address,upload_stamp,std::span(native).first(output.size())) &&
@@ -1484,7 +1486,7 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
            upload_after==upload_stamp)
             m_native_input_proofs.Upload(&owner,address,std::span<const uint8_t>(
                 reinterpret_cast<const uint8_t*>(output.data()),static_cast<size_t>(bytes)));
-        if(bytes==3184 && m_matrix_input_proofs.Active() &&
+        if(matrix_input &&
            LibKernel::Memory::GetShaderResourceMappingStamp(upload_after.backing,upload_after.virt))
             m_matrix_input_proofs.Upload(&owner,address,std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(output.data()),static_cast<uint64_t>(bytes)));
         return true;

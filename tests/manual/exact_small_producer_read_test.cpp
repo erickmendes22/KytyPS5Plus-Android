@@ -127,7 +127,10 @@ static void CheckNativeUploadProof() {
         std::array<uint32_t,180> input{},out{};out.fill(0xdeadbeefu);
         for(unsigned i=0;i<input.size();++i)input[i]=i*19u+n;
         const auto data=std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(input.data()),sizeof(input));
+        assert(!t.Tracks(base,sizeof(input)));
         t.Watch(base,sizeof(input),stamp);
+        assert(t.Tracks(base,sizeof(input))&&t.Tracks(base+4,16));
+        assert(!t.Tracks(base-4,16)&&!t.Tracks(base+716,8)&&!t.Tracks(base+720,4));
         assert(!t.Read(&owner1,base+320,stamp,std::span(out).first(4)));
         t.Upload(&owner1,base,data.first(320));
         assert(!t.Read(&owner1,base+320,stamp,std::span(out).first(4)));
