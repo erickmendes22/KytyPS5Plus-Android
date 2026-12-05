@@ -1,4 +1,5 @@
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
+#include "graphics/host_gpu/renderer/MeasuredIndirectRead.h"
 #include "graphics/host_gpu/renderer/demonsNativeBufferClear.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/shader/demonsV4LightTrace.h"
@@ -1312,6 +1313,28 @@ nlohmann::json BufferCache::ObserveColorMetadata(uint64_t guest,uint64_t bytes) 
             TryProveDifferentColorMetadataBytes(guest,bytes,first_code)}};
 }
 
+bool BufferCache::TryReadCleanColorMetadataWord(uint64_t guest,uint32_t& word) {
+    uint64_t address=0;
+    constexpr uint64_t bytes=sizeof(uint32_t);
+    if(!CanResolveGpuColorMetadata() || !Kernel::AddressFold::FoldSpan(guest,bytes,&address) ||
+       (address&3u) || !GuestRange{address,bytes}.Valid())return false;
+    const auto clean=[&] {
+        return !HasGpuDirtyBytes(address,bytes) && !IsRegionCpuModified(address,bytes) &&
+            !HasPendingBackingPublication(address,bytes) &&
+            !m_scheduler.HasOutstandingPriorityOperations() && !m_texture_cache.HasCachedImageOverlap(address,bytes);
+    };
+    // Reject GPU-dirty words before taking mapping snapshots. A different
+    // clean word in the same slice can still disprove a uniform clear.
+    if(!clean() || !LibKernel::Memory::IsMappedRange(address,bytes))return false;
+    ExactSmallProducer::MappingStamp before{},after{};
+    uint32_t value=0;
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(before.backing,before.virtual_mapping) || !before.Valid() ||
+       !LibKernel::Memory::TryReadBacking(address,&value,bytes) || !clean() ||
+       !LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) || after!=before)return false;
+    word=value;
+    return true;
+}
+
 bool BufferCache::TryReadCleanColorMetadataByte(uint64_t guest,uint8_t& code) {
     uint64_t address=0;
     if(!UfcColorProofEnabled() || !UfcMetadataSerialOwner() || !m_scheduler.Active() ||
@@ -1952,6 +1975,77 @@ uint64_t BufferCache::GetProducerWritableCandidate(uint64_t address, std::array<
     if (!live || !live->HasDeviceAddress()) return 0;
     expected = raw;
     return live->BufferDeviceAddress() + live->Offset(live_address);
+}
+
+bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint64_t bytes) {
+    const auto shader = Common::PerfStats::CurrentTraceShader();
+    if (!data || !MeasuredIndirectRead::Target(Common::PerfStats::CurrentPm4Opcode(), shader, address, bytes) ||
+        !DemonsSrtHot::Enabled() || !m_targeted_readback || !ShaderWriteRetickEnabled() ||
+        !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr ||
+        !m_scheduler.Active() || m_scheduler.Current().IsInvalid()) return false;
+    const auto current=m_scheduler.CurrentTick();
+    const auto* slot=m_page_table.Find(address>>PageTable::kPageBits);
+    if(!slot || !*slot || IsBufferInvalid(*slot))return false;
+    const auto id=*slot;
+    ExactSmallProducer::MappingStamp stamp{};
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) ||
+       !stamp.Valid())return false;
+    uint64_t writer=0;
+    {
+        const std::shared_lock lock(m_gpu_modified_mutex);
+        writer=WriterTick(address,address+bytes);
+    }
+    const auto verify=[&](uint32_t* word) {
+        ExactSmallProducer::MappingStamp before{},after{};
+        if(m_scheduler.CurrentTick()!=current || m_scheduler.HasOutstandingPriorityOperations() ||
+           HasPendingBackingPublication(address,bytes) || IsRegionCpuModified(address,bytes) ||
+           !IsRegionGpuModified(address,bytes) || m_texture_cache.HasCachedImageOverlap(address,bytes) ||
+           !LibKernel::Memory::IsMappedRange(address,bytes) ||
+           !LibKernel::Memory::GetShaderResourceMappingStamp(before.backing,before.virtual_mapping) ||
+           before!=stamp)return false;
+        const auto* owner=m_page_table.Find(address>>PageTable::kPageBits);
+        if(!owner || *owner!=id || IsBufferInvalid(id))return false;
+        auto& buffer=m_slot_buffers[id];
+        if(!buffer.IsCoherent() || !buffer.IsInBounds(address,bytes))return false;
+        const auto view=buffer.ReadbackView();
+        const auto offset=buffer.Offset(address);
+        if(offset>view.size() || bytes>view.size()-offset)return false;
+        {
+            const std::shared_lock lock(m_gpu_modified_mutex);
+            if(!m_gpu_modified_ranges.Contains(address,bytes) || WriterTick(address,address+bytes)!=writer ||
+               !HasExactWriterCoverage(m_write_ticks,m_pending_writes,current,address,address+bytes,writer))return false;
+            if(word) {
+                if(writer>m_scheduler.GetMasterSemaphore().KnownGpuTick())return false;
+                std::memcpy(word,view.data()+offset,bytes);
+            }
+        }
+        return !m_scheduler.HasOutstandingPriorityOperations() && !HasPendingBackingPublication(address,bytes) &&
+            LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) && after==stamp;
+    };
+    uint32_t value=0;
+    uint64_t wait_ns=0;
+    const bool accepted=MeasuredIndirectRead::ClosedWord(writer,m_scheduler.GetMasterSemaphore().KnownGpuTick(),current,value,
+        [&]{return verify(nullptr);},
+        [&](uint64_t tick){
+            const Common::PerfStats::ScopedWaitSite site(Common::PerfStats::Wait::SemDownload);
+            const auto begin=std::chrono::steady_clock::now();
+            m_scheduler.Wait(tick);
+            wait_ns=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now()-begin).count());
+        },
+        [&](uint32_t& word){return verify(&word);});
+    // Keep residual wait visible; a native read is not automatically free.
+    struct Counts { uint64_t attempts=0,hits=0,total_wait_ns=0; };
+    static thread_local std::array<Counts,2> counts{};
+    auto& [attempts,hits,total_wait_ns]=counts[shader==0x503037057cade3dfull?0:1];
+    const auto n=++attempts;
+    hits+=accepted;total_wait_ns+=wait_ns;
+    if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+        "[DS_16_CLOSED_READ] attempts={} hits={} wait_ns={} shader={:016x} address=0x{:x} writer={} current={}\n",
+        n,hits,total_wait_ns,shader,address,writer,current));
+    if(!accepted)return false;
+    std::memcpy(data,&value,sizeof(value));
+    return true;
 }
 
 bool BufferCache::TryReadShaderBytesBeforePagePublication(uint64_t vaddr, void* data, uint64_t size,

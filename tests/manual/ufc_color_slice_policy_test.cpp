@@ -1,4 +1,5 @@
 #include "graphics/host_gpu/renderer/cache/GpuColorMetadataPolicy.h"
+#include "graphics/host_gpu/renderer/MeasuredIndirectRead.h"
 #include "graphics/host_gpu/renderer/cache/ColorMetadataFillProof.h"
 #include <cassert>
 #include <cstdio>
@@ -6,7 +7,80 @@
 #include <array>
 #include <random>
 using namespace Libs::Graphics;
+static void TestMeasuredReadbackPolicies() {
+    namespace D=MeasuredIndirectRead;
+    namespace G=GpuColorMetadataPolicy;
+    assert(D::Target(0x16,0x503037057cade3dfull,0x20fa6b890ull,4));
+    assert(D::Target(0x16,0x873eb8affbd8bf12ull,0x207b22960ull,4));
+    assert(!D::Target(0x15,0x503037057cade3dfull,0x20fa6b890ull,4));
+    assert(!D::Target(0x16,0x503037057cade3dfull,0x207b22960ull,4));
+    assert(!D::Target(0x16,0x503037057cade3dfull,0x20fa6b890ull,12));
+    unsigned scenarios=0, accepted=0;
+    for(uint64_t current=1;current<=20;++current)
+    for(uint64_t writer=0;writer<=21;++writer)
+    for(uint64_t known=0;known<=current;++known)
+    for(unsigned flags=0;flags<8;++flags) {
+        const bool pre=flags&1, post=flags&2, mutation=flags&4;
+        unsigned waits=0,probes=0,reads=0;
+        uint32_t output=0xdeadbeefu;
+        const uint32_t observed=0x12345678u+uint32_t(writer);
+        const auto actual=D::ClosedWord(writer,known,current,output,
+            [&]{++probes;return pre;},
+            [&](uint64_t t){assert(t==writer && t<current);++waits;},
+            [&](uint32_t& word){++reads;word=observed;return post&&!mutation;});
+        const bool valid=writer!=0&&writer<current;
+        const bool should_wait=valid&&writer>known&&pre;
+        const bool should_read=valid&&(writer<=known||pre);
+        const bool expected=should_read&&post&&!mutation;
+        assert(actual==expected);
+        assert(waits==unsigned(should_wait));
+        assert(probes==unsigned(valid&&writer>known));
+        assert(reads==unsigned(should_read));
+        assert(output==(expected?observed:0xdeadbeefu));
+        ++scenarios;accepted+=actual;
+    }
+    // Reference is independent of the production mask lookup and word test.
+    const auto accepts=[](uint8_t b,uint32_t mask){
+        switch(b){case 0:return bool(mask&1);case 0x10:return bool(mask&2);
+        case 0x20:return bool(mask&4);case 0x40:return bool(mask&8);
+        case 0x80:return bool(mask&16);case 0xc0:return bool(mask&32);default:return false;}
+    };
+    unsigned word_cases=0;
+    for(uint32_t mask=0;mask<64;++mask)
+    for(uint32_t a=0;a<256;++a) {
+        assert(G::NoClearWord(a*0x01010101u,mask)==!accepts(uint8_t(a),mask));
+        ++word_cases;
+        for(uint32_t b=0;b<256;++b){
+            const uint32_t w=(a*0x00010101u)|(b<<24);
+            assert(G::NoClearWord(w,mask)==(a!=b||!accepts(uint8_t(a),mask)));
+            ++word_cases;
+        }
+    }
+    std::mt19937 random(981);
+    unsigned resolved=0;
+    for(unsigned i=0;i<200000;++i){
+        std::array<uint32_t,1024> words{};
+        const uint32_t mask=random()%64;
+        const uint8_t code=i%3?G::Codes[random()%6]:uint8_t(random());
+        words.fill(uint32_t(code)*0x01010101u);
+        if(i%2)words[random()%words.size()]^=1u<<(random()%32);
+        if(i%7==0)words.back()^=1u<<(random()%32);
+        const bool clear=accepts(uint8_t(words.front()),mask)&&
+            std::all_of(words.begin(),words.end(),[&](auto w){return w==uint32_t(uint8_t(words.front()))*0x01010101u;});
+        bool noclear=false;
+        for(auto offset:G::NoClearWordOffsets(sizeof(words))){
+            assert(offset%4==0&&offset+4<=sizeof(words));
+            const bool authoritative=random()%2;
+            if(authoritative&&G::NoClearWord(words[offset/4],mask))noclear=true;
+        }
+        assert(!noclear||!clear);resolved+=noclear;
+    }
+    assert(G::NoClearWordOffsets(3)[0]==UINT64_MAX);
+    assert(G::NoClearWordOffsets(5)[0]==UINT64_MAX);
+    std::printf("DS closed read: %u cases, %u accepted; UFC: %u word cases, 200000 slices, %u resolved, zero false no-clear\n",scenarios,accepted,word_cases,resolved);
+}
 int main() {
+    TestMeasuredReadbackPolicies();
     using G=GpuColorMetadataPolicy::SliceDecision;
     using GpuColorMetadataPolicy::ClassifySlice;
     assert(ClassifySlice(false,false,false)==G::Unresolved);

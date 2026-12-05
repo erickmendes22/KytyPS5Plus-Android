@@ -39,6 +39,20 @@ constexpr SliceDecision ClassifySlice(bool full_uniform,bool first_known,bool de
     return full_uniform?SliceDecision::Clear:SliceDecision::Unresolved;
 }
 inline constexpr std::array<uint8_t,6> Codes{0,0x10,0x20,0x40,0x80,0xc0};
+// One authoritative word anywhere in the slice can disprove a uniform
+// decodable clear. Never join independent, potentially changing CPU reads.
+constexpr bool NoClearWord(uint32_t word,uint32_t mask) {
+    const auto code=word&255u;
+    if(word!=code*0x01010101u)return true;
+    for(uint32_t i=0;i<Codes.size();++i)
+        if(Codes[i]==code)return !(mask&(1u<<i));
+    return true;
+}
+// Bounded probes. Every word must be independently read from clean backing.
+constexpr std::array<uint64_t,3> NoClearWordOffsets(uint64_t bytes) {
+    if(bytes<4 || (bytes&3u))return {UINT64_MAX,UINT64_MAX,UINT64_MAX};
+    return {0,bytes-4,(bytes/2)&~uint64_t{3}};
+}
 // CPU reference for gpu_metadata_scan.comp: the real GPU output is conditional
 // on every word matching its first byte and the host decoder accepting that code.
 inline constexpr std::array<uint32_t,4> ClearDraw(uint32_t index) {

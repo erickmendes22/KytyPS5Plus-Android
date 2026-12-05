@@ -1957,7 +1957,7 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
         bool resolved=true;
         uint32_t fragment_decode_mask=0;
         bool fragment_mask_ready=false;
-        uint32_t fragment_noops=0;
+        uint32_t fragment_noops=0,word_noops=0;
         for(uint32_t slice=0;slice<count;++slice) {
             const auto address=read_address+slice_size*slice;
             uint8_t code=0;
@@ -1980,6 +1980,19 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
                 if(m_buffer_cache.TryProveColorMetadataNoClear(address,slice_size,fragment_decode_mask)) {
                     decision=SliceDecision::NoClear;
                     ++fragment_noops;
+                } else {
+                    // A single authoritative nonuniform or undecodable metadata
+                    // word proves a no-op without adopting any competing image.
+                    for(const auto offset:GpuColorMetadataPolicy::NoClearWordOffsets(slice_size)) {
+                        if(offset==UINT64_MAX)continue;
+                        uint32_t word=0;
+                        if(m_buffer_cache.TryReadCleanColorMetadataWord(address+offset,word) &&
+                           GpuColorMetadataPolicy::NoClearWord(word,fragment_decode_mask)) {
+                            decision=SliceDecision::NoClear;
+                            ++word_noops;
+                            break;
+                        }
+                    }
                 }
             }
             decisions[slice]=decision;
@@ -2003,8 +2016,8 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
             static thread_local uint64_t hits=0;
             const auto n=++hits;
             if(n<=8||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
-                "[UFC6_COLOR_SLICE_FAST] count={} bytes={} slices={} clears={} noops={} fragment_noops={}\n",
-                n,read_bytes,count,clear_count,count-clear_count,fragment_noops));
+                "[UFC6_COLOR_SLICE_FAST] count={} bytes={} slices={} clears={} noops={} fragment_noops={} word_noops={}\n",
+                n,read_bytes,count,clear_count,count-clear_count,fragment_noops,word_noops));
             return;
         }
     }
@@ -2127,7 +2140,7 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
     // code needs one byte; nonuniform keys need a differing byte and index;
     // uniform keys are represented by the exact entire run. No extra readback.
     static thread_local uint64_t fallback_serial=0;
-    const auto serial=ufc && gpu_metadata_dirty && Common::PerfStats::Enabled()?++fallback_serial:0;
+    const auto serial=ufc && gpu_metadata_dirty && UfcPerf::Enabled()?++fallback_serial:0;
     const bool capture=serial && (serial<=4 || serial%256==0) && count<=32 &&
         slice_size<=65536 && m_buffer_cache.CanResolveGpuColorMetadata();
     std::vector<nlohmann::json> observations;
