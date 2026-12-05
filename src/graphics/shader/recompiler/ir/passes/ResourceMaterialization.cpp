@@ -8,7 +8,7 @@
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
 
 #include "common/assert.h"
-#include "common/perfStats.h"
+#include "common/perfWaits.h"
 #include "graphics/guest_gpu/gpu_format.h"
 #include "graphics/shader/recompiler/BufferFormat.h"
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
