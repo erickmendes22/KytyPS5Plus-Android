@@ -289,6 +289,7 @@ void BufferCache::DeleteBuffer(BufferId id) {
 
 template <bool async>
 bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size) {
+    if constexpr (!async) m_matrix_word_witness={};
 	std::vector<vk::BufferCopy> copies;
 	uint64_t                    total_size     = 0;
 	const auto                  buffer_address = buffer.CpuAddress();
@@ -330,6 +331,35 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 		if (profile_srt) {
 			exact_writer = WriterTick(vaddr, vaddr + size);
 			read_tick = m_scheduler.CurrentTick();
+            // Observe the actual publication already required by the hot 0x15
+            // fallback. No extra GPU copy, wait, submit, or proof admission.
+            if(m_matrix_word_reports<MatrixWordWitness::Budget && vaddr==MatrixWordWitness::Address &&
+               size==4 && m_readback_reader==0x15u &&
+               Common::PerfStats::CurrentTraceShader()==MatrixWordWitness::Reader &&
+               DemonsSrtHot::Enabled() && GuestGpu::IsGpuThread() && !GpuPipeline::Enabled() &&
+               GpuPipeline::BackIfCreated()==nullptr){
+                const auto* record=m_exact_producer_reads.Find(vaddr,size);
+                ExactSmallProducer::MappingStamp stamp{};
+                const bool copied=std::ranges::any_of(copies,[&](const auto& copy){
+                    const auto begin=buffer_address+copy.srcOffset;
+                    return vaddr>=begin && copy.size>=4 && vaddr-begin<=copy.size-4;
+                });
+                uint32_t certified=0;
+                if(record && record->writer==exact_writer && record->destination.address==MatrixWordWitness::Table &&
+                   record->destination.bytes==MatrixWordWitness::Words*4ull &&
+                   record->proof.period==MatrixWordWitness::Words &&
+                   record->source_availability.Has(MatrixWordWitness::Index) && !record->Word(vaddr,certified) &&
+                   copied && HasExactWriterCoverage(m_write_ticks,m_pending_writes,read_tick,vaddr,vaddr+4,exact_writer) &&
+                   !m_scheduler.HasOutstandingPriorityBackingWrite(vaddr,4) &&
+                   !HasPendingBackingPublication(vaddr,4) && !IsRegionCpuModified(vaddr,4) &&
+                   !m_texture_cache.HasCachedImageOverlap(vaddr,4) &&
+                   LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) &&
+                   stamp==record->mapping) {
+                    m_matrix_word_witness={exact_writer,stamp.backing,stamp.virtual_mapping,UnregisterEpoch(),
+                        record->source[MatrixWordWitness::Index]};
+                    ++m_matrix_word_reports;
+                }
+            }
             if(m_sampler_witness.pending && vaddr==DemonsSamplerWitness::Address &&
                Common::PerfStats::CurrentTraceShader()==DemonsSamplerWitness::Reader &&
                m_readback_reader==0x15u){
@@ -1268,6 +1298,28 @@ void BufferCache::NoteHotSamplerRead(uint64_t address,const char* refusal,const 
         ticket.serial,ticket.tick,current,refusal!=nullptr,refusal?refusal:"none",value));
 }
 void BufferCache::NoteHotSamplerPublication(uint64_t address,const void* data,uint64_t bytes) {
+    uint32_t observed=0;
+    if(m_matrix_word_witness && data && MatrixWordWitness::PublishedWord(address,
+        std::span(static_cast<const uint8_t*>(data),static_cast<size_t>(bytes)),observed)){
+        const auto sample=m_matrix_word_witness;
+        m_matrix_word_witness={};
+        const auto* record=m_exact_producer_reads.Find(MatrixWordWitness::Address,4);
+        ExactSmallProducer::MappingStamp stamp{};
+        const bool same=record && record->destination.address==MatrixWordWitness::Table &&
+            record->destination.bytes==MatrixWordWitness::Words*4ull &&
+            record->proof.period==MatrixWordWitness::Words && record->source_availability.Has(MatrixWordWitness::Index) &&
+            LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) &&
+            stamp==record->mapping && sample.Matches(record->writer,stamp.backing,stamp.virtual_mapping,
+                UnregisterEpoch(),record->source[MatrixWordWitness::Index]) &&
+            HasExactWriterCoverage(m_write_ticks,m_pending_writes,m_scheduler.CurrentTick(),
+                MatrixWordWitness::Address,MatrixWordWitness::Address+4,sample.writer);
+        if(same)Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_MATRIX_WORD_WITNESS] id={} writer={} period=796 index=760 source={:08x} observed={:08x} result={}\n",
+            m_matrix_word_reports,sample.writer,sample.source,observed,MatrixWordWitness::Classify(sample.source,observed)));
+        else Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_MATRIX_WORD_WITNESS] id={} writer={} result=incomplete reason=version_or_mapping\n",
+            m_matrix_word_reports,sample.writer));
+    }
     if(!m_sampler_witness.publication || !data)return;
     ExactSmallProducer::MappingStamp mapping{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
@@ -1283,7 +1335,10 @@ void BufferCache::NoteHotSamplerPublication(uint64_t address,const void* data,ui
 }
 
 void BufferCache::WatchExactProducerInputs(const ExactSmallProducer::Shape& shape) {
-    if(!shape.Valid() || shape.words!=180 || shape.destination.address!=DemonsSamplerWitness::Table ||
+    static_assert(NativeProducerInputProof::Table::MaxWords==ExactSmallProducer::MaxWords);
+    const bool tracked=(shape.words==180 && shape.destination.address==DemonsSamplerWitness::Table) ||
+        (shape.words==MatrixWordWitness::Words && shape.destination.address==MatrixWordWitness::Table);
+    if(!shape.Valid() || !tracked ||
        !DemonsSrtHot::Enabled() || !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() ||
        GpuPipeline::BackIfCreated()!=nullptr)return;
     NativeProducerInputProof::Mapping stamp{};

@@ -1,6 +1,8 @@
 #include "graphics/host_gpu/renderer/demonsSamplerWitness.h"
 #include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 #include "graphics/host_gpu/renderer/NativeProducerInputProof.h"
+#include "graphics/host_gpu/renderer/MatrixWordWitness.h"
+#include <string_view>
 #include <cassert>
 #include <cstdio>
 #include <limits>
@@ -114,14 +116,15 @@ static void CheckHotSamplerWitness() {
 
 }
 
-static void CheckNativeUploadProof() {
+template<size_t Words>
+static void CheckNativeUploadProofSize() {
     using Libs::Graphics::NativeProducerInputProof::Table;
     using Libs::Graphics::NativeProducerInputProof::Mapping;
     unsigned owner1=0,owner2=0;
     constexpr uint64_t base=0x200300500ull;
     for(unsigned n=1;n<=96;++n){
         Table t;const Mapping stamp{n,1};
-        std::array<uint32_t,180> input{},out{};out.fill(0xdeadbeefu);
+        std::array<uint32_t,Words> input{},out{};out.fill(0xdeadbeefu);
         for(unsigned i=0;i<input.size();++i)input[i]=i*19u+n;
         const auto data=std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(input.data()),sizeof(input));
         t.Watch(base,sizeof(input),stamp);
@@ -132,8 +135,16 @@ static void CheckNativeUploadProof() {
         assert(t.Read(&owner1,base+320,stamp,std::span(out).first(4)));
         assert(std::equal(out.begin(),out.begin()+4,input.begin()+80));
         assert(!t.Read(&owner2,base+320,stamp,std::span(out).first(4)));
-        t.Invalidate(base+720,4);
+        t.Invalidate(base+sizeof(input),4);
         assert(t.Read(&owner1,base,stamp,out)&&out==input);
+        if constexpr(Words==796){
+            uint32_t hot=0;
+            assert(t.Read(&owner1,base+760*4,stamp,std::span(&hot,1))&&hot==input[760]);
+            t.Upload(&owner1,base+760*4+1,data.subspan(760*4+1,1));
+            assert(!t.Read(&owner1,base+760*4,stamp,std::span(&hot,1)));
+            t.Upload(&owner1,base+760*4,data.subspan(760*4,4));
+            assert(t.Read(&owner1,base+760*4,stamp,std::span(&hot,1))&&hot==input[760]);
+        }
         t.Upload(&owner1,base+321,data.subspan(321,1));
         assert(!t.Read(&owner1,base+320,stamp,std::span(out).first(4)));
         t.Upload(&owner2,base,data);
@@ -145,8 +156,29 @@ static void CheckNativeUploadProof() {
     }
     std::puts("native upload identity/partial upload/overwrite/remap checks passed");
 }
+static void CheckMatrixWordWitness() {
+    using namespace Libs::Graphics::MatrixWordWitness;
+    static_assert(CandidateKinds()==3);
+    for(uint32_t v=0;v<65536;++v){
+        Sample a{5,7,11,13,v};assert(a.Matches(5,7,11,13,v));
+        assert(!a.Matches(6,7,11,13,v));assert(!a.Matches(5,8,11,13,v));
+        assert(!a.Matches(5,7,12,13,v));assert(!a.Matches(5,7,11,14,v));
+        assert(!a.Matches(5,7,11,13,v^1));
+        std::array<uint8_t,12> bytes{};std::memcpy(bytes.data()+4,&v,4);
+        uint32_t actual=0xdeadbeef;
+        assert(PublishedWord(Libs::Graphics::MatrixWordWitness::Address-4,bytes,actual)&&actual==v);
+        assert(!PublishedWord(Libs::Graphics::MatrixWordWitness::Address-4,std::span(bytes).first(7),actual));
+        assert(!PublishedWord(Libs::Graphics::MatrixWordWitness::Address+1,bytes,actual));
+        assert(std::string_view(Classify(v,v))==(v?"source":"source_or_zero"));
+        assert(std::string_view(Classify(v,0))==(v?"distinct_zero":"source_or_zero"));
+        assert(std::string_view(Classify(v,0xffffffffu))=="other");
+    }
+    std::puts("786432 matrix word witness identity/publication/comparison checks");
+}
 int main() {
-    CheckNativeUploadProof();
+    CheckNativeUploadProofSize<180>();
+    CheckNativeUploadProofSize<796>();
+    CheckMatrixWordWitness();
     CheckHotSamplerWitness();
     CheckSparseSource();
     // Replay the 796-word producer shape with diverse input values and

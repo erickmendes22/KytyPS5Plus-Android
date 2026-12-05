@@ -20,6 +20,7 @@
 #include "graphics/host_gpu/renderer/ExactWriterTickMap.h"
 #include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 #include "graphics/host_gpu/renderer/NativeProducerInputProof.h"
+#include "graphics/host_gpu/renderer/MatrixWordWitness.h"
 #include "graphics/host_gpu/renderer/demonsSamplerWitness.h"
 #include "graphics/host_gpu/renderer/LocalDirtyProofEpoch.h"
 
@@ -364,6 +365,8 @@ private:
     DemonsSamplerWitness::Tracker m_sampler_witness;
     ExactSmallProducer::MappingStamp m_sampler_witness_mapping{};
     unsigned m_sampler_witness_missing=0;
+    MatrixWordWitness::Sample m_matrix_word_witness{};
+    unsigned m_matrix_word_reports=0;
 	// Unique across BufferCache lifetimes and topology expansions. Guarded by
 	// m_gpu_modified_mutex; distinct from the existing write generation.
 	inline static std::atomic<uint64_t>                s_dirty_gap_epoch {1};
