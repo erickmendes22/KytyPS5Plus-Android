@@ -1518,13 +1518,14 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
     if (!m_exact_producer_reads.Active()) {note_matrix_refusal("inactive");return false;}
     const bool legacy=!ordinary_matrix_run && ExactSmallProducer::Consumer(shader) &&
         (opcode==0x2du || opcode==0x35u);
-    // These are the measured shader-resource consumers. Do not alter 0x16's
-    // already-proven dispatch path or arbitrary guest fault reads.
+    const bool indirect_sampler = ExactSmallProducer::IndirectSamplerWord(opcode, shader, bytes);
     const bool generic = DemonsSrtHot::Enabled() &&
-        (ordinary_matrix_run || ExactSmallProducer::MayReadOrdinary(opcode, bytes,
+        (indirect_sampler || ordinary_matrix_run || ExactSmallProducer::MayReadOrdinary(opcode, bytes,
             DemonsSrtHot::WorthTryingScalarProof(shader, address)));
     if(!legacy&&!generic)return false;
     auto* record=m_exact_producer_reads.Find(address,4);
+    if (indirect_sampler && (!record || record->destination.bytes != 180 * sizeof(uint32_t) ||
+        record->proof.period != 180 || address - record->destination.address != 0xc0)) return false;
     if(!record || bytes>record->destination.bytes-(address-record->destination.address) ||
        (!generic && !ExactSmallProducer::SamplerSpan(shader,address-record->destination.address,bytes))) {
         note_matrix_refusal("no_record_or_span");return false;

@@ -26,10 +26,11 @@ int main(int argc,char**argv){
     for(unsigned mask=0;mask<16;++mask){
         auto specs=U::Specs(mask);
         assert(specs.empty()==(mask==0));
-        constexpr std::array<size_t,16> expected{0,4,4,8,7,8,11,12,2,6,6,10,8,9,12,13};
+        constexpr std::array<size_t,16> expected{0,4,6,9,7,8,12,13,2,6,8,11,8,9,13,14};
         assert(specs.size()==expected[mask]);
         const auto has=[&](uint64_t at){return std::ranges::any_of(specs,[&](const auto& s){return s.at==at;});};
         assert(has(103239499)==bool(mask&1));
+        assert(has(774082030)==bool(mask&2));
         assert(has(244903612)==bool(mask&2) && has(262879045)==bool(mask&2));
         assert(has(25842322)==bool(mask&4) && has(774675018)==bool(mask&4));
         assert(has(538242205)==bool(mask&8));
@@ -49,6 +50,16 @@ int main(int argc,char**argv){
                 std::ifstream in(root/std::filesystem::path(spec.file),std::ios::binary);in.seekg(spec.at);
                 std::vector<uint8_t> raw(spec.size);assert(in.read(reinterpret_cast<char*>(raw.data()),raw.size()));
                 assert(U::Sha256(raw)==spec.before);auto expected=raw;assert(U::Patch(spec,expected));
+                if (spec.at == 774082030) {
+                    // Both original Show edges must now use the exact same port
+                    // as the prefab's native Hide edge. Keep the graph intact.
+                    auto replay = raw;
+                    for (size_t edge : {size_t{0x3a4}, size_t{0x404}}) {
+                        assert(!std::equal(raw.begin()+edge,raw.begin()+edge+4,raw.begin()+0x444));
+                        std::copy_n(raw.begin()+0x444,4,replay.begin()+edge);
+                    }
+                    assert(replay == expected);
+                }
                 for(size_t p=0;p<raw.size();){auto n=std::min<size_t>(raw.size()-p,rng()%32768+1);file->Read(spec.at+p,std::span(raw).subspan(p,n));p+=n;++checks;}
                 assert(raw==expected);
             }
