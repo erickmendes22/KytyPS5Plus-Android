@@ -9,6 +9,7 @@
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/host_gpu/renderer/ExactWriterTickMap.h"
+#include "graphics/host_gpu/renderer/cache/ColorMetadataFillProof.h"
 namespace DemonsMixedPixel = Libs::Graphics::DemonsMixedPixel;
 namespace DemonsSrtHot = Libs::Graphics::DemonsSrtHot;
 #include "graphics/host_gpu/rangeSet.h"
@@ -143,6 +144,7 @@ struct Harness {
  PageManager pages;
  MemoryTracker m_memory_tracker{pages};
  RangeSet m_gpu_modified_ranges;
+ Libs::Graphics::ColorMetadataFillProof::Table m_color_metadata_fills;
  std::shared_mutex m_gpu_modified_mutex;
  struct WriteTick{uint64_t end,tick;};
  std::map<uint64_t,WriteTick> m_write_ticks;
@@ -533,6 +535,22 @@ int main(int argc,char** argv){
    h.OldRead(64,4);
    Check(h.Back(64)==0x12345678&&h.m_scheduler.waits==std::vector<uint64_t>{42},"replacement copy fallback lost its wait");
    std::puts("{\"case\":\"pending_buffer_migration\",\"status\":\"pass\"}");
+  }
+  {
+   Harness h;Setup(h);
+   const uint64_t address=Buffer::Base+64, unrelated=Buffer::Base+4096;
+   h.m_color_metadata_fills.RecordFill(address,4,0x11111111,40,1,1,1);
+   h.m_color_metadata_fills.RecordFill(unrelated,4,0x22222222,40,1,1,1);
+   Check(h.m_color_metadata_fills.Find(address,4,1,1,1)!=nullptr,"missing setup proof");
+   uint32_t got=0;
+   Check(h.ExactCompleted(64,4,&got)&&h.m_color_metadata_fills.Find(address,4,1,1,1)!=nullptr,
+         "ordinary exact read invalidated GPU ownership proof");
+   h.OldRead(64,4);
+   Check(h.m_color_metadata_fills.Find(address,4,1,1,1)==nullptr,
+         "published range retained stale fill proof");
+   Check(h.m_color_metadata_fills.Find(unrelated,4,1,1,1)!=nullptr,
+         "publication invalidated unrelated range");
+   std::puts("{\"case\":\"publication_invalidates_only_overlapping_fill_proof\",\"status\":\"pass\"}");
   }
   std::puts("readback dependency repro: default controls passed; modeled GPU, no device timing");
  }catch(const std::exception& e){std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}
