@@ -13,6 +13,27 @@ inline constexpr size_t MaxFlatWords = DemonsMixedSrt::MaxFlatWords;
 
 enum class Result { None, Native, Restored, Invalid };
 
+// A later host operand can publish a deferred word. Keep only the remaining
+// GPU-owned words; take other values exclusively from proven clean backing.
+template<class Word,class Native,class Clean,class Capture>
+bool CaptureRemaining(std::span<const uint32_t> flat,std::span<const Word> words,
+                      Native native,Clean clean,Capture capture) {
+    if(flat.empty() || flat.size()>MaxFlatWords || words.empty() || words.size()>MaxWords)return false;
+    std::array<uint32_t,MaxFlatWords> staged{};
+    std::copy(flat.begin(),flat.end(),staged.begin());
+    std::array<Word,MaxWords> remaining{};
+    std::array<bool,MaxFlatWords> used{};
+    size_t count=0;
+    for(const auto& w:words) {
+        if(w.slot>=flat.size() || used[w.slot] || (w.address&3u) || w.address>UINT64_MAX-4u)return false;
+        used[w.slot]=true;
+        if(native(w.address))remaining[count++]=w;
+        else if(!clean(w.address,staged[w.slot]))return false;
+    }
+    return count && capture(std::span<const uint32_t>(staged.data(),flat.size()),
+                            std::span<const Word>(remaining.data(),count));
+}
+
 // Each deferred slot was proved to be used exclusively by the GPU. The CPU
 // resource walk is already complete. Commit a single GPU snapshot, or restore
 // ONLY the deferred scalar values if a real native allocation/ownership failure

@@ -414,6 +414,13 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			        return vaddr >= begin && vaddr - begin < copy.size &&
 			               size <= copy.size - (vaddr - begin);
 			    });
+            const bool learn_fault=m_readback_lead_enabled && DemonsSrtHot::Enabled() &&
+                m_readback_reader==Common::PerfStats::kReaderGuestWrite &&
+                GuestGpu::IsGpuThread() && !GpuPipeline::Enabled() && GpuPipeline::BackIfCreated()==nullptr &&
+                writer && writer==m_scheduler.CurrentTick() && copies.size()==1 &&
+                copies[0].size<=4096u &&
+                HasExactWriterCoverage(m_write_ticks,m_pending_writes,writer,
+                    buffer_address+copies[0].srcOffset,buffer_address+copies[0].srcOffset+copies[0].size,writer);
 			const auto mode = buffer.ReadbackView().empty()
 			                      ? Common::PerfStats::ReadbackMode::Count
 			                      : ReadBackInPlace(buffer, ranges, writer);
@@ -421,6 +428,8 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 				const auto elapsed = static_cast<uint64_t>(Common::PerfStats::Detail::MonotonicNs() - start_ns);
 				if (learn && mode == Common::PerfStats::ReadbackMode::InPlaceFlush)
 					m_readback_lead.Observe(vaddr, size, writer, elapsed);
+                if(learn_fault && mode==Common::PerfStats::ReadbackMode::InPlaceFlush)
+                    m_readback_lead.ObserveWriteFault(buffer_address+copies[0].srcOffset,copies[0].size,writer,elapsed);
 				if (profile_srt) UfcPerf::NoteSrtSlowRead(m_readback_reader, vaddr, size,
 				    exact_writer, writer, read_tick, elapsed);
 				DemonsSrtHot::CompleteDispatchDownload(vaddr, size, elapsed);
@@ -632,8 +641,9 @@ void BufferCache::NoteReadbackLeadWrite(uint64_t vaddr, uint64_t size) {
 	if (!GuestGpu::IsGpuThread() || GpuPipeline::Enabled() ||
 	    GpuPipeline::BackIfCreated() != nullptr) return;
 	const auto op = Common::PerfStats::CurrentPm4Opcode();
-	if (op == 0x15u || op == 0x16u)
-		m_readback_lead.NoteWrite(vaddr, size, m_scheduler.CurrentTick());
+    const bool dispatch=op==0x15u || op==0x16u;
+    if(dispatch || m_readback_lead.HasFaultTraining())
+        m_readback_lead.NoteWrite(vaddr,size,m_scheduler.CurrentTick(),dispatch);
 }
 
 bool BufferCache::ConsumeReadbackLead() {
@@ -1897,6 +1907,10 @@ bool BufferCache::CanCaptureCurrentMatrixLeaf(uint64_t guest) {
        !DemonsSrtHot::SharedMatrixLeaf(shader,opcode,address))return false;
     const auto tick=m_scheduler.CurrentTick();
     const auto writer=WriterTick(address,address+4);
+    // Native bytes need no CPU arithmetic certificate. The SSA leaf gate
+    // still excludes every host operand; exact current writer coverage is required.
+    if(DemonsSrtHot::HotMatrixSnapshotConsumer(shader,opcode) &&
+       writer && writer<=tick && HasExactProducerWriter(address,4,writer))return true;
     // Preserve the #946 open-writer witness even if its CPU input refused.
     if(DemonsSrtHot::MatrixCurrentProducer(shader,opcode,address,writer,tick) &&
         HasExactProducerWriter(address,4,tick))return true;

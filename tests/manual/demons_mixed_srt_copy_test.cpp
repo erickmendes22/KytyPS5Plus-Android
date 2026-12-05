@@ -1,4 +1,6 @@
 #include "graphics/host_gpu/renderer/demonsMixedSrtCopy.h"
+#include "graphics/host_gpu/renderer/demonsNativeLeafCommit.h"
+#include "graphics/host_gpu/renderer/demonsReadbackLead.h"
 #include <cassert>
 #include <iostream>
 #include <random>
@@ -6,7 +8,39 @@
 #include <numeric>
 using namespace Libs::Graphics::DemonsMixedSrt;
 using Source = std::array<uint32_t,256>;
+static void CheckHotPaths() {
+ using namespace Libs::Graphics::DemonsNativeLeafCommit;
+ struct Leaf {uint64_t address;uint32_t slot;};
+ const std::array<uint32_t,6> flat{1,2,3,4,5,6};
+ const std::array<Leaf,3> leaves{{{16,1},{20,3},{24,5}}};
+ for(unsigned mask=1;mask<8;++mask) {
+  auto native=[&](uint64_t a){return bool(mask&(1u<<((a-16)/4)));};
+  unsigned captures=0;
+  assert(CaptureRemaining<Leaf>(flat,leaves,native,[](uint64_t a,uint32_t& v){v=uint32_t(a+100);return true;},
+     [&](auto staged,auto pending){++captures;unsigned n=0;for(auto w:leaves) {
+       if(native(w.address)){assert(pending[n++].slot==w.slot);assert(staged[w.slot]==flat[w.slot]);}
+       else assert(staged[w.slot]==w.address+100);
+     }return n==pending.size();}));
+  assert(captures==1);
+ }
+ assert(!CaptureRemaining<Leaf>(flat,leaves,[](uint64_t a){return a==16;},
+      [](uint64_t,uint32_t&){return false;},[](auto,auto){assert(false);return true;}));
+ Libs::Graphics::DemonsReadbackLead lead;
+ lead.ObserveWriteFault(0x1010,16,10,3'000'000);
+ lead.NoteWrite(0x1010,16,11,false);assert(!lead.HasPending());
+ lead.ObserveWriteFault(0x1010,16,12,3'000'000);
+ lead.NoteWrite(0x1000,64,13,false);assert(lead.Consume(13,true));
+ lead.NoteWrite(0x1000,64,14,false);assert(!lead.HasPending());
+ lead.NoteWrite(0x2000,64,30,false);assert(!lead.HasPending());
+ lead.NoteWrite(0x1000,64,30,false);assert(!lead.Consume(30,false));
+ lead.NoteWrite(0x1000,64,31,false);assert(lead.Consume(31,true));
+ Libs::Graphics::DemonsReadbackLead cross;
+ cross.ObserveWriteFault(0x1ff0,32,1,3'000'000);
+ cross.ObserveWriteFault(0x1ff0,32,2,3'000'000);
+ assert(!cross.HasFaultTraining());
+}
 int main(){
+ CheckHotPaths();
  std::mt19937 r(817);
  std::array<Source,4> src{};
  for(auto& s:src)for(auto& v:s)v=r();

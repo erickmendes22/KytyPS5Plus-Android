@@ -239,6 +239,9 @@ constexpr bool SharedMatrixLeaf(uint64_t shader,uint32_t opcode,uint64_t address
     return shader && (opcode==0x15u || opcode==0x25u || opcode==0x2du || opcode==0x35u || opcode==0x38u) &&
         !(address&3u) && address>=MatrixBegin && address-MatrixBegin<=MatrixBytes-4;
 }
+constexpr bool HotMatrixSnapshotConsumer(uint64_t shader,uint32_t opcode) {
+    return opcode==0x15u && (shader==0x3854cd9ed63e9e6bull || shader==0xb358b44018ddbcafull);
+}
 constexpr bool MatrixRun(uint64_t shader,uint32_t opcode,uint64_t address,uint64_t bytes) {
     return shader == MatrixReaderShader && opcode == 0x35u && bytes && bytes <= 64 &&
         !((address | bytes) & 3u) && address >= MatrixBegin &&

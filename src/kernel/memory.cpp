@@ -16,6 +16,7 @@
 #include "graphics/host_gpu/renderer/pipelineProbe.h"
 #include "graphics/host_gpu/renderer/demonsIndirectWitness.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
+#include "graphics/host_gpu/renderer/demonsNativeLeafCommit.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/renderer/pipeline/descriptors.h"
 #include "cpu/guestCpu.h"
@@ -1527,6 +1528,15 @@ std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderWords(
 std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureProfiledShaderWords(
         std::span<const uint32_t> flat, std::span<const Graphics::NativeSrtWord> words) {
     using namespace Graphics::DemonsSrtHot;
+    if (HotMatrixSnapshotConsumer(Common::PerfStats::CurrentTraceShader(),Common::PerfStats::CurrentPm4Opcode())) {
+        std::shared_ptr<const Graphics::NativeSrtSnapshot> result;
+        const bool ok=Graphics::DemonsNativeLeafCommit::CaptureRemaining<Graphics::NativeSrtWord>(flat,words,
+            [](uint64_t address){return CanCaptureProfiledSrtLeaf(address);},
+            [](uint64_t address,uint32_t& value){return TryReadCleanShaderResourceBacking(address,&value,4);},
+            [&](auto staged,auto remaining){result=CaptureNativeShaderWords(staged,remaining);return bool(result);});
+        if(ok)return result;
+        return {};
+    }
     // A later read in the same walk can discover that the CPU needs a page
     // after an earlier leaf on that page was selected for a GPU copy.
     if (std::ranges::any_of(words, [](const auto& word) {
