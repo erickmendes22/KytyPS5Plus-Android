@@ -17,8 +17,8 @@
 //  16  prefer the hardware prime cluster for critical threads *without* excluding
 //      guest/FEX threads from it. Use together with 1 for a fallback to the
 //      fastest currently available cluster when hardware maxima are missing.
-//      Intended for UFC6: the GPU front may run single-stage (fan-auto off),
-//      while the game can still require fast guest threads on the prime cores.
+//      If KYTY_DS_RESERVE_PM4=1 or KYTY_UFC6_RESERVE_PM4=1, reserve the
+//      prime cluster for the successfully pinned PM4 thread alone, even in serial mode.
 //   8  split: the critical threads get the prime cluster (the cores with the highest hardware
 //      maximum, cpuinfo_max_freq: cpu6-7 on a Snapdragon 8 Elite) to themselves, every other
 //      thread of the process (guest threads, SRT walk workers, ...) the remaining cores; overrides
@@ -73,6 +73,16 @@ void ReportFrame(int64_t frame_ns);
 // The core set is chosen by cpuinfo_max_freq (silicon capability), not
 // scaling_max_freq, which is a current policy limit rather than core topology.
 inline constexpr int kPreferPrime = 16;
+
+// Reuse the serial PM4 reservation in UFC6 without changing the DS setting.
+[[nodiscard]] constexpr bool ReservePm4Requested(const char* ds, const char* ufc) {
+    const auto on = [](const char* value) { return value && std::string_view(value) == "1"; };
+    return on(ds) || on(ufc);
+}
+[[nodiscard]] constexpr bool ShouldReservePm4(bool requested, bool prefer_prime,
+                                               bool pm4_pinned, bool has_other_cores) {
+    return requested && prefer_prime && pm4_pinned && has_other_cores;
+}
 
 // The prime cluster from per-core hardware maxima (kHz, <= 0 = unknown): bit i set for every core
 // at the highest maximum. 0 when every known core has the same maximum (nothing to split), when

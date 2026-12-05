@@ -193,13 +193,13 @@ object LaunchArgs {
                     // The default Android mode 8 reserves the prime cluster
                     // for two GPU stages only while pipelined; UFC6's log says
                     // fan-auto switched the pipeline OFF. Mode 17 (16|1)
-                    // keeps the active GPU command thread on the hardware
-                    // prime cluster without excluding guest/FEX threads.
-                    // Bit 1 falls back to the highest currently available
-                    // cluster if the hardware prime topology cannot be read.
-                    // No frequency overrides, real-time priority, or GPU
-                    // synchronization changes. Scope strictly to UFC6.
+                    // keeps PM4 on the hardware prime cluster. Reuse the DS
+                    // reservation to place guest/FEX/submit workers on the
+                    // other cluster even when the GPU pipeline is serial.
+                    // If prime topology or affinity is unavailable, do not
+                    // exclude other workers. No frequency/priority changes.
                     "--env", "KYTY_CPU_PLACE=17",
+                    "--env", "KYTY_UFC6_RESERVE_PM4=1",
                     // CPU-side memo of pure CB register -> render target descriptions.
                     // Keep TextureDesc (bit 0) and ColorClearScan (bit 3) enabled;
                     // RenderTargetDesc (bit 1) only avoids repeated decoding of

@@ -145,12 +145,14 @@ class LaunchArgsTest {
     }
 
     @Test
-    fun ufc6KeepsPrimeCpuAccessForGuestWorkersWithoutChangingOtherTitles() {
-        // Mode 17 prefers hardware prime cores for the GPU gate threads without
-        // excluding any guest/FEX workers from using those same cores.
+    fun ufc6ReservesPm4WithoutChangingOtherTitles() {
+        // Mode 17 plus the UFC6-specific flag reserves prime for PM4, even
+        // when the GPU front runs in serial mode.
         for (title in listOf("PPSA23566", "ppsa23566")) {
             val args = LaunchArgs.forGame("/games/ufc", Resolution.HD_720, titleId = title)
             assertEquals(1, args.count { it == "KYTY_CPU_PLACE=17" })
+            assertEquals(1, args.count { it == "KYTY_UFC6_RESERVE_PM4=1" })
+            assertEquals(-1, args.indexOf("KYTY_DS_RESERVE_PM4=1"))
             assertEquals(-1, args.indexOf("KYTY_CPU_PLACE=8"))
             assertEquals(-1, args.indexOf("KYTY_CPU_PLACE=1"))
             assertEquals(-1, args.indexOf("KYTY_CPU_PLACE=4"))
@@ -159,9 +161,12 @@ class LaunchArgsTest {
         }
         val ds = LaunchArgs.forGame("/games/demons", Resolution.HD_720, titleId = "PPSA01341")
         assertEquals(1, ds.count { it == "KYTY_CPU_PLACE=17" })
+        assertEquals(0, ds.count { it.startsWith("KYTY_UFC6_RESERVE_PM4=") })
+        assertEquals(1, ds.count { it == "KYTY_DS_RESERVE_PM4=1" })
         for (title in listOf("PPSA24156", "PPSA21564", null)) {
             val args = LaunchArgs.forGame("/games/other", Resolution.HD_720, titleId = title)
             assertEquals(0, args.count { it.startsWith("KYTY_CPU_PLACE=") })
+            assertEquals(0, args.count { it.startsWith("KYTY_UFC6_RESERVE_PM4=") })
         }
     }
 

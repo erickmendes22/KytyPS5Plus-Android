@@ -70,10 +70,8 @@ HintApi              g_hint;
 
 int32_t g_pm4_tid = 0;
 bool ReservePm4() {
-	static const bool enabled = [] {
-		const char* value = std::getenv("KYTY_DS_RESERVE_PM4");
-		return value && std::string_view(value) == "1";
-	}();
+	static const bool enabled = ReservePm4Requested(std::getenv("KYTY_DS_RESERVE_PM4"),
+	                                                 std::getenv("KYTY_UFC6_RESERVE_PM4"));
 	return enabled;
 }
 
@@ -158,8 +156,8 @@ const Cpus& GetCpus() {
 	return g_cpus;
 }
 
-void SetAffinity(int32_t tid, const cpu_set_t& set) {
-	(void)sched_setaffinity(tid, sizeof(set), &set);
+bool SetAffinity(int32_t tid, const cpu_set_t& set) {
+	return sched_setaffinity(tid, sizeof(set), &set) == 0;
 }
 
 bool IsCritical(int32_t tid) {
@@ -237,10 +235,20 @@ void Apply(int mode) {
 	const bool  prefer_prime = !split && (mode & kPreferPrime) != 0 && cpus.prime_count > 0;
 	const bool  pin   = !split && !prefer_prime && (mode & kPin) != 0 &&
 	                    cpus.fast_count > 0;
+	bool pm4_pinned = false;
 	for (const auto tid: g_critical) {
-		SetAffinity(tid, (split || prefer_prime) ? cpus.prime : (pin ? cpus.fast : cpus.all));
+		const bool placed = SetAffinity(tid, (split || prefer_prime) ? cpus.prime : (pin ? cpus.fast : cpus.all));
+		if (tid == g_pm4_tid && prefer_prime) pm4_pinned = placed;
 	}
-	const bool reserve = prefer_prime && g_pm4_tid > 0 && ReservePm4();
+	const bool reserve = ShouldReservePm4(ReservePm4(), prefer_prime, pm4_pinned,
+	                                      CPU_COUNT(&cpus.non_prime) > 0);
+	static bool previous_reserve = false;
+	if (reserve != previous_reserve || (ReservePm4() && mode != g_applied_mode)) {
+		LOGF("ThreadPlacement: reserve_pm4=%d requested=%d pm4_pinned=%d tid=%d other_cores=%d\n",
+		     reserve ? 1 : 0, ReservePm4() ? 1 : 0, pm4_pinned ? 1 : 0,
+		     g_pm4_tid, CPU_COUNT(&cpus.non_prime));
+		previous_reserve = reserve;
+	}
 	const bool exclusive = reserve || split || (pin && (mode & kExclusive) != 0);
 	if (exclusive || g_others_split || (g_applied_mode & (kExclusive | kSplit)) != 0) {
 		PlaceOthers(exclusive, (split || reserve) ? cpus.non_prime : cpus.rest, reserve);
