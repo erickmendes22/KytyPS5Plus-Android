@@ -37,7 +37,7 @@ static void CheckHotPaths() {
      assert(gpu==expected);return true;
    },[&](uint64_t a,uint32_t& v){++reads;v=uint32_t(a+100);return true;});
    assert(result==(mask?Result::Native:Result::Restored));
-   assert(reads==3-std::popcount(mask));assert(captures==unsigned(mask!=0));
+   assert(reads==3u-static_cast<unsigned>(std::popcount(mask)));assert(captures==unsigned(mask!=0));
    if(!mask)for(auto w:leaves)assert(actual[w.slot]==w.address+100);
  }
  // One host read can publish another leaf. Recheck ownership after repair.
