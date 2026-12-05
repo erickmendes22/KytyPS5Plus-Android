@@ -10,6 +10,7 @@
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/host_gpu/renderer/ExactWriterTickMap.h"
 #include "graphics/host_gpu/renderer/cache/ColorMetadataFillProof.h"
+#include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 namespace DemonsMixedPixel = Libs::Graphics::DemonsMixedPixel;
 namespace DemonsSrtHot = Libs::Graphics::DemonsSrtHot;
 #include "graphics/host_gpu/rangeSet.h"
@@ -145,6 +146,7 @@ struct Harness {
  MemoryTracker m_memory_tracker{pages};
  RangeSet m_gpu_modified_ranges;
  Libs::Graphics::ColorMetadataFillProof::Table m_color_metadata_fills;
+ Libs::Graphics::ExactSmallProducer::ReadTable m_exact_producer_reads;
  std::shared_mutex m_gpu_modified_mutex;
  struct WriteTick{uint64_t end,tick;};
  std::map<uint64_t,WriteTick> m_write_ticks;
@@ -542,10 +544,26 @@ int main(int argc,char** argv){
    h.m_color_metadata_fills.RecordFill(address,4,0x11111111,40,1,1,1);
    h.m_color_metadata_fills.RecordFill(unrelated,4,0x22222222,40,1,1,1);
    Check(h.m_color_metadata_fills.Find(address,4,1,1,1)!=nullptr,"missing setup proof");
+   namespace Exact=Libs::Graphics::ExactSmallProducer;
+   const std::array<uint32_t,180> source{};
+   const std::array<uint32_t,4> params{180,180,0,0};
+   for(const auto destination:{address,unrelated}) {
+    const Exact::Shape shape{{0x200300000ull,720},{destination,720},{0x2174ff4f8ull,16},180,3};
+    Check(h.m_exact_producer_reads.Arm(shape,source,params,{1,2},40,1,{},true),"missing exact mirror setup");
+   }
+   Check(h.m_exact_producer_reads.FindMirrorSpan(address,16)!=nullptr,"missing overlapping mirror");
+   Check(h.m_exact_producer_reads.FindMirrorSpan(unrelated,16)!=nullptr,"missing disjoint mirror");
    uint32_t got=0;
    Check(h.ExactCompleted(64,4,&got)&&h.m_color_metadata_fills.Find(address,4,1,1,1)!=nullptr,
          "ordinary exact read invalidated GPU ownership proof");
+   Check(h.m_exact_producer_reads.FindMirrorSpan(address,16)!=nullptr,
+         "ordinary exact read retired live mirror");
    h.OldRead(64,4);
+   Check(h.m_exact_producer_reads.FindMirrorSpan(address,16)==nullptr &&
+         h.m_exact_producer_reads.Find(address,4)!=nullptr,
+         "published range retained stale mirror or lost witness");
+   Check(h.m_exact_producer_reads.FindMirrorSpan(unrelated,16)!=nullptr,
+         "publication retired unrelated mirror");
    Check(h.m_color_metadata_fills.Find(address,4,1,1,1)==nullptr,
          "published range retained stale fill proof");
    Check(h.m_color_metadata_fills.Find(unrelated,4,1,1,1)!=nullptr,

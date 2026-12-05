@@ -18,9 +18,10 @@ coverage, timing or FPS. Source hashes and results are written to manifest.json.
 Preserving dirty ranges may increase ResourceMemo misses until ordinary page
 publication. The test does not measure this tradeoff or relax clean/strict reads.
 
-Seven mutations must fail: accepting an incomplete writer, ignoring pending
+Eight mutations must fail: accepting an incomplete writer, ignoring pending
 publication, discarding unpublished dirty bytes, copying before the closed
-writer wait, ignoring another writer in a noncoherent atom, ignoring a competing image owner, and retaining a stale fill proof after publication.
+writer wait, ignoring another writer in a noncoherent atom, ignoring a competing image owner, retaining a stale fill proof after publication, and retaining a stale exact
+mirror after publication.
 """
 
 import argparse
@@ -150,6 +151,9 @@ def run(args, output):
         "stale_color_fill_proof": replace_once(
             extracted, "if(m_color_metadata_fills.active)m_color_metadata_fills.Invalidate(address,bytes);",
             "/* unsafe mutation: retain stale fill proof */"),
+        "stale_exact_mirror": replace_once(
+            extracted, "m_exact_producer_reads.RetireMirrors(address,bytes);",
+            "/* unsafe mutation: retain stale exact mirror */"),
         "ignore_native_image_owner": replace_once(
             extracted, "m_texture_cache.HasCachedImageOverlap(address, size)) return {};", "false) return {};"),
     }
@@ -207,7 +211,9 @@ def run(args, output):
                repo / "src/graphics/host_gpu/rangeSet.h", repo / "src/kernel/addressFold.h",
                repo / "src/graphics/host_gpu/renderer/cache/multiLevelPageTable.h",
                repo / "src/graphics/host_gpu/renderer/ExactWriterTickMap.h",
-               repo / "src/graphics/host_gpu/renderer/cache/ColorMetadataFillProof.h"]
+               repo / "src/graphics/host_gpu/renderer/cache/ColorMetadataFillProof.h",
+               repo / "src/graphics/host_gpu/renderer/ExactSmallProducerRead.h",
+               repo / "src/graphics/host_gpu/renderer/ExactProducerMirror.h"]
     manifest = {
         "status": "pass", "command": command, "passed_controls": controls,
         "source_sha256": {str(path.relative_to(repo)): hashlib.sha256(path.read_bytes()).hexdigest()
