@@ -1197,8 +1197,9 @@ bool BufferCache::ColorMetadataNeedsReadback(uint64_t guest,uint64_t bytes) {
 bool BufferCache::TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, uint8_t& code) {
     if (!m_color_metadata_fills.active || !UfcColorProofEnabled() || !UfcMetadataSerialOwner() || !m_scheduler.Active() ||
         m_scheduler.Current().IsInvalid() || !bytes || bytes>UINT64_MAX-address) return false;
-    address=Kernel::AddressFold::Fold(address);
-    if (!GuestRange{address,bytes}.Valid()) return false;
+    uint64_t folded=0;
+    if (!Kernel::AddressFold::FoldSpan(address,bytes,&folded) || !GuestRange{folded,bytes}.Valid()) return false;
+    address=folded;
     ExactSmallProducer::MappingStamp stamp{},after{};
     if (!LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) ||
         !stamp.Valid()) return false;
@@ -1207,16 +1208,79 @@ bool BufferCache::TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, ui
     const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
     if(!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(address,bytes))return false;
     const auto owner=reinterpret_cast<uintptr_t>(&m_slot_buffers[*id]);
-    const auto* record=m_color_metadata_fills.Find(address,bytes,stamp.backing,stamp.virtual_mapping,owner);
+    const auto* record=m_color_metadata_fills.Find(address,1,stamp.backing,stamp.virtual_mapping,owner);
     if (!record || !LibKernel::Memory::IsMappedRange(address,bytes) ||
         HasPendingBackingPublication(address,bytes) || m_scheduler.HasOutstandingPriorityOperations() ||
         IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes) ||
         m_texture_cache.HasCachedImageOverlap(address,bytes)) return false;
-    if (!HasExactProducerWriter(address,bytes,record->tick) ||
-        !LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) ||
+    uint8_t value=0;
+    if (record->Contains(address,bytes)) {
+        if(!HasExactProducerWriter(address,bytes,record->tick))return false;
+        value=record->code;
+    } else if(!m_color_metadata_fills.Prove(address,bytes,stamp.backing,stamp.virtual_mapping,owner,value,
+        [this](uint64_t begin,uint64_t size,uint64_t tick){return HasExactProducerWriter(begin,size,tick);}))return false;
+    if (!LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) ||
         !(stamp==after)) return false;
-    code=record->code;
+    code=value;
     return true;
+}
+
+bool BufferCache::TryProveDifferentColorMetadataBytes(uint64_t guest,uint64_t bytes,uint8_t expected_first) {
+    // Both endpoints must be native writer certificates in the same mapping
+    // generation. Do not combine independent CPU backing reads as a snapshot.
+    uint64_t address=0;
+    if(bytes<2 || !Kernel::AddressFold::FoldSpan(guest,bytes,&address) ||
+       !GuestRange{address,bytes}.Valid())return false;
+    ExactSmallProducer::MappingStamp before{},after{};
+    uint8_t first=0,last=0;
+    return LibKernel::Memory::GetShaderResourceMappingStamp(before.backing,before.virtual_mapping) &&
+        before.Valid() && TryKnownColorMetadataByte(guest,1,first) && first==expected_first &&
+        TryKnownColorMetadataByte(guest+bytes-1,1,last) && first!=last &&
+        !IsRegionCpuModified(address,bytes) && !HasPendingBackingPublication(address,bytes) &&
+        !m_scheduler.HasOutstandingPriorityOperations() &&
+        LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) && before==after;
+}
+
+nlohmann::json BufferCache::ObserveColorMetadata(uint64_t guest,uint64_t bytes) {
+    uint64_t address=0;
+    if(!CanResolveGpuColorMetadata() || !bytes ||
+       !Kernel::AddressFold::FoldSpan(guest,bytes,&address) || !GuestRange{address,bytes}.Valid())
+        return {{"valid",false}};
+    ExactSmallProducer::MappingStamp stamp{};
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) ||
+       !stamp.Valid())return {{"valid",false}};
+    uint64_t owner=0;
+    const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
+    if(id && *id && !IsBufferInvalid(*id) && m_slot_buffers[*id].IsInBounds(address,bytes))
+        owner=reinterpret_cast<uintptr_t>(&m_slot_buffers[*id]);
+    uint64_t writer=0,first_writer=0,last_writer=0;
+    {
+        const std::shared_lock lock(m_gpu_modified_mutex);
+        writer=WriterTick(address,address+bytes);
+        first_writer=WriterTick(address,address+1);
+        last_writer=WriterTick(address+bytes-1,address+bytes);
+    }
+    uint8_t full_code=0,first_code=0,last_code=0;
+    const bool full=TryKnownColorMetadataByte(guest,bytes,full_code);
+    const bool first=full || TryKnownColorMetadataByte(guest,1,first_code) ||
+        TryReadCleanColorMetadataByte(guest,first_code);
+    const bool last=full || TryKnownColorMetadataByte(guest+bytes-1,1,last_code) ||
+        TryReadCleanColorMetadataByte(guest+bytes-1,last_code);
+    if(full)first_code=last_code=full_code;
+    return {{"valid",true},{"address",address},{"bytes",bytes},{"tick",m_scheduler.CurrentTick()},
+        {"owner",owner},{"backing",stamp.backing},{"mapping",stamp.virtual_mapping},
+        {"writer",writer},{"first_writer",first_writer},{"last_writer",last_writer},
+        {"exact_writer",writer && HasExactProducerWriter(address,bytes,writer)},
+        {"exact_first",first_writer && HasExactProducerWriter(address,1,first_writer)},
+        {"exact_last",last_writer && HasExactProducerWriter(address+bytes-1,1,last_writer)},
+        {"dirty",HasGpuDirtyBytes(address,bytes)},{"cpu_dirty",IsRegionCpuModified(address,bytes)},
+        {"pending",HasPendingBackingPublication(address,bytes)},
+        {"priority",m_scheduler.HasOutstandingPriorityOperations()},
+        {"image_overlap",m_texture_cache.HasCachedImageOverlap(address,bytes)},
+        {"full",full},{"full_code",full_code},{"first_known",first},{"first_code",first_code},
+        {"last_known",last},{"last_code",last_code},
+        {"different_proof",first && last && first_code!=last_code &&
+            TryProveDifferentColorMetadataBytes(guest,bytes,first_code)}};
 }
 
 bool BufferCache::TryReadCleanColorMetadataByte(uint64_t guest,uint8_t& code) {

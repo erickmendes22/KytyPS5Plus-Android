@@ -2,6 +2,9 @@
 #include "graphics/host_gpu/renderer/cache/ColorMetadataFillProof.h"
 #include <cassert>
 #include <cstdio>
+#include <algorithm>
+#include <array>
+#include <random>
 using namespace Libs::Graphics;
 int main() {
     using G=GpuColorMetadataPolicy::SliceDecision;
@@ -21,7 +24,10 @@ int main() {
     assert(!t.Find(0x10000,0x1000,1,2,11));
     t.Invalidate(0x11004,4);
     assert(t.Find(0x10000,0x1000,1,1,11));
-    assert(!t.Find(0x11000,1,1,1,11));
+    assert(t.Find(0x11000,1,1,1,11));
+    assert(!t.Find(0x11004,4,1,1,11));
+    assert(t.Find(0x11008,1,1,1,11));
+    assert(!t.Find(0x11000,0x1000,1,1,11));
     assert(t.Find(0x12000,0x1000,1,1,11));
     // Repeated churn in an unrelated buffer must not evict a live proof.
     for(unsigned i=0;i<128;++i) {
@@ -29,5 +35,75 @@ int main() {
         t.Invalidate(0x20000,0x1000);
     }
     assert(t.Find(0x10000,0x1000,1,1,11));
-    std::puts("UFC metadata slice: authoritative first byte, full clear, owner reuse and unrelated churn passed");
+    assert(ClassifySlice(false,true,true,true)==G::NoClear);
+    assert(ClassifySlice(false,false,true,true)==G::Unresolved);
+    assert(ClassifySlice(true,true,true,true)==G::Unresolved);
+    ColorMetadataFillProof::Table joined;
+    joined.RecordFill(0x10000,0x1000,0,10,1,2,3);
+    joined.RecordFill(0x11000,0x1000,0,11,1,2,3);
+    uint8_t value=42;
+    const auto exact=[](uint64_t p,uint64_t n,uint64_t writer){
+        return n==0x1000 && ((p==0x10000 && writer==10)||(p==0x11000 && writer==11));
+    };
+    assert(joined.Prove(0x10000,0x2000,1,2,3,value,exact) && value==0);
+    assert(!joined.Prove(0x10000,0x2000,1,2,4,value,exact));
+    assert(!joined.Prove(0x10000,0x2000,1,3,3,value,exact));
+    assert(!joined.Prove(0x10000,0x2000,1,2,3,value,
+        [](uint64_t,uint64_t,uint64_t w){return w==10;}));
+    joined.RecordFill(0x11000,0x1000,0xffffffffu,12,1,2,3);
+    assert(!joined.Prove(0x10000,0x2000,1,2,3,value,[](auto,auto,auto){return true;}));
+    joined.Invalidate(0x10004,4);
+    assert(!joined.Prove(0x10000,0x1000,1,2,3,value,[](auto,auto,auto){return true;}));
+    // Independent byte-level memory model; a certificate is never the oracle.
+    struct Byte { uint64_t tick=0; uint8_t code=0; };
+    constexpr uint64_t base=0x10000;
+    constexpr unsigned B=4096,N=16*B;
+    std::array<Byte,N> mem{};
+    ColorMetadataFillProof::Table proof;
+    std::mt19937 rng(977);
+    unsigned admitted=0;
+    for(unsigned tick=1;tick<=40000;++tick) {
+        unsigned block=rng()%16, n=1+rng()%std::min(5u,16-block), off=block*B, len=n*B;
+        const auto code=std::array<uint8_t,7>{0,0x10,0x20,0x40,0x80,0xc0,0xff}[rng()%7];
+        if(rng()%4==0) {
+            unsigned skip=rng()%len;off+=skip;len=1+rng()%std::min(128u,len-skip);
+            proof.Invalidate(base+off,len);
+            for(unsigned i=off;i<off+len;++i)mem[i]={};
+        } else {
+            const bool uniform=rng()%8!=0;
+            proof.RecordFill(base+off,len,uint32_t(code)*0x01010101u^(uniform?0u:0x100u),tick,1,2,3);
+            for(unsigned i=off;i<off+len;++i)mem[i]=uniform?Byte{tick,code}:Byte{};
+        }
+        for(unsigned q=0;q<10;++q) {
+            unsigned x=q<4?off:(rng()%16)*B;
+            unsigned size=q%3==0?1:q%3==1?std::min(B,N-x):1+rng()%std::min(4*B,N-x);
+            const auto expected=mem[x].code;
+            bool correct=q<8;
+            for(unsigned i=x;i<x+size;++i)correct=correct&&mem[i].tick&&mem[i].code==expected;
+            const auto verified=[&](uint64_t p,uint64_t count,uint64_t writer){
+                if(q>=8 || p<base || p-base+count>N || !writer)return false;
+                for(uint64_t i=p-base;i<p-base+count;++i)if(mem[i].tick!=writer)return false;
+                return true;
+            };
+            uint8_t result=0x5a;
+            const bool accepted=proof.Prove(base+x,size,1,2+(q==8),3+(q==9),result,verified);
+            if(accepted){assert(correct&&result==expected);++admitted;}
+            else assert(result==0x5a);
+        }
+    }
+    assert(admitted==212769);
+    unsigned resolved=0;
+    for(unsigned i=0;i<200000;++i) {
+        std::array<uint8_t,257> bytes;
+        const uint8_t code=i%2==0?0:0xff;
+        bytes.fill(code);
+        if(rng()%2){bytes[1+rng()%256]^=1u;if(rng()%2)bytes.back()^=2u;}
+        const bool uniform=std::all_of(bytes.begin(),bytes.end(),[&](auto b){return b==code;});
+        const bool known=rng()%4!=0, full=known&&uniform&&rng()%2, last=rng()%3!=0;
+        const bool different=known&&last&&bytes.back()!=code;
+        const auto observed=ClassifySlice(full,known,code==0,different);
+        if(observed!=G::Unresolved){assert((observed==G::Clear)==(code==0&&uniform));++resolved;}
+    }
+    assert(resolved>80000);
+    std::printf("UFC proof: 400000 byte queries (%u accepted), 200000 slice controls (%u resolved) passed\n",admitted,resolved);
 }

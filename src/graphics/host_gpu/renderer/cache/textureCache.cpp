@@ -56,6 +56,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vulkan/vulkan_format_traits.hpp>
+#include <nlohmann/json.hpp>
 
 namespace Libs::Graphics {
 
@@ -1961,7 +1962,9 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
             const bool first=full || m_buffer_cache.TryKnownColorMetadataByte(address,1,code) ||
                 m_buffer_cache.TryReadCleanColorMetadataByte(address,code);
             const bool decodes=first && DecodeColorClear(desc,code,clears[slice].color);
-            const auto decision=GpuColorMetadataPolicy::ClassifySlice(full,first,decodes);
+            const bool different=first && decodes && !full &&
+                m_buffer_cache.TryProveDifferentColorMetadataBytes(address,slice_size,code);
+            const auto decision=GpuColorMetadataPolicy::ClassifySlice(full,first,decodes,different);
             decisions[slice]=decision;
             if(decision==SliceDecision::Unresolved){resolved=false;break;}
             if(decision==SliceDecision::Clear)++clear_count;
@@ -2103,12 +2106,57 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
             "[UFC6_COLOR_GPU] fallback={} count={} bytes={} format={} facts=0x{:x}\n",
             refusal?refusal:"metadata_owner",n,read_bytes,static_cast<uint32_t>(view.format),facts));
     }
+    // Capture only the existing fallback, with bounded sampling. A rejected
+    // code needs one byte; nonuniform keys need a differing byte and index;
+    // uniform keys are represented by the exact entire run. No extra readback.
+    static thread_local uint64_t fallback_serial=0;
+    const auto serial=ufc && gpu_metadata_dirty && Common::PerfStats::Enabled()?++fallback_serial:0;
+    const bool capture=serial && (serial<=4 || serial%256==0) && count<=32 &&
+        slice_size<=65536 && m_buffer_cache.CanResolveGpuColorMetadata();
+    std::vector<nlohmann::json> observations;
+    uint32_t decode_mask=0;
+    if(capture) {
+        observations.reserve(count);
+        for(uint32_t slice=0;slice<count;++slice)
+            observations.push_back(m_buffer_cache.ObserveColorMetadata(read_address+slice_size*slice,slice_size));
+        for(uint32_t i=0;i<GpuColorMetadataPolicy::Codes.size();++i) {
+            vk::ClearColorValue value{};
+            if(DecodeColorClear(desc,GpuColorMetadataPolicy::Codes[i],value))decode_mask|=1u<<i;
+        }
+    }
+    const auto wait_begin=capture?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
 	// Finish native metadata writes before reading backing bytes. This can submit the scheduler,
 	// so discovery runs before final draw uploads and never holds the texture lock across it.
 	if (ufc ? gpu_metadata_dirty : m_buffer_cache.IsRegionGpuModified(read_address, read_bytes)) {
 		const Common::PerfStats::ScopedWaitSite site(Common::PerfStats::Wait::SemMetadata);
 		m_buffer_cache.ReadMemory(read_address, read_bytes, false);
 	}
+    const auto wait_us=capture?std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now()-wait_begin).count():0;
+    const auto report=[&](uint32_t slice,uint8_t code,bool clear,std::span<const uint8_t> data) {
+        if(!capture)return;
+        const auto address=read_address+slice_size*slice;
+        const auto& before=observations[slice];
+        ExactSmallProducer::MappingStamp stamp{};
+        const bool mapping_stable=before.value("valid",false) &&
+            LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) &&
+            stamp.backing==before.value("backing",uint64_t{0}) &&
+            stamp.virtual_mapping==before.value("mapping",uint64_t{0});
+        const bool first_match=data.empty() || data.front()==code;
+        const auto mismatch=std::find_if(data.begin(),data.end(),[code](uint8_t v){return v!=code;});
+        const auto mismatch_offset=mismatch==data.end()?int64_t{-1}:int64_t(mismatch-data.begin());
+        const uint64_t run=data.size()==slice_size && mismatch==data.end()?slice_size:0;
+        const nlohmann::json row={{"batch",serial},{"slice",slice},{"count",count},
+            {"bytes",slice_size},{"address",address},{"format",static_cast<uint32_t>(view.format)},
+            {"decode_mask",decode_mask},{"code",code},{"observed_clear",clear},
+            {"first_match",first_match},{"run",run},{"mismatch_offset",mismatch_offset},
+            {"last_present",data.size()==slice_size},{"last_byte",data.empty()?0u:unsigned(data.back())},
+            {"mismatch_byte",mismatch==data.end()?0u:unsigned(*mismatch)},
+            {"mapping_stable",mapping_stable},{"post_dirty",m_buffer_cache.HasGpuDirtyBytes(address,slice_size)},
+            {"post_pending",m_buffer_cache.HasPendingBackingPublication(address,slice_size)},
+            {"wait_us",wait_us},{"before",before}};
+        Log::WriteToConsoleAndLog(fmt::format("[UFC6_METADATA_WITNESS] {}\n",row.dump()));
+    };
 	for (uint32_t slice = 0; slice < count; slice++) {
 		const auto address = range.address + slice_size * (first + slice);
 		uint8_t code = 0;
@@ -2117,6 +2165,7 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
 		}
 		vk::ClearValue clear {};
 		if (!DecodeColorClear(desc, code, clear.color)) {
+            report(slice,code,false,{});
 			continue;
 		}
 		// Reuse scratch on the measured UFC serial path; avoid allocation
@@ -2134,6 +2183,7 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
 		    (BindMemo::Bits() & BindMemo::ColorClearScan) != 0
 		        ? UniformBytes(bytes.data(), bytes.size(), code)
 		        : std::all_of(bytes.begin(), bytes.end(), [code](uint8_t byte) { return byte == code; });
+        report(slice,code,uniform,std::span<const uint8_t>(bytes));
 		if (!uniform) {
 			continue;
 		}

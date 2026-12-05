@@ -37,12 +37,10 @@ struct Table {
             const auto r=records[i];
             const auto end=address+size, old_end=r.begin+r.bytes;
             if(address>=old_end || r.begin>=end)continue;
-            // Keep only untouched, complete 4 KiB blocks. A small partial
-            // overwrite invalidates its whole metadata block; never certify
-            // bytes from that block. Preserve original writer and stamps.
-            const auto left_end=address&~uint64_t{4095};
-            const auto right_begin=end>UINT64_MAX-4095 ? UINT64_MAX :
-                ((end+4095)&~uint64_t{4095});
+            // Preserve exact untouched intervals. Admission still verifies
+            // native owner, mapping, CPU-page state and exact writer.
+            const auto left_end=address;
+            const auto right_begin=end;
             const bool left=r.begin<left_end && left_end<=old_end;
             const bool right=right_begin<old_end && right_begin>=r.begin;
             if(left)records[i].bytes=left_end-r.begin;
@@ -75,6 +73,27 @@ struct Table {
                 r.backing==backing && r.mapping==mapping && r.owner==owner) return &r;
         }
         return nullptr;
+    }
+    // A uniform slice can have multiple writers. Revalidate each
+    // contiguous interval independently; never bridge a hole or mixed code.
+    template<class Verify>
+    constexpr bool Prove(uint64_t address,uint64_t size,uint64_t backing,uint64_t mapping,
+                         uint64_t owner,uint8_t& code,Verify&& verify) const {
+        if(!size || size>UINT64_MAX-address)return false;
+        const auto end=address+size;
+        auto* record=Find(address,1,backing,mapping,owner);
+        if(!record)return false;
+        const auto value=record->code;
+        auto cursor=address;
+        for(unsigned i=0;i<Capacity;++i) {
+            if(!record || record->code!=value)return false;
+            const auto stop=record->begin+record->bytes<end?record->begin+record->bytes:end;
+            if(stop<=cursor || !verify(cursor,stop-cursor,record->tick))return false;
+            if(stop==end){code=value;return true;}
+            cursor=stop;
+            record=Find(cursor,1,backing,mapping,owner);
+        }
+        return false;
     }
 };
 }

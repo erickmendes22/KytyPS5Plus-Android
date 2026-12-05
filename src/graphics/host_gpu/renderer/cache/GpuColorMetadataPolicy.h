@@ -32,9 +32,10 @@ constexpr bool NeedsAliasLayout(bool current,bool dirty,uint64_t order,
     return current && !dirty && !alias_dirty && order && alias_order && order>alias_order;
 }
 enum class SliceDecision:uint8_t { Unresolved, NoClear, Clear };
-constexpr SliceDecision ClassifySlice(bool full_uniform,bool first_known,bool decodes) {
+constexpr SliceDecision ClassifySlice(bool full_uniform,bool first_known,bool decodes,bool different=false) {
+    if(full_uniform && different)return SliceDecision::Unresolved;
     if(!full_uniform && !first_known)return SliceDecision::Unresolved;
-    if(!decodes)return SliceDecision::NoClear;
+    if(!decodes || different)return SliceDecision::NoClear;
     return full_uniform?SliceDecision::Clear:SliceDecision::Unresolved;
 }
 inline constexpr std::array<uint8_t,6> Codes{0,0x10,0x20,0x40,0x80,0xc0};

@@ -16079,9 +16079,9 @@ void TestCanonicalDsProducer() {
   compute.threads_num[0]=64;compute.threads_num[1]=compute.threads_num[2]=1;
   compute.workgroup_register=12;compute.thread_ids_num=1;compute.group_id[0]=true;
   auto options=MakeCompileOptions(ShaderType::Compute);
-  options.input_info.compute=&compute;options.user_data=user;options.shader_hash=Shader;
+  options.input_info.compute=&compute;options.user_data=user;options.shader_hash=ExactSmallProducer::Shader;
   const auto code=std::span(Code).first(38);
-  options.ds_canonical_period796=MatchesCode(Shader,code);
+  options.ds_canonical_period796=MatchesCode(ExactSmallProducer::Shader,code);
   Check(options.ds_canonical_period796,"canonical producer must match full guest code");
   auto result=RecompileForTest(code,options,ReadHostTestMemory);
   CheckSpirvBinaryValidates(result.spirv);
