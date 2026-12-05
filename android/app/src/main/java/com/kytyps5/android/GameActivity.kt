@@ -63,10 +63,11 @@ class GameActivity : SDLActivity() {
                 arrayOf("--dump-shaders", java.io.File(filesDir, "ds-lighting-dumps").absolutePath)
             else -> emptyArray()
         }
-        return PresetLaunchArgs.apply(
+        val merged=PresetLaunchArgs.apply(
             arrayOf(LaunchArgs.FLAG_DATA_DIR, filesDir.absolutePath) + launchArgs + diagnosticArgs,
             presetLaunch,
         )
+        return PresentationOptions.applyToArgs(merged,intent?.getStringArrayExtra(LaunchArgs.EXTRA_ENV))
     }
 
     /**

@@ -1202,18 +1202,40 @@ bool BufferCache::TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, ui
     ExactSmallProducer::MappingStamp stamp{},after{};
     if (!LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) ||
         !stamp.Valid()) return false;
-    const auto* record=m_color_metadata_fills.Find(address,bytes,stamp.backing,stamp.virtual_mapping,m_unregister_epoch);
+    // Register/Unregister invalidate overlapping ranges already. Bind the
+    // certificate to the actual native owner, not an unrelated global eviction.
+    const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
+    if(!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(address,bytes))return false;
+    const auto owner=reinterpret_cast<uintptr_t>(&m_slot_buffers[*id]);
+    const auto* record=m_color_metadata_fills.Find(address,bytes,stamp.backing,stamp.virtual_mapping,owner);
     if (!record || !LibKernel::Memory::IsMappedRange(address,bytes) ||
         HasPendingBackingPublication(address,bytes) || m_scheduler.HasOutstandingPriorityOperations() ||
         IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes) ||
         m_texture_cache.HasCachedImageOverlap(address,bytes)) return false;
-    const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
-    if (!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(address,bytes) ||
-        !HasExactProducerWriter(address,bytes,record->tick) ||
+    if (!HasExactProducerWriter(address,bytes,record->tick) ||
         !LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) ||
         !(stamp==after)) return false;
     code=record->code;
     return true;
+}
+
+bool BufferCache::TryReadCleanColorMetadataByte(uint64_t guest,uint8_t& code) {
+    uint64_t address=0;
+    if(!UfcColorProofEnabled() || !UfcMetadataSerialOwner() || !m_scheduler.Active() ||
+       m_scheduler.Current().IsInvalid() || !Kernel::AddressFold::FoldSpan(guest,1,&address) ||
+       !GuestRange{address,1}.Valid() || !LibKernel::Memory::IsMappedRange(address,1))return false;
+    const auto clean=[&] {
+        return !HasGpuDirtyBytes(address,1) && !HasPendingBackingPublication(address,1) &&
+            !m_scheduler.HasOutstandingPriorityBackingWrite(address,1) &&
+            !m_texture_cache.HasCachedImageOverlap(address,1);
+    };
+    ExactSmallProducer::MappingStamp stamp{},after{};
+    uint8_t value=0;
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) ||
+       !stamp.Valid() || !clean() || !LibKernel::Memory::TryReadBacking(address,&value,1) ||
+       !clean() || !LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) ||
+       after!=stamp)return false;
+    code=value;return true;
 }
 
 bool BufferCache::HasExactProducerWriter(uint64_t address, uint64_t bytes, uint64_t writer) const {
@@ -1371,12 +1393,15 @@ void BufferCache::NoteHotSamplerPublication(uint64_t address,const void* data,ui
 }
 
 void BufferCache::WatchExactProducerInputs(const ExactSmallProducer::Shape& shape) {
-    if(!shape.Valid() || shape.words!=180 || shape.destination.address!=DemonsSamplerWitness::Table ||
+    const bool shared=shape.words==180 && shape.destination.address==DemonsSamplerWitness::Table;
+    const bool matrix=shape.words==796 && shape.destination.address==DemonsSrtHot::MatrixBegin;
+    if(!shape.Valid() || (!shared && !matrix && !shape.BranchShape()) ||
        !DemonsSrtHot::Enabled() || !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() ||
        GpuPipeline::BackIfCreated()!=nullptr)return;
     NativeProducerInputProof::Mapping stamp{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virt))return;
-    m_native_input_proofs.Watch(shape.source.address,shape.source.bytes,stamp);
+    if(matrix)m_native_input_proofs.Watch(shape.source.address+ExactSmallProducer::HotStructuralIndex*4u,4,stamp);
+    else m_native_input_proofs.Watch(shape.source.address,shape.source.bytes,stamp);
     m_native_input_proofs.Watch(shape.params.address,shape.params.bytes,stamp);
 }
 
@@ -1507,7 +1532,8 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
 bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
         std::span<const uint32_t> source,std::span<const uint32_t> params,
         ExactSmallProducer::MappingStamp mapping,const vk::DescriptorBufferInfo& bound,
-        uint32_t adjustment,const ExactSmallProducer::SourceAvailability& availability) {
+        uint32_t adjustment,const ExactSmallProducer::SourceAvailability& availability,
+        bool canonical_period796) {
     const auto address=shape.destination.address,bytes=shape.destination.bytes;
     if(!shape.Valid() || !mapping.Valid() || !GuestGpu::IsGpuThread() ||
        GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr ||
@@ -1527,7 +1553,8 @@ bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
     ExactSmallProducer::MappingStamp current{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(current.backing,current.virtual_mapping) ||
        !(current==mapping))return false;
-    return m_exact_producer_reads.Arm(shape,source,params,mapping,tick,UnregisterEpoch(),availability);
+    return m_exact_producer_reads.Arm(shape,source,params,mapping,tick,UnregisterEpoch(),availability,
+                                      canonical_period796);
 }
 
 bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t bytes,uint64_t shader,
@@ -1553,8 +1580,11 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
         (opcode==0x2du || opcode==0x35u);
     // These are the measured shader-resource consumers. Do not alter 0x16's
     // already-proven dispatch path or arbitrary guest fault reads.
+    const bool hot15=opcode==0x15u && bytes==4 &&
+        ((shader==0x3854cd9ed63e9e6bull && address==ExactSmallProducer::HotStructuralAddress) ||
+         (shader==0x2c94b316cd9a2ecaull && address==ExactSmallProducer::HotBranchAddress));
     const bool generic = DemonsSrtHot::Enabled() &&
-        (ordinary_matrix_run || ExactSmallProducer::MayReadOrdinary(opcode, bytes,
+        (hot15 || ordinary_matrix_run || ExactSmallProducer::MayReadOrdinary(opcode, bytes,
             DemonsSrtHot::WorthTryingScalarProof(shader, address)));
     if(!legacy&&!generic)return false;
     auto* record=m_exact_producer_reads.Find(address,4);
@@ -1599,6 +1629,12 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
             record->source[ExactSmallProducer::HotStructuralIndex],proven,values[0]));
     }
     if(!proven)return refuse("arithmetic");
+    if(hot15 && address==ExactSmallProducer::HotBranchAddress) {
+        static thread_local uint64_t hits=0;const auto n=++hits;
+        if(n<=16||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_15_BRANCH_EXACT] count={} writer={} period={} source={:08x}\\n",
+            n,record->writer,record->proof.period,values[0]));
+    }
     std::memcpy(data,values.data(),bytes);
     if(ordinary_matrix_run && bytes>4) {
         static thread_local uint64_t runs=0;
@@ -2759,7 +2795,7 @@ void BufferCache::FillBuffer(uint64_t vaddr, uint64_t size, uint32_t value, bool
         ExactSmallProducer::MappingStamp stamp{};
         if (LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) && stamp.Valid())
             m_color_metadata_fills.RecordFill(vaddr,size,value,m_scheduler.CurrentTick(),stamp.backing,
-                stamp.virtual_mapping,m_unregister_epoch);
+                stamp.virtual_mapping,reinterpret_cast<uintptr_t>(dst));
     }
 	if(ds_capture)IndirectWitnessTransfer("dma_fill_gpu","after",vaddr,0,size,value);
 }
@@ -2840,7 +2876,7 @@ void BufferCache::CopyBuffer(uint64_t dst_vaddr, uint64_t src_vaddr, uint64_t si
        LibKernel::Memory::GetShaderResourceMappingStamp(copy_after.backing,copy_after.virtual_mapping) &&
        copy_stamp==copy_after) {
         m_color_metadata_fills.RecordFill(folded_dst,size,uint32_t(copied_code)*0x01010101u,
-            m_scheduler.CurrentTick(),copy_stamp.backing,copy_stamp.virtual_mapping,m_unregister_epoch);
+            m_scheduler.CurrentTick(),copy_stamp.backing,copy_stamp.virtual_mapping,reinterpret_cast<uintptr_t>(dst));
         static thread_local uint64_t copies=0;
         const auto n=++copies;
         if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(

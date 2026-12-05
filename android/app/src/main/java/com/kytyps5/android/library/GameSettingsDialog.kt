@@ -3,6 +3,10 @@ package com.kytyps5.android.library
 import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Typeface
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
 import android.text.InputType
 import android.view.View
 import android.view.ViewGroup
@@ -10,6 +14,8 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.Switch
@@ -17,6 +23,8 @@ import android.widget.TextView
 import com.kytyps5.android.GameEntry
 import com.kytyps5.android.GameResolutionPolicy
 import com.kytyps5.android.LauncherSettings
+import com.kytyps5.android.PresentationOptions
+import com.kytyps5.android.PresentationChoiceRow
 import com.kytyps5.android.hud.HudMode
 import com.kytyps5.android.RenderScale
 import com.kytyps5.android.ShadowScale
@@ -116,84 +124,144 @@ class GameSettingsDialog(
             isAllCaps = false
             setOnClickListener { chooseDriver(game) { text = driverLabel(game) } }
         }
-        val content = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(16.dp, 6.dp, 16.dp, 12.dp)
-            addView(label(game.titleId.orEmpty(), secondary = true))
-            if (isDs) {
-                addView(label("Resolução interna do jogo", bold = true))
-                addView(dsResolution)
-                addView(label("Patches do jogo", bold = true))
-                addView(shadows)
-                addView(noWater)
-                addView(particles)
-                addView(cameraDown)
-                addView(staticWater)
-                addView(ssr16)
-                addView(tessellationDistance)
-                addView(skipHotVolume)
-                addView(label("Omitir shader 0x15 pode deixar iluminação volumétrica incorreta ou dados antigos. Desligado por padrão; use apenas para teste.", secondary = true))
-                addView(label("A água pode perder detalhes ou superfície visível; os reflexos SSR são limitados pelo patch de sombras. Névoa atmosférica preservada.", secondary = true))
-            } else if (nativeResolution) {
-                addView(label("Resolução interna gerenciada pelo próprio jogo.", secondary = true))
-            } else {
-                addView(label("Resolução de saída", bold = true))
-                addView(resolution)
-                addView(label("Escala interna (Vulkan)", bold = true))
-                addView(renderScale)
+        val overrides=current.presentationOverrides.toMutableMap()
+        val names=listOf("Gráficos","Pós-processamento","Desempenho","Controles","Patches e variáveis")
+        val pages=names.map { name ->
+            LinearLayout(activity).apply {
+                orientation=LinearLayout.VERTICAL
+                setPadding(20.dp,8.dp,20.dp,16.dp)
+                addView(label(name,bold=true).apply { textSize=21f;setPadding(0,6.dp,0,12.dp) })
             }
-            if (!isDs) {
-                addView(label("Escala das sombras", bold = true))
-                addView(shadowScale)
-            }
-            if (presetSwitches.isNotEmpty()) {
-                addView(label("Patches do jogo", bold = true))
-                presetSwitches.forEach { (preset, toggle) ->
-                    addView(toggle)
-                    if (preset.description.isNotEmpty()) addView(label(preset.description, secondary = true))
-                }
-            }
-            addView(label("Configurações do emulador", bold = true))
-            addView(label("Driver Vulkan", bold = true))
-            addView(driverButton)
-            addView(hud.first)
-            addView(label("Estilo da HUD", bold = true))
-            addView(hudMode)
-            addView(touch.first)
-            addView(gpuTurbo.first)
-            addView(label("Variáveis do driver (KEY=VALUE)", bold = true))
-            addView(env)
-            addView(presetsRow(env))
-            addView(errors)
-            if (layouts.hasGameLayout(game.path)) {
-                addView(Button(activity).apply {
-                    text = "Restaurar controles deste jogo"
-                    isAllCaps = false
-                    setOnClickListener {
-                        layouts.deleteGameLayout(game.path)
-                        visibility = View.GONE
-                    }
+        }
+        fun presentationRows(index: Int, group: PresentationOptions.Group) {
+            PresentationOptions.entries.filter { it.group==group }.forEach { e ->
+                val global=e.valid(settings.presentationOption(e.key,e.fallback)) ?: e.fallback
+                val choices=listOf<Pair<String?,String>>(null to "Global (${e.label(global)})")+e.choices
+                pages[index].addView(PresentationChoiceRow.create(activity,e,choices,e.valid(overrides[e.key])) { value ->
+                    if(value==null)overrides.remove(e.key) else overrides[e.key]=value
                 })
             }
         }
-        val dialog = AlertDialog.Builder(activity)
-            .setTitle(game.title)
-            .setView(ScrollView(activity).apply {
-                isFillViewport = false
-                clipToPadding = true
-                addView(content, ViewGroup.LayoutParams(-1, -2))
+        with(pages[0]) {
+            if(isDs) {
+                addView(label("Resolução interna do jogo",bold=true))
+                addView(dsResolution)
+            } else if(nativeResolution) {
+                addView(label("Resolução interna gerenciada pelo próprio jogo.",secondary=true))
+            } else {
+                addView(label("Resolução de saída",bold=true))
+                addView(resolution)
+                addView(label("Escala interna (Vulkan)",bold=true))
+                addView(renderScale)
+            }
+            if(!isDs) {
+                addView(label("Escala das sombras",bold=true))
+                addView(shadowScale)
+            }
+        }
+        presentationRows(0,PresentationOptions.Group.GRAPHICS)
+        presentationRows(1,PresentationOptions.Group.POST)
+        presentationRows(2,PresentationOptions.Group.PERFORMANCE)
+        with(pages[2]) {
+            addView(label("Driver Vulkan",bold=true))
+            addView(driverButton)
+            addView(gpuTurbo.first)
+        }
+        with(pages[3]) {
+            addView(hud.first)
+            addView(label("Estilo da HUD",bold=true))
+            addView(hudMode)
+            addView(touch.first)
+            if(layouts.hasGameLayout(game.path)) {
+                addView(Button(activity).apply {
+                    text="Restaurar controles deste jogo"
+                    isAllCaps=false
+                    setOnClickListener { layouts.deleteGameLayout(game.path);visibility=View.GONE }
+                })
+            }
+        }
+        with(pages[4]) {
+            if(isDs) {
+                addView(label("Patches do jogo",bold=true))
+                listOf(shadows,noWater,particles,cameraDown,staticWater,ssr16,tessellationDistance,skipHotVolume).forEach { addView(it) }
+                addView(label("Omitir shader 0x15 pode deixar iluminação volumétrica incorreta ou dados antigos. Desligado por padrão; use apenas para teste.",secondary=true))
+                addView(label("A água pode perder detalhes ou superfície visível; os reflexos SSR são limitados pelo patch de sombras. Névoa atmosférica preservada.",secondary=true))
+            }
+            if(presetSwitches.isNotEmpty()) {
+                addView(label("Patches disponíveis",bold=true))
+                presetSwitches.forEach { (preset,toggle) ->
+                    addView(toggle)
+                    if(preset.description.isNotEmpty())addView(label(preset.description,secondary=true))
+                }
+            }
+            addView(label("Variáveis do driver (KEY=VALUE)",bold=true))
+            addView(label("Variáveis explícitas têm prioridade sobre as opções gerenciadas.",secondary=true))
+            addView(env)
+            addView(presetsRow(env))
+            addView(errors)
+        }
+        val tabs=LinearLayout(activity).apply { orientation=LinearLayout.HORIZONTAL }
+        val tabScroll=HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled=false
+            isFillViewport=true
+            addView(tabs,ViewGroup.LayoutParams(-1,-2))
+        }
+        val frame=FrameLayout(activity)
+        val scrolls=pages.map { page ->
+            ScrollView(activity).apply {
+                isFillViewport=true
+                addView(page,ViewGroup.LayoutParams(-1,-2))
+                frame.addView(this,FrameLayout.LayoutParams(-1,-1))
+            }
+        }
+        val buttons=names.map { name ->
+            Button(activity).apply {
+                text=name;isAllCaps=false;textSize=14f
+                minWidth=0;minimumWidth=0
+                setPadding(16.dp,4.dp,16.dp,4.dp)
+                tabs.addView(this,LinearLayout.LayoutParams(-2,48.dp).apply { marginEnd=4.dp })
+            }
+        }
+        fun select(index: Int) {
+            scrolls.forEachIndexed { i,scroll -> scroll.visibility=if(i==index)View.VISIBLE else View.GONE }
+            buttons.forEachIndexed { i,button ->
+                button.setTextColor(if(i==index) Color.rgb(112,219,255) else Color.rgb(185,202,221))
+                button.background=GradientDrawable().apply {
+                    cornerRadius=12.dp.toFloat()
+                    setColor(if(i==index)Color.rgb(24,67,106) else Color.rgb(19,32,49))
+                }
+            }
+            tabScroll.post { tabScroll.smoothScrollTo(buttons[index].left,0) }
+        }
+        buttons.forEachIndexed { index,button -> button.setOnClickListener { select(index) } }
+        select(0)
+        val root=LinearLayout(activity).apply {
+            orientation=LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(9,18,33))
+            addView(LinearLayout(activity).apply {
+                orientation=LinearLayout.VERTICAL
+                setPadding(20.dp,10.dp,20.dp,8.dp)
+                addView(label(game.title,bold=true).apply { textSize=23f })
+                addView(label("As alterações valem apenas para este jogo · "+game.titleId.orEmpty(),secondary=true))
             })
-            .setPositiveButton("Salvar", null)
-            .setNeutralButton("Restaurar", null)
-            .setNegativeButton("Cancelar", null)
+            addView(tabScroll,LinearLayout.LayoutParams(-1,-2))
+            addView(frame,LinearLayout.LayoutParams(-1,0,1f))
+        }
+        val dialog=AlertDialog.Builder(activity)
+            .setView(root)
+            .setPositiveButton("Aplicar",null)
+            .setNeutralButton("Restaurar padrões",null)
+            .setNegativeButton("Cancelar",null)
             .create()
         dialog.setOnShowListener {
-            dialog.window?.setLayout(minOf(620.dp, activity.resources.displayMetrics.widthPixels - 24.dp),
-                ViewGroup.LayoutParams.WRAP_CONTENT)
+            dialog.window?.setBackgroundDrawable(ColorDrawable(Color.rgb(9,18,33)))
+            dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT)
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(Color.rgb(112,219,255))
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val parsed = EnvVars.parse(env.text.toString())
                 if (parsed.errors.isNotEmpty()) {
                     errors.text = parsed.errors.joinToString("\n")
+                    select(4)
                     return@setOnClickListener
                 }
                 val updated = current.copy(
@@ -201,6 +269,7 @@ class GameSettingsDialog(
                     renderScale = if (nativeResolution) null else renderScale.selectedItemPosition.takeIf { it > 0 }?.let { RenderScale.entries[it - 1] },
                     shadowScale = if (isDs) null else shadowScale.selectedItemPosition.takeIf { it > 0 }?.let { ShadowScale.entries[it - 1] },
                     envVars = parsed.vars,
+                    presentationOverrides = PresentationOptions.normalize(overrides),
                     hud = hud.second(),
                     hudMode = hudMode.selectedItemPosition.takeIf { it > 0 }?.let { HudMode.entries[it - 1] },
                     touchControls = touch.second(),
@@ -273,6 +342,7 @@ class GameSettingsDialog(
     private fun label(text: String, bold: Boolean = false, secondary: Boolean = false) = TextView(activity).apply {
         this.text = text
         textSize = if (bold) 15f else 13f
+        setTextColor(if(secondary)Color.rgb(156,177,199) else Color.rgb(233,242,253))
         if (bold) setTypeface(typeface, Typeface.BOLD)
         if (secondary) alpha = 0.7f
         setPadding(0, 8.dp, 0, 2.dp)

@@ -115,22 +115,8 @@ class LauncherSettings(context: Context) {
         prefs.edit().putString("presentation_" + key, value).apply()
     }
 
-    fun presentationEnv(): List<String> {
-        fun option(key: String, fallback: String, allowed: Set<String>) =
-            presentationOption(key, fallback).takeIf { it in allowed } ?: fallback
-        val generated = option("framegen", "0", setOf("0", "1", "2", "3"))
-        return listOf(
-            "KYTY_UPSCALER=" + option("upscaler", "bilinear", setOf("bilinear", "nearest", "fsr1", "gsr")),
-            "KYTY_SHARPEN=" + option("sharpen", "0", setOf("0", "0.25", "0.5", "0.75", "1")),
-            "KYTY_AA=" + option("aa", "off", setOf("off", "smaa")),
-            "KYTY_POSTFX=" + option("postfx", "off", setOf("off", "bloom", "denoise", "filmic", "sharpen", "vignette", "deband", "crt")),
-            "KYTY_FRAMEGEN=" + if (generated == "0") "0" else "1",
-            "KYTY_FRAMEGEN_MAX=" + if (generated == "0") "1" else generated,
-            "KYTY_MESH_PATH=" + option("mesh", "auto", setOf("auto", "emulated", "native")),
-            "KYTY_MESH_MERGE=" + option("mesh_merge", "1", setOf("0", "1")),
-            "KYTY_STATE_SHADOW=" + option("state_shadow", "7", setOf("0", "7"))
-        )
-    }
+    fun presentationEnv(overrides: Map<String,String> = emptyMap()): List<String> =
+        PresentationOptions.env(::presentationOption,overrides)
 
     companion object {
         /** Stored driver id meaning "the device's own Vulkan driver". */

@@ -1,6 +1,7 @@
 #include "graphics/shader/recompiler/backend/spirv/spirvEmitterInstructions.h"
 #include "graphics/shader/recompiler/backend/spirv/spirvEmitterSoftFloat64.h"
 #include "graphics/shader/ftz32.h"
+#include "graphics/host_gpu/renderer/ExactModuloCertificate.h"
 
 #include <array>
 
@@ -421,7 +422,32 @@ uint32_t EmitFPRecip64(EmitterState& state, uint32_t arg0) {
 
 uint32_t EmitFPRecipIFlag32(EmitterState& state, uint32_t arg0) {
 	// Integer-to-float inputs used by IFLAG cannot be denormal.
-	return Binary(state, spv::OpFDiv, TypeF32(state), ConstantF32(state, 0x3f800000u), arg0);
+	const auto normal=Binary(state, spv::OpFDiv, TypeF32(state), ConstantF32(state, 0x3f800000u), arg0);
+	if(!state.program.ds_canonical_period796)return normal;
+	using namespace ExactModuloCertificate;
+	// Only one exact input of this complete guest producer. RNE is within
+	// the original native reciprocal precision contract; all other inputs
+	// retain the original operation. The source data is never substituted.
+	const auto match=Binary(state,spv::OpIEqual,TypeBool(state),
+	    EmitBitcastF32ToU32(state,arg0),ConstantU32(state,CanonicalPeriodBits));
+	state.program.ds_canonical_rcp_emitted=true;
+	return Select(state,TypeF32(state),match,ConstantF32(state,CanonicalReciprocalBits),normal);
+}
+
+uint32_t EmitFPMul32(EmitterState& state,uint32_t lhs,uint32_t rhs) {
+	const auto normal=EmitNative<spv::OpFMul,IR::Type::F32>(state,lhs,rhs);
+	if(!state.program.ds_canonical_period796)return normal;
+	using namespace ExactModuloCertificate;
+	const auto l=EmitBitcastF32ToU32(state,lhs),r=EmitBitcastF32ToU32(state,rhs);
+	const auto eq=[&](uint32_t value,uint32_t bits) {
+	    return Binary(state,spv::OpIEqual,TypeBool(state),value,ConstantU32(state,bits));
+	};
+	const auto pair=[&](uint32_t a,uint32_t b) {
+	    return Binary(state,spv::OpLogicalAnd,TypeBool(state),eq(a,CanonicalReciprocalBits),eq(b,CanonicalScaleBits));
+	};
+	const auto match=Binary(state,spv::OpLogicalOr,TypeBool(state),pair(l,r),pair(r,l));
+	state.program.ds_canonical_mul_emitted=true;
+	return Select(state,TypeF32(state),match,ConstantF32(state,CanonicalProductBits),normal);
 }
 
 uint32_t EmitFPRecipSqrt32(EmitterState& state, uint32_t arg0) {

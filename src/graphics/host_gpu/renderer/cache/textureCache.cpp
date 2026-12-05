@@ -1941,31 +1941,54 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
             }
         }
     }
-    // Mixed slice keys may be covered by different native writers. A
-    // certified first byte which the original decoder rejects proves that
-    // slice is a no-op regardless of the remaining bytes. Require this for
-    // every slice before skipping the original publication. No image owner
-    // is adopted and no clear is performed from a first-byte-only proof.
-    if(ufc && count<=8) {
-        bool all_no_clear=true;
+    // A clean first byte whose decoder rejects it proves an exact no-op,
+    // even if unrelated bytes in the metadata block are GPU dirty. A
+    // decoded clear still needs every byte, with the live native writer.
+    // Decide all slices before mutating any image or metadata. This bypasses
+    // the live-image alias refusal only for the original CPU clear/no-op
+    // semantics, never for speculative conditional GPU owner adoption.
+    const bool gpu_metadata_dirty=ufc && m_buffer_cache.ColorMetadataNeedsReadback(read_address,read_bytes);
+    if(gpu_metadata_dirty && count<=32) {
+        using GpuColorMetadataPolicy::SliceDecision;
+        std::array<SliceDecision,32> decisions{};
+        std::array<vk::ClearValue,32> clears{};
+        uint32_t clear_count=0;
+        bool resolved=true;
         for(uint32_t slice=0;slice<count;++slice) {
-            uint8_t code=0;vk::ClearColorValue clear{};
-            if(!m_buffer_cache.TryKnownColorMetadataByte(read_address+slice_size*slice,1,code) ||
-               DecodeColorClear(desc,code,clear)) {all_no_clear=false;break;}
+            const auto address=read_address+slice_size*slice;
+            uint8_t code=0;
+            const bool full=m_buffer_cache.TryKnownColorMetadataByte(address,slice_size,code);
+            const bool first=full || m_buffer_cache.TryKnownColorMetadataByte(address,1,code) ||
+                m_buffer_cache.TryReadCleanColorMetadataByte(address,code);
+            const bool decodes=first && DecodeColorClear(desc,code,clears[slice].color);
+            const auto decision=GpuColorMetadataPolicy::ClassifySlice(full,first,decodes);
+            decisions[slice]=decision;
+            if(decision==SliceDecision::Unresolved){resolved=false;break;}
+            if(decision==SliceDecision::Clear)++clear_count;
         }
-        if(all_no_clear) {
+        if(resolved && (!clear_count || (desc.type!=BindingType::VideoOut && !volume_texture))) {
+            for(uint32_t slice=0;slice<count;++slice) {
+                if(decisions[slice]!=SliceDecision::Clear)continue;
+                {
+                    std::scoped_lock lock{m_lock};
+                    const auto& image=m_slot_images[id];
+                    const bool depth=image.info.IsDepth();
+                    if(depth)clears[slice].depthStencil={clears[slice].color.float32[0],0u};
+                    ClearImage(m_scheduler.Current(),id,depth?image.backing.format:view.format,
+                        {depth?vk::ImageAspectFlagBits::eDepth:vk::ImageAspectFlagBits::eColor,
+                         view.base_level,view.level_count,image_first+slice,1},clears[slice]);
+                }
+                m_buffer_cache.FillBuffer(read_address+slice_size*slice,slice_size,0xffffffffu,false);
+            }
             static thread_local uint64_t hits=0;
             const auto n=++hits;
             if(n<=8||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
-                "[UFC6_COLOR_SLICE_PROOF] count={} bytes={} slices={}\n",n,read_bytes,count));
+                "[UFC6_COLOR_SLICE_FAST] count={} bytes={} slices={} clears={} noops={}\n",
+                n,read_bytes,count,clear_count,count-clear_count));
             return;
         }
     }
-    // #962: all attempts were refused by the combined image/storage-format
-    // gate. A color attachment clear does not require formatless storage writes.
-    // Keep the original decoder, preserve the old pixels before a conditional
-    // draw, and never adopt an overlapping live GPU owner.
-    const bool gpu_metadata_dirty=ufc && m_buffer_cache.ColorMetadataNeedsReadback(read_address,read_bytes);
+    // Unproved slices keep the previous complete readback/alias path.
     if(ufc && desc.type!=BindingType::VideoOut && !volume_texture &&
        view.level_count==1 && slice_size/4<=(1u<<20) && gpu_metadata_dirty &&
        m_buffer_cache.CanResolveGpuColorMetadata()) {

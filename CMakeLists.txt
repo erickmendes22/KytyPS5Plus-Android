@@ -507,6 +507,7 @@ add_kyty_full_emulator_test(realtime_clock_tests "${KYTY_TESTS_DIR}/RealtimeCloc
 add_kyty_full_emulator_test(segmented_buffer_tests "${KYTY_TESTS_DIR}/SegmentedBufferTests.cpp")
 
 add_executable(scalar_provenance_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/StandalonePm4Opcode.cpp"
 	"${KYTY_TESTS_DIR}/ScalarProvenanceTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/guest_gpu/gpu_format.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/hostMemory.cpp"
@@ -734,6 +735,7 @@ add_executable(demons_souls_idle_arm64_tests EXCLUDE_FROM_ALL
 target_include_directories(demons_souls_idle_arm64_tests PRIVATE ${inc_headers})
 
 add_executable(resource_materialization_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/StandalonePm4Opcode.cpp"
 	"${KYTY_TESTS_DIR}/ResourceMaterializationTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/guest_gpu/gpu_format.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/hostMemory.cpp"
@@ -747,6 +749,7 @@ target_link_libraries(resource_materialization_tests fmt::fmt xbyak::xbyak)
 target_include_directories(resource_materialization_tests PRIVATE ${inc_headers})
 
 add_executable(srt_clean_batch_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/StandalonePm4Opcode.cpp"
 	"${KYTY_TESTS_DIR}/SrtCleanBatchTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/guest_gpu/gpu_format.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/hostMemory.cpp"
@@ -760,6 +763,7 @@ target_link_libraries(srt_clean_batch_tests fmt::fmt xbyak::xbyak)
 target_include_directories(srt_clean_batch_tests PRIVATE ${inc_headers})
 
 add_executable(srt_scalar_run_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/StandalonePm4Opcode.cpp"
 	"${KYTY_TESTS_DIR}/SrtScalarRunTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/guest_gpu/gpu_format.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/hostMemory.cpp"
@@ -786,6 +790,7 @@ endif()
 target_include_directories(ufc_wait_attribution_tests PRIVATE ${inc_headers})
 
 add_executable(srt_arithmetic_program_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/StandalonePm4Opcode.cpp"
 	"${KYTY_TESTS_DIR}/SrtArithmeticProgramTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/guest_gpu/gpu_format.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/hostMemory.cpp"
@@ -796,6 +801,7 @@ target_link_libraries(srt_arithmetic_program_tests fmt::fmt xbyak::xbyak)
 target_include_directories(srt_arithmetic_program_tests PRIVATE ${inc_headers})
 
 add_executable(walk_fan_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/StandalonePm4Opcode.cpp"
 	"${KYTY_TESTS_DIR}/WalkFanTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/guest_gpu/gpu_format.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/hostMemory.cpp"
@@ -810,6 +816,7 @@ target_link_libraries(walk_fan_tests fmt::fmt xbyak::xbyak)
 target_include_directories(walk_fan_tests PRIVATE ${inc_headers})
 
 add_executable(resource_tracking_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/StandalonePm4Opcode.cpp"
 	"${KYTY_TESTS_DIR}/ResourceTrackingTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/guest_gpu/gpu_format.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/hostMemory.cpp"

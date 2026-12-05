@@ -56,12 +56,14 @@ struct Range {
 inline bool Disjoint(Range a, Range b) {
     return a.Valid() && b.Valid() && (a.address + a.bytes <= b.address || b.address + b.bytes <= a.address);
 }
+inline constexpr uint64_t HotBranchAddress=0x20ec7ff70ull;
 struct Shape {
     // SGPR order: source V#, destination V#, scalar parameter V#.
     Range source, destination, params;
     uint32_t words = 0, groups = 0;
+    [[nodiscard]] bool BranchShape() const {return words==4 && destination.address==HotBranchAddress;}
     [[nodiscard]] bool Valid() const {
-        return (words == 180 || words == 796) && groups == (words + 63u) / 64u &&
+        return (words == 4 || words == 180 || words == 796) && groups == (words + 63u) / 64u &&
                source.bytes == uint64_t{words} * 4 && destination.bytes == source.bytes &&
                params.bytes == 16 && Disjoint(source, destination) &&
                Disjoint(params, destination) && Disjoint(source, params);
@@ -97,7 +99,7 @@ struct ReadRecord {
     // Keyed by the descriptor's actual first DWORD. No fixed 180-word/offset restriction.
     std::map<uint32_t, ProducerSamplerDomain::Samplers> sampler_mirrors;
     [[nodiscard]] bool CoversSampler(uint64_t address) const {
-        return writer && proof.Valid() && !(address & 3u) &&
+        return writer && destination.address!=HotBranchAddress && proof.Valid() && !(address & 3u) &&
             destination.bytes >= 16 && address >= destination.address &&
             address - destination.address <= destination.bytes - 16;
     }
@@ -145,6 +147,13 @@ struct ReadRecord {
     [[nodiscard]] bool Word(uint64_t address,uint32_t& value) const {
         if(!Covers(address,4))return false;
         const auto index=uint32_t((address-destination.address)/4);
+        // With a positive period, mulhi(any seed, 0) is exactly zero.
+        // The unsigned remainder sequence and both corrections leave zero.
+        // This is independent of reciprocal rounding, including period one.
+        if(destination.address==HotBranchAddress && destination.bytes==16) {
+            if(index!=0 || !source_availability.Has(0))return false;
+            value=source[0];return true;
+        }
         if(proof.Certifies(index)) {
             const auto input=index%proof.period;
             if(!source_availability.Has(input))return false;
@@ -186,11 +195,14 @@ public:
     }
     bool Arm(const Shape& shape,std::span<const uint32_t> source,
              std::span<const uint32_t> params,MappingStamp mapping,uint64_t writer,uint64_t unregister_epoch,
-             const SourceAvailability& availability = {}) {
-        if(!shape.Valid() || source.size()!=shape.words || params.size()!=4 || !availability.Any() ||
-           params[0]!=shape.words || params[1]<2 || params[1]>shape.words || !mapping.Valid() || !writer)return false;
-        auto proof=ExactModuloCertificate::Lookup(params[1]);
-        if(!proof.Valid())return false;
+             const SourceAvailability& availability = {}, bool canonical_period796 = false) {
+        const bool branch=shape.BranchShape();
+        if(!shape.Valid() || (shape.words==4 && !branch) || source.size()!=shape.words || params.size()!=4 || !availability.Any() ||
+           params[0]!=shape.words || params[1]<(branch?1u:2u) || params[1]>shape.words || !mapping.Valid() || !writer)return false;
+        auto proof=canonical_period796 && shape.words==796 && params[1]==796
+            ? ExactModuloCertificate::Canonical796() : ExactModuloCertificate::Lookup(params[1]);
+        if(branch)proof={0,UINT32_MAX,params[1]};
+        else if(!proof.Valid())return false;
         Invalidate(shape.destination.address,shape.destination.bytes);
         // Reclaim only records already invalidated by a write or mapping change.
         for (auto& entry : m_entries) {
@@ -199,8 +211,11 @@ public:
                 --m_active;
             }
         }
-        auto slot = std::ranges::find(m_entries, uint64_t{0}, &ReadRecord::writer);
-        if (slot == m_entries.end()) return false;
+        // Reserve the fifth record for the proven four-word branch producer;
+        // it must not evict any of the four pre-existing sampler/matrix records.
+        auto candidates=branch?std::span<ReadRecord>(m_entries).last(1):std::span<ReadRecord>(m_entries).first(4);
+        auto slot = std::ranges::find(candidates, uint64_t{0}, &ReadRecord::writer);
+        if (slot == candidates.end()) return false;
         auto& r = *slot;
         ++m_active;
         r.destination=shape.destination;r.mapping=mapping;r.writer=writer;r.unregister_epoch=unregister_epoch;
@@ -242,7 +257,7 @@ public:
         return nullptr;
     }
 private:
-    std::array<ReadRecord,4> m_entries{};
+    std::array<ReadRecord,5> m_entries{};
     size_t m_active=0;
 };
 } // namespace Libs::Graphics::ExactSmallProducer

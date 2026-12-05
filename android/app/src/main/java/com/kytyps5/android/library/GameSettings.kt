@@ -1,5 +1,6 @@
 package com.kytyps5.android.library
 
+import com.kytyps5.android.PresentationOptions
 import com.kytyps5.android.RenderScale
 import com.kytyps5.android.ShadowScale
 import com.kytyps5.android.hud.HudMode
@@ -65,6 +66,7 @@ data class GameSettings(
     val demonsSoulsLitePostFx: Boolean = false,
     val demonsSoulsLiteLighting: Boolean = false,
     val demonsSoulsLiteGeometry: Boolean = false,
+    val presentationOverrides: Map<String,String> = emptyMap(),
 ) {
     /** Fixed production profile for PPSA01341, independent of legacy saved switches. */
     fun forTitle(titleId: String?): GameSettings {
@@ -101,6 +103,7 @@ data class GameSettings(
         .put("renderScale", renderScale?.storageValue ?: JSONObject.NULL)
         .put("shadowScale", shadowScale?.storageValue ?: JSONObject.NULL)
         .put("env", JSONArray(envVars.map { it.toString() }))
+        .put("presentation", JSONObject(PresentationOptions.normalize(presentationOverrides)))
         .put("hud", hud ?: JSONObject.NULL)
         .put("hudMode", hudMode?.storageValue ?: JSONObject.NULL)
         .put("touchControls", touchControls ?: JSONObject.NULL)
@@ -219,9 +222,14 @@ data class GameSettings(
             return try {
                 val obj = JSONObject(json)
                 val env = obj.optJSONArray("env") ?: JSONArray()
+                val presentation=obj.optJSONObject("presentation")
+                val overrides=PresentationOptions.entries.mapNotNull { e ->
+                    e.valid(presentation?.optString(e.key,null))?.let { e.key to it }
+                }.toMap()
                 GameSettings(
                     resolution = Resolution.entries.firstOrNull { it.storageValue == obj.stringOr("resolution") },
                     envVars = EnvVars.parse((0 until env.length()).joinToString("\n") { env.stringAt(it) }).vars,
+                    presentationOverrides = overrides,
                     hud = obj.optionalBoolean("hud"),
                     hudMode = HudMode.entries.firstOrNull { it.storageValue == obj.stringOr("hudMode") },
                     touchControls = obj.optionalBoolean("touchControls"),

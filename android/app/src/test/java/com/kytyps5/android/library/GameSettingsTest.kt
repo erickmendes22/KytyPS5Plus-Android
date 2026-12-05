@@ -1,6 +1,7 @@
 package com.kytyps5.android.library
 
 import com.kytyps5.android.Resolution
+import com.kytyps5.android.PresentationOptions
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -8,6 +9,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GameSettingsTest {
+    @Test
+    fun perGamePresentationInheritsOverridesAndRestores() {
+        val global: (String,String)->String={key, fallback -> if(key=="upscaler")"gsr" else fallback}
+        val original=GameSettings.fromJson("{}")
+        assertTrue(original.presentationOverrides.isEmpty())
+        assertTrue("KYTY_UPSCALER=gsr" in PresentationOptions.env(global,original.presentationOverrides))
+        val game=original.copy(presentationOverrides=mapOf("upscaler" to "fsr1","framegen" to "3","mesh_merge" to "0"))
+        assertEquals(game,GameSettings.fromJson(game.toJson()))
+        assertEquals(game.presentationOverrides,game.forTitle("PPSA01341").presentationOverrides)
+        val env=PresentationOptions.env(global,game.presentationOverrides)
+        assertTrue("KYTY_UPSCALER=fsr1" in env)
+        assertTrue("KYTY_FRAMEGEN=1" in env)
+        assertTrue("KYTY_FRAMEGEN_MAX=3" in env)
+        assertTrue("KYTY_MESH_MERGE=0" in env)
+        assertTrue("KYTY_UPSCALER=gsr" in PresentationOptions.env(global,GameSettings.DEFAULT.presentationOverrides))
+        assertTrue(GameSettings.fromJson("""{"presentation":{"upscaler":"invalid","unknown":"1"}}""").presentationOverrides.isEmpty())
+        val preset=arrayOf("--env","KYTY_UPSCALER=nearest","--game-patch","patch.json","--env","CUSTOM=1")
+        val args=PresentationOptions.applyToArgs(preset,(env+"KYTY_UPSCALER=bilinear").toTypedArray())
+        assertFalse("KYTY_UPSCALER=nearest" in args)
+        assertTrue("KYTY_UPSCALER=bilinear" in args)
+        assertTrue("CUSTOM=1" in args)
+        assertTrue("patch.json" in args)
+        assertEquals(preset.toList(),PresentationOptions.applyToArgs(preset,null).toList())
+    }
+
     @Test
     fun retiredExperimentSettingsAreIgnoredOnUpgrade() {
         val legacy = """{"srtDirectBatch":true,"srtExactBufferRebase":true,"srtRootReplay":true,"srtObservedUserData":true,"pm4EmptyOwner":true,"pm4ExactWriterTicks":true,"srtLocalDirtyEpoch":true,"guestWriteWait":true,"demonsSoulsMatrix":0}"""

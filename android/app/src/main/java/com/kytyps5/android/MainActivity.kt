@@ -250,25 +250,11 @@ class MainActivity : Activity() {
                 label("Em jogos que renderizam a 4K: 33% ≈ 720p, 25% ≈ 540p. A resolução de saída não muda.", sizeSp = 11f, secondary = true),
                 label("Sombras: acompanhar escala interna (experimental)", bold = true), shadowScaleGroup,
             ))
-            addView(dashboardPanel("APRESENTAÇÃO", "Filtros opcionais; não alteram a resolução interna do jogo.",
-                label("Upscaling", bold = true),
-                presentationChoice("upscaler", "bilinear", listOf("bilinear" to "Bilinear", "fsr1" to "FSR 1", "gsr" to "Snapdragon GSR", "nearest" to "Nearest")),
-                label("Nitidez RCAS", bold = true),
-                presentationChoice("sharpen", "0", listOf("0" to "Desligada", "0.25" to "25%", "0.5" to "50%", "0.75" to "75%", "1" to "100%")),
-                label("Antialiasing", bold = true),
-                presentationChoice("aa", "off", listOf("off" to "Desligado", "smaa" to "SMAA")),
-                label("Geração de quadros (FPS exibido; não aumenta FPS real)", bold = true),
-                presentationChoice("framegen", "0", listOf("0" to "Desligada", "1" to "2×", "2" to "3×", "3" to "4×")),
-                label("Pós-processamento", bold = true),
-                presentationChoice("postfx", "off", listOf("off" to "Desligado", "bloom" to "Bloom", "denoise" to "Denoise", "filmic" to "Filmic", "sharpen" to "Sharpen", "vignette" to "Vinheta", "deband" to "Deband", "crt" to "CRT")),
+            addView(dashboardPanel("APRESENTAÇÃO", "Ampliação e efeitos da imagem final.",
+                *PresentationOptions.entries.filter { it.group==PresentationOptions.Group.GRAPHICS }.map(::presentationChoice).toTypedArray(),
             ))
-            addView(dashboardPanel("RENDERIZADOR", "Automático é recomendado; o modo nativo exige suporte do driver.",
-                label("Mesh shaders", bold = true),
-                presentationChoice("mesh", "auto", listOf("auto" to "Automático", "emulated" to "Emulado", "native" to "Nativo")),
-                label("Mesh Merge (quando compatível)", bold = true),
-                presentationChoice("mesh_merge", "1", listOf("1" to "Ativo", "0" to "Desligado")),
-                label("Cache de estado Vulkan", bold = true),
-                presentationChoice("state_shadow", "7", listOf("7" to "Ativo", "0" to "Desligado")),
+            addView(dashboardPanel("PÓS-PROCESSAMENTO", "Padrões globais; cada jogo pode substituí-los.",
+                *PresentationOptions.entries.filter { it.group==PresentationOptions.Group.POST }.map(::presentationChoice).toTypedArray(),
             ))
         }
 
@@ -281,7 +267,10 @@ class MainActivity : Activity() {
                     sizeSp = 12f, secondary = true),
                 gpuPanel,
             ))
-            addView(dashboardPanel("POR JOGO", "Toque na engrenagem da capa para escolher um driver só para aquele título."))
+            addView(dashboardPanel("DESEMPENHO", "Padrões globais de renderização e apresentação.",
+                *PresentationOptions.entries.filter { it.group==PresentationOptions.Group.PERFORMANCE }.map(::presentationChoice).toTypedArray(),
+            ))
+            addView(dashboardPanel("POR JOGO", "A engrenagem da capa permite substituir cada opção global."))
         }
 
         val modeGroup = RadioGroup(this).apply {
@@ -378,23 +367,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun presentationChoice(key: String, fallback: String, choices: List<Pair<String, String>>): RadioGroup =
-        RadioGroup(this).apply {
-            orientation = RadioGroup.VERTICAL
-            val selected = settings.presentationOption(key, fallback).takeIf { value -> choices.any { it.first == value } } ?: fallback
-            choices.forEach { (value, title) ->
-                val radio = RadioButton(context).apply {
-                    id = View.generateViewId()
-                    text = title
-                    tag = value
-                    setTextColor(Color.rgb(210, 227, 245))
-                }
-                addView(radio)
-                if (value == selected) check(radio.id)
-            }
-            setOnCheckedChangeListener { group, id ->
-                (group.findViewById<RadioButton>(id)?.tag as? String)?.let { settings.setPresentationOption(key, it) }
-            }
+    private fun presentationChoice(entry: PresentationOptions.Entry): View =
+        PresentationChoiceRow.create(this,entry,entry.choices,
+            entry.valid(settings.presentationOption(entry.key,entry.fallback)) ?: entry.fallback) { value ->
+            value?.let { settings.setPresentationOption(entry.key,it) }
         }
 
     private fun selectedDriverLabel(): String =
@@ -813,7 +789,7 @@ class MainActivity : Activity() {
             Intent(this, GameActivity::class.java)
                 .putExtra(LaunchArgs.EXTRA_GAME_ARGS, args)
                 .putExtra(LaunchArgs.EXTRA_GAME_PATH, game.path)
-                .putExtra(LaunchArgs.EXTRA_ENV, (settings.presentationEnv() + options.env.map { it.toString() }).toTypedArray())
+                .putExtra(LaunchArgs.EXTRA_ENV, (settings.presentationEnv(perGame.presentationOverrides) + options.env.map { it.toString() }).toTypedArray())
                 .putExtra(LaunchArgs.EXTRA_HUD, options.hud)
                 .putExtra(LaunchArgs.EXTRA_HUD_MODE, options.hudMode.storageValue)
                 .putExtra(LaunchArgs.EXTRA_TOUCH_CONTROLS, options.touchControls),

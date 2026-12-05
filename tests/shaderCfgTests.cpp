@@ -6,6 +6,7 @@
 #include "graphics/guest_gpu/hardwareContext.h"
 #include "graphics/guest_gpu/pm4.h"
 #include "graphics/host_gpu/renderer/image/imageView.h"
+#include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 #include "graphics/host_gpu/renderer/image/textureCommon.h"
 #include "graphics/host_gpu/renderer/pipeline/blendMapping.h"
 #include "graphics/host_gpu/renderer/pipeline/shaderResourceBarrier.h"
@@ -16063,6 +16064,38 @@ void TestComputeImageFill() {
     Run(mutation);
 }
 
+void TestCanonicalDsProducer() {
+  using namespace ExactSmallProducer;
+  std::array<uint32_t,796> source{},destination{};
+  std::array<uint32_t,4> params{796u,796u,0u,0u};
+  const auto s=reinterpret_cast<uint64_t>(source.data());
+  const auto d=reinterpret_cast<uint64_t>(destination.data());
+  const auto p=reinterpret_cast<uint64_t>(params.data());
+  const std::array<uint32_t,12> user{
+      uint32_t(s),uint32_t(s>>32)|(4u<<16),796u,0x00014004u,
+      uint32_t(d),uint32_t(d>>32)|(4u<<16),796u,0x00014004u,
+      uint32_t(p),uint32_t(p>>32)|(16u<<16),1u,0x0004dfacu};
+  ShaderComputeInputInfo compute{};
+  compute.threads_num[0]=64;compute.threads_num[1]=compute.threads_num[2]=1;
+  compute.workgroup_register=12;compute.thread_ids_num=1;compute.group_id[0]=true;
+  auto options=MakeCompileOptions(ShaderType::Compute);
+  options.input_info.compute=&compute;options.user_data=user;options.shader_hash=Shader;
+  const auto code=std::span(Code).first(38);
+  options.ds_canonical_period796=MatchesCode(Shader,code);
+  Check(options.ds_canonical_period796,"canonical producer must match full guest code");
+  auto result=RecompileForTest(code,options,ReadHostTestMemory);
+  CheckSpirvBinaryValidates(result.spirv);
+  Check(result.program.ds_canonical_rcp_emitted && result.program.ds_canonical_mul_emitted,
+        "canonical producer must emit both deterministic GPU operations");
+  const auto compiled=std::move(result.program).TakeCompiledInfo();
+  Check(compiled.ds_canonical_period796,"compiled producer lost canonical admission");
+  options.ds_canonical_period796=false;
+  auto control=RecompileForTest(code,options,ReadHostTestMemory);
+  CheckSpirvBinaryValidates(control.spirv);
+  Check(!std::move(control.program).TakeCompiledInfo().ds_canonical_period796,
+        "ordinary producer must not claim deterministic rounding");
+}
+
 void TestPatternFill() {
   using namespace ShaderRecompiler::IR;
   // Bounded DWORD pattern fill, including every instruction through S_ENDPGM.
@@ -18451,6 +18484,7 @@ int main() {
   TestNewShaderRecompilerEarlyZDisabledWhenPixelKillEnabled();
   TestTypedDescriptorRealWideMoveTranslation();
   TestComputeImageFill();
+  TestCanonicalDsProducer();
   TestPatternFill();
   TestGpuProducedWritableDescriptor();
   TestUniformSelectedWritableDescriptor();

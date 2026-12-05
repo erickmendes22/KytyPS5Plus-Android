@@ -66,6 +66,30 @@ constexpr Proof Compile(uint32_t period) {
     if((low>>32)!=(high>>32))return {0,UINT32_MAX,period};
     return {uint32_t(low),uint32_t(high),period};
 }
+// Correctly rounded binary32 operands for the observed 796-word producer.
+// Derive the constants with integer RNE, independently of host FP mode.
+// 1/796 is a normal binary32 with exponent -10; its significand is RNE(2^33/796).
+constexpr uint64_t RoundEven(uint64_t n,uint64_t d) {
+    const auto q=n/d,r=n%d;
+    return q+(r>d-r || (r==d-r && (q&1u)));
+}
+inline constexpr uint32_t CanonicalPeriod=796;
+inline constexpr uint32_t CanonicalPeriodBits=0x44470000u;
+inline constexpr uint32_t CanonicalScaleBits=0x4f7ffffeu;
+inline constexpr uint32_t CanonicalSignificand=uint32_t(RoundEven(uint64_t{1}<<33,CanonicalPeriod));
+inline constexpr uint32_t CanonicalReciprocalBits=(117u<<23)|(CanonicalSignificand-(1u<<23));
+// Product has exponent 22; units are half-integers. Scale=(2^23-1)*512.
+inline constexpr uint32_t CanonicalProductSignificand=uint32_t(RoundEven(
+    uint64_t{CanonicalSignificand}*((1u<<23)-1u),1u<<23));
+inline constexpr uint32_t CanonicalProductBits=(149u<<23)|(CanonicalProductSignificand-(1u<<23));
+inline constexpr uint32_t CanonicalSeed=CanonicalProductSignificand/2u;
+static_assert(CanonicalReciprocalBits==0x3aa4a9cfu && CanonicalProductBits==0x4aa4a9ceu);
+static_assert(CanonicalSeed==5395687u);
+constexpr Proof Canonical796() {
+    const auto corrected=Corrected(CanonicalSeed,CanonicalPeriod);
+    return {corrected,corrected,CanonicalPeriod};
+}
+static_assert([] {for(uint32_t i=0;i<CanonicalPeriod;++i)if(!Canonical796().Certifies(i))return false;return true;}());
 // Constant across dispatches and independent of guest memory. Splitting the
 // constexpr calculation into blocks keeps compiler evaluation limits small.
 template<uint32_t First, uint32_t Count>

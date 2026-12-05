@@ -841,6 +841,7 @@ struct CompiledShaderInfo {
 	uint32_t                      scratch_dwords      = 0;
 	uint32_t                      param_export_mask   = 0;
 	bool                          has_address_writes  = false;
+	bool                          ds_canonical_period796 = false;
 	uint64_t                      ds_light_math_variant = 0;
     uint32_t                      ds_relight_site12_binding = UINT32_MAX;
     uint32_t                      ds_relight_site12_element = UINT32_MAX;
@@ -1025,6 +1026,9 @@ struct Program: ResourcePlan {
 	// Decoder-only details (such as NSA register numbers) have already become IR operands.
 	std::vector<ExportInfo>       export_info;
 	bool                          has_address_writes = false;
+	bool                          ds_canonical_period796 = false;
+	bool                          ds_canonical_rcp_emitted = false;
+	bool                          ds_canonical_mul_emitted = false;
 	bool                          shader_info_complete = false;
 	Bindings                      bindings;
 

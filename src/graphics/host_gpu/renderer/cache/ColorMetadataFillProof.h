@@ -61,7 +61,8 @@ struct Table {
         const auto code=static_cast<uint8_t>(word);
         if (!size || size > UINT64_MAX-address || !tick || !backing || !mapping ||
             word != uint32_t(code)*0x01010101u) return;
-        const auto i=next++ % records.size();
+        // Reuse an empty slot before evicting a still-live certificate.
+        const auto i=active!=UINT32_MAX ? std::countr_zero(~active) : next++ % records.size();
         records[i]={address,size,tick,backing,mapping,owner,code};
         active |= 1u<<i;
     }

@@ -1474,6 +1474,12 @@ struct PipelineCache::ProgramCache {
 		}
 
 		auto options = MakeOptions(stage, params.hash, user_data, params.back_code, input_info, label);
+		// Bind admission to the complete guest instruction stream and the
+		// compiled variant, never a hash prefix or an observed data value.
+		options.ds_canonical_period796 = stage==ShaderType::Compute &&
+		    ExactSmallProducer::MatchesCode(params.hash,params.code) &&
+		    DsCoherentSrtEnabled() && DemonsCausalMatrix::Mode()==DemonsCausalMatrix::Control &&
+		    !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled();
 
 		// Installs a compiled permutation for this draw; the GPU thread owns the entry.
 		const auto install = [&](Permutation&& compiled) -> ShaderProgram {
@@ -1834,7 +1840,7 @@ struct PipelineCache::ProgramCache {
             fmt::format(" ssbo_chunk={} clock_ps={} loopguard={}/{} bindless_images={}", f.storage_buffer_chunk_bytes, f.device_clock_period_ps,
                         LoopGuard::Spec() != nullptr ? LoopGuard::Spec() : "",
                         LoopGuard::Limit(), options.bindless_images) +
-            fmt::format(" lodclamp_v2={} ds_pc_dpp={} mesh_merge_ubo={}", f.shader_resource_min_lod, DemonsPcDppPolicy::Enabled(), ShaderRecompiler::IR::MeshMergeUniformAsStorage());
+            fmt::format(" lodclamp_v2={} ds_pc_dpp={} mesh_merge_ubo={} canonical796_v1", f.shader_resource_min_lod, DemonsPcDppPolicy::Enabled(), ShaderRecompiler::IR::MeshMergeUniformAsStorage());
 		return XXH3_64bits(text.data(), text.size()) ^ (f.invariant_position ? 0xca029dfb62ec438aull : 0);
 	}
 
@@ -1858,8 +1864,12 @@ struct PipelineCache::ProgramCache {
 		params.hash            = record.hash;
 		const auto [label, stage_name] = StageLabels(record.stage);
 		const auto user_data = std::span<const uint32_t>(params.user_data).first(params.user_data_count);
-		const auto options =
+		auto options =
 		    MakeOptions(record.stage, record.hash, user_data, params.back_code, input_info, label);
+		options.ds_canonical_period796 = record.stage==ShaderType::Compute &&
+		    ExactSmallProducer::MatchesCode(params.hash,params.code) &&
+		    DsCoherentSrtEnabled() && DemonsCausalMatrix::Mode()==DemonsCausalMatrix::Control &&
+		    !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled();
 		auto job = MakeJob(params, input_info, options, stage_name, nullptr, 0);
 		pending_programs.emplace(std::move(key), job);
 		out.push_back(std::move(job));

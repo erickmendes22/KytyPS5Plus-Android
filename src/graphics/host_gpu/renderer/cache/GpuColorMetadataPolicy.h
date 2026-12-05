@@ -31,6 +31,12 @@ constexpr bool NeedsAliasLayout(bool current,bool dirty,uint64_t order,
     if(!gpu)return !current;
     return current && !dirty && !alias_dirty && order && alias_order && order>alias_order;
 }
+enum class SliceDecision:uint8_t { Unresolved, NoClear, Clear };
+constexpr SliceDecision ClassifySlice(bool full_uniform,bool first_known,bool decodes) {
+    if(!full_uniform && !first_known)return SliceDecision::Unresolved;
+    if(!decodes)return SliceDecision::NoClear;
+    return full_uniform?SliceDecision::Clear:SliceDecision::Unresolved;
+}
 inline constexpr std::array<uint8_t,6> Codes{0,0x10,0x20,0x40,0x80,0xc0};
 // CPU reference for gpu_metadata_scan.comp: the real GPU output is conditional
 // on every word matching its first byte and the host decoder accepting that code.

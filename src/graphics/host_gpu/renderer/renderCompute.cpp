@@ -6888,6 +6888,7 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
         range->address=folded;
     }
     if(!shape.Valid()){report(false,"alias");return;}
+    if(shape.words==4 && !shape.BranchShape())return;
     const std::array<ExactSmallProducer::Range,3> ranges{shape.source,shape.destination,shape.params};
     std::array<uint32_t,3> slots{UINT32_MAX,UINT32_MAX,UINT32_MAX};
     std::array<uint32_t,3> adjustments{};
@@ -6942,6 +6943,12 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
                 bindings.buffers[slots[0]],adjustments[0]+index*4u,std::span(source).subspan(index,1))) {
                 availability.known.set(index);salvaged=true;
             }
+        } else if(DemonsSrtHot::Enabled() && shape.BranchShape()) {
+            availability.complete=false;
+            if(cache.CopyExactProducerInput(shape.source.address,4,
+                bindings.buffers[slots[0]],adjustments[0],std::span(source).first(1))) {
+                availability.known.set(0);salvaged=true;
+            }
         } else if(DemonsSrtHot::Enabled() && shape.destination.address==0x20ed7fcb0ull && shape.words==180) {
             salvaged=ExactSmallProducer::CaptureSparse180(std::span(source).first(shape.words),availability,
                 [&](size_t first,std::span<uint32_t> words) {
@@ -6956,7 +6963,7 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
         report(false,"params_not_authoritative");return;
     }
     const bool admitted=cache.ArmExactProducer(shape,std::span(source).first(shape.words),params,
-        mapping,bindings.buffers[slots[1]],adjustments[1],availability);
+        mapping,bindings.buffers[slots[1]],adjustments[1],availability,program.ds_canonical_period796);
     report(admitted,admitted?(availability.complete?"exact_snapshot":"exact_partial_snapshot"):"output_or_params_guard",params[1]);
 }
 

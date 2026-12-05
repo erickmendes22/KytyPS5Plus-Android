@@ -157,6 +157,37 @@ int main() {
     CheckHotSamplerWitness();
     CheckSparseSource();
     {
+        // The 974 and 975 captured source words differ. Certify the live
+        // source rather than a remembered value. Without the canonical
+        // GPU variant, the wide original precision envelope must refuse.
+        const Shape matrix{{0x200300a00ull,3184},{0x208880010ull,3184},
+                           {0x2174ff4f8ull,16},796,13};
+        std::array<uint32_t,MaxWords> source{};
+        SourceAvailability known{};known.complete=false;known.known.set(HotStructuralIndex);
+        for(uint32_t observed:{0x020b7c00u,0x020b9500u,0xdeadbeefu,0u}) {
+            source[HotStructuralIndex]=observed;
+            ReadTable t;
+            const std::array params{796u,796u,0u,0u};
+            assert(t.Arm(matrix,source,params,{1,2},7,1,known,true));
+            auto* rec=t.Find(HotStructuralAddress,4);assert(rec);
+            uint32_t value=0;
+            assert(rec->Word(HotStructuralAddress,value)&&value==observed);
+            assert(!rec->Word(HotStructuralAddress-4,value));
+            t.Invalidate(HotStructuralAddress,4);assert(!t.Find(HotStructuralAddress,4));
+            assert(t.Arm(matrix,source,params,{1,2},8,1,known,false));
+            rec=t.Find(HotStructuralAddress,4);assert(rec);
+            assert(!rec->Word(HotStructuralAddress,value));
+        }
+        // Independently rounded reference using host IEEE binary32.
+        const volatile float period=796.0f;
+        const volatile float reciprocal=1.0f/period;
+        const volatile float product=reciprocal*4294966784.0f;
+        assert(std::bit_cast<uint32_t>(static_cast<float>(reciprocal))==M::CanonicalReciprocalBits);
+        assert(std::bit_cast<uint32_t>(static_cast<float>(product))==M::CanonicalProductBits);
+        for(uint32_t i=0;i<796;++i)assert(M::Index(i,796,uint32_t(product))==i);
+        std::puts("0x15 canonical GPU rounding: 796 lanes, changing data, missing source and invalidated writer passed");
+    }
+    {
         // The #972 structural reader consumes word 768, not the six
         // deferred native leaves. The original quotient envelope contains
         // both an in-range load and a formatted zero. Check both, with
@@ -180,6 +211,23 @@ int main() {
         rec->source_availability.known.set(HotStructuralIndex);rec->proof=M::Lookup(795);
         assert(!rec->HotStructuralWord(HotStructuralAddress,value));
         std::puts("hot 0x15 structural word: exact zero, divergent, unavailable and wrong-shape controls passed");
+    }
+    {
+        const Shape branch{{0x20ec7ff60ull,16},{HotBranchAddress,16},{0x23135c9f8ull,16},4,1};
+        assert(branch.Valid()&&branch.BranchShape());
+        for(uint32_t period=1;period<=4;++period) {
+            ReadTable t;SourceAvailability available{};available.complete=false;available.known.set(0);
+            std::array<uint32_t,4> src{0xdeadbeefu,2u,3u,4u},params{4u,period,0u,0u};
+            assert(t.Arm(branch,src,params,{1,2},11,1,available));
+            auto* record=t.Find(HotBranchAddress,4);assert(record);
+            uint32_t value=0;assert(record->Word(HotBranchAddress,value)&&value==src[0]);
+            assert(!record->Word(HotBranchAddress+4,value));
+            assert(!t.FindSamplerMirror(HotBranchAddress));
+            t.Invalidate(HotBranchAddress+4,4);assert(!t.Find(HotBranchAddress,4));
+            params[1]=0;assert(!t.Arm(branch,src,params,{1,2},12,1,available));
+            params[1]=period;available.known.reset(0);assert(!t.Arm(branch,src,params,{1,2},12,1,available));
+        }
+        std::puts("0x15 branch producer: all four positive periods, unavailable word and writer mutation passed");
     }
     // Replay the 796-word producer shape with diverse input values and
     // reciprocal periods. Each accepted batch must equal the independent
