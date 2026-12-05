@@ -152,6 +152,7 @@ class LaunchArgsTest {
             val args = LaunchArgs.forGame("/games/ufc", Resolution.HD_720, titleId = title)
             assertEquals(1, args.count { it == "KYTY_CPU_PLACE=17" })
             assertEquals(1, args.count { it == "KYTY_UFC6_RESERVE_PM4=1" })
+            assertEquals("KYTY_RECENT_HLE_RING=0", args.single { it.startsWith("KYTY_RECENT_HLE_RING=") })
             assertEquals(-1, args.indexOf("KYTY_DS_RESERVE_PM4=1"))
             assertEquals(-1, args.indexOf("KYTY_CPU_PLACE=8"))
             assertEquals(-1, args.indexOf("KYTY_CPU_PLACE=1"))

@@ -11,7 +11,7 @@ namespace Libs::Graphics::NativeProducerInputProof {
 // Only the serial recorder may mutate or consult this table.
 struct Mapping { uint64_t backing=0, virt=0; bool operator==(const Mapping&) const=default; };
 struct Table {
-    static constexpr size_t MaxWords=796, Capacity=16;
+    static constexpr size_t MaxWords=180, Capacity=16;
     struct Entry {
         uint64_t address=0,bytes=0;
         Mapping mapping{};
@@ -39,10 +39,9 @@ struct Table {
         for(auto& e:entries){
             if(!e.bytes||a>=e.address+e.bytes||e.address>=a+bytes.size())continue;
             if(e.owner!=owner){e.valid.reset();e.owner=owner;}
-            const auto first=(std::max(a,e.address)-e.address)/4;
-            const auto last=(std::min(a+bytes.size(),e.address+e.bytes)-e.address+3)/4;
-            for(size_t i=first;i<last;++i){
+            for(size_t i=0;i<e.bytes/4;++i){
                 const auto word=e.address+i*4;
+                if(word>=a+bytes.size()||a>=word+4)continue;
                 if(word<a||word+4>a+bytes.size()){e.valid.reset(i);continue;}
                 std::memcpy(&e.words[i],bytes.data()+word-a,4);e.valid.set(i);
             }

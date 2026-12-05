@@ -11,8 +11,6 @@
 #include "graphics/shader/recompiler/frontend/translate/Translator.h"
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
 #include "graphics/shader/recompiler/ir/passes/ConstantPropagation.h"
-#include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
-#include <bit>
 #include "graphics/shader/recompiler/ir/passes/DeadCodeElimination.h"
 #include "graphics/shader/recompiler/ir/passes/DeadLaneFold.h"
 #include "graphics/shader/recompiler/ir/passes/NativeFloat16.h"
@@ -903,11 +901,6 @@ TranslateResult TranslateProgram(const Decoder::Program& decoded, const CompileO
 		IR::EliminateDeadCode(ir.blocks);
 	};
 	simplify();
-	if (ir.stage == ShaderType::Compute &&
-	    ExactSmallProducer::MatchesCode(options.shader_hash, decoded.code)) {
-		Log::WriteToConsoleAndLog(fmt::format("[DS_MATRIX_SEED] exact={} hash={:016x} lowering=guest-pair\n",
-		    ir.ds_exact_matrix_seed, options.shader_hash));
-	}
 	pass_done("simplify1");
 	const auto read_lane_stats = IR::EliminateReadLane(
 	    ir, ir.wave_size,

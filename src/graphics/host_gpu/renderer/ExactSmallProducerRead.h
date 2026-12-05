@@ -18,10 +18,6 @@ inline constexpr size_t MaxOrdinaryRunWords = 16;
 inline constexpr uint64_t Lighting = 0xd9a54cb7b549b1b9ull;
 inline constexpr uint64_t Composite = 0x3265b01ed00a5c01ull;
 constexpr bool Consumer(uint64_t hash) { return hash == Lighting || hash == Composite; }
-// #956 repeatedly downloaded one published scalar from this indirect shader.
-constexpr bool IndirectSamplerWord(uint32_t opcode, uint64_t shader, uint64_t bytes) {
-    return opcode == 0x16 && shader == 0xb0667a3457482156ull && bytes == sizeof(uint32_t);
-}
 constexpr bool MayReadOrdinary(uint32_t opcode, uint64_t bytes, bool slow_scalar) {
     // Revalidation of a complete, certified sampler uses one 16-byte read.
     // A short speculative probe is only useful for measured scalar consumers.
@@ -161,12 +157,10 @@ public:
     }
     bool Arm(const Shape& shape,std::span<const uint32_t> source,
              std::span<const uint32_t> params,MappingStamp mapping,uint64_t writer,uint64_t unregister_epoch,
-             const SourceAvailability& availability = {}, bool exact_matrix_seed = false) {
+             const SourceAvailability& availability = {}) {
         if(!shape.Valid() || source.size()!=shape.words || params.size()!=4 || !availability.Any() ||
            params[0]!=shape.words || params[1]<2 || params[1]>shape.words || !mapping.Valid() || !writer)return false;
-        auto proof=exact_matrix_seed && shape.words==ExactModuloCertificate::MatrixPeriod &&
-            params[1]==ExactModuloCertificate::MatrixPeriod
-            ? ExactModuloCertificate::MatrixProof() : ExactModuloCertificate::Lookup(params[1]);
+        auto proof=ExactModuloCertificate::Lookup(params[1]);
         if(!proof.Valid())return false;
         Invalidate(shape.destination.address,shape.destination.bytes);
         // Reclaim only records already invalidated by a write or mapping change.

@@ -200,6 +200,8 @@ object LaunchArgs {
                     // exclude other workers. No frequency/priority changes.
                     "--env", "KYTY_CPU_PLACE=17",
                     "--env", "KYTY_UFC6_RESERVE_PM4=1",
+                    // #958 formatted more than 409 million guest HLE events during one session.
+                    "--env", "KYTY_RECENT_HLE_RING=0",
                     // CPU-side memo of pure CB register -> render target descriptions.
                     // Keep TextureDesc (bit 0) and ColorClearScan (bit 3) enabled;
                     // RenderTargetDesc (bit 1) only avoids repeated decoding of

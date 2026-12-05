@@ -841,7 +841,6 @@ struct CompiledShaderInfo {
 	uint32_t                      scratch_dwords      = 0;
 	uint32_t                      param_export_mask   = 0;
 	bool                          has_address_writes  = false;
-    bool                          ds_exact_matrix_seed = false;
 	uint64_t                      ds_light_math_variant = 0;
     uint32_t                      ds_relight_site12_binding = UINT32_MAX;
     uint32_t                      ds_relight_site12_element = UINT32_MAX;
@@ -1015,7 +1014,6 @@ struct Program: ResourcePlan {
 	// rt_half=2: TranslateProgram built the re-trace loop (frontend/translate/HalfRateTiles.h);
 	// the dead-lane fold and lane branches stay off for it.
 	bool                          half_rate_loop = false;
-    bool                          ds_exact_matrix_seed = false;
 	// KYTY_PS_LIVE_ELECT (ShaderDeviceFeatures::pixel_live_election, pixel stage): lanes that update
 	// a wave-wide counter for the whole wave are elected among non-helper invocations.
 	bool                          pixel_live_election = false;

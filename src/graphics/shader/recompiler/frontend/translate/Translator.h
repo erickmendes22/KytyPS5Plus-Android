@@ -26,7 +26,6 @@ public:
 	                        IR::Block& info);
 	// Half-rate tile patch (HalfRateTiles.h): the hooks run before and after each instruction.
 	void SetHalfRatePlan(const HalfRatePlan* plan) { half_rate = plan; }
-	void EnableExactMatrixSeed(bool enabled) { exact_matrix_candidate = enabled; }
 	void HalfRateBefore(const Decoder::Instruction& inst);
 	void HalfRateAfter(const Decoder::Instruction& inst);
     void V4LightTrace(const Decoder::Instruction& inst,bool before);
@@ -300,8 +299,6 @@ private:
 
 	IR::Program&    program;
 	IR::IREmitter   ir;
-	bool exact_matrix_candidate = false;
-	IR::Value matrix_seed_period;
 	IR::U1          instruction_branch_condition;
 	Decoder::Opcode current_opcode       = Decoder::Opcode::UNKNOWN;
 	uint32_t        current_pc           = 0;

@@ -20,7 +20,6 @@
 #include "graphics/host_gpu/memoryTracker.h"
 #include "graphics/host_gpu/pageManager.h"
 #include "graphics/host_gpu/renderer/cache/bufferCache.h"
-#include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 #include "graphics/host_gpu/renderer/cache/textureCache.h"
 #include "graphics/host_gpu/renderer/colorRenderTarget.h"
 #include "graphics/host_gpu/renderer/depthRenderTarget.h"
@@ -49337,51 +49336,12 @@ void CompileAllCases(bool fast_paths) {
 
 } // namespace Libs::Graphics
 
-static void CheckExactMatrixSeedTranslation() {
-  using namespace Libs::Graphics;
-  using namespace ShaderRecompiler;
-  constexpr std::array<uint32_t,12> user{
-      0x00300a00,0x00040002,796,0x00014004,
-      0x08880010,0x00040002,796,0x00014004,
-      0x174ff4f8,0x00100002,1,0x0004dfac};
-  ShaderComputeInputInfo compute{};
-  compute.threads_num[0]=64;
-  compute.threads_num[1]=compute.threads_num[2]=1;
-  compute.dispatch_threads_num[0]=832;
-  compute.dispatch_threads_num[1]=compute.dispatch_threads_num[2]=1;
-  compute.group_id[0]=true;
-  compute.wave_size=64;
-  compute.thread_ids_num=1;
-  compute.workgroup_register=12;
-  CompileOptions options;
-  options.stage=ShaderType::Compute;
-  options.wave_size=64;
-  options.user_data=user;
-  options.input_info.compute=&compute;
-  options.dump_ir=false;
-  options.shader_hash=ExactSmallProducer::Shader;
-  for (unsigned size : {38u,44u}) {
-    auto translated=TranslateProgram(std::span(ExactSmallProducer::Code).first(size),options);
-    Require("ExactMatrixSeed", "guest-pair lowering", translated.program.ds_exact_matrix_seed,
-        "actual captured ISA did not emit the deterministic seed");
-    auto info=std::move(translated.program).TakeCompiledInfo();
-    Require("ExactMatrixSeed", "compiled certificate", info.ds_exact_matrix_seed,
-        "lowering certificate was not propagated");
-  }
-  options.shader_hash=0;
-  auto unrecognized=TranslateProgram(std::span(ExactSmallProducer::Code),options);
-  Require("ExactMatrixSeed", "identity refusal", !unrecognized.program.ds_exact_matrix_seed,
-      "unrecognized shader enabled the certificate");
-  std::printf("[host] ExactMatrixSeed guest-pair lowering and identity refusal passed\n");
-}
-
 int main(int argc, char **argv) {
   using namespace Libs::Graphics;
 
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   EnsureConfigInitialized();
   CheckLeastRecentlyUsedCacheOrdering();
-  CheckExactMatrixSeedTranslation();
   if (argc == 2 && (std::strcmp(argv[1], "--compile-only") == 0 ||
                     std::strcmp(argv[1], "--compile-only-fast-paths") == 0)) {
     CheckConstantLaneBroadcast();

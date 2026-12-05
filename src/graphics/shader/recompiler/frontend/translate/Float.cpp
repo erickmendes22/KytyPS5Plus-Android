@@ -1,6 +1,4 @@
 #include "graphics/shader/recompiler/frontend/translate/Translator.h"
-#include "graphics/host_gpu/renderer/ExactModuloCertificate.h"
-#include <bit>
 
 #include <array>
 #include <utility>
@@ -117,12 +115,7 @@ void Translator::Float16Ternary(const Decoder::Instruction& inst, IR::ValueOpcod
 
 void Translator::FloatUnary(const Decoder::Instruction& inst, IR::ValueOpcode opcode) {
 	const auto type = IR::ArgTypeOf(opcode, 0);
-	const auto input = ReadOperand(inst.src0, type);
-	// The full guest ISA is checked before this block's Translator is enabled.
-	// Save the period before the VGPR's EXEC merge masks the reciprocal.
-	if (exact_matrix_candidate && inst.pc == 52u && opcode == IR::ValueOpcode::FPRecipIFlag32)
-		matrix_seed_period = input;
-	WriteOperand(DestinationOperand(inst), ir.Emit(opcode, {input}));
+	WriteOperand(DestinationOperand(inst), ir.Emit(opcode, {ReadOperand(inst.src0, type)}));
 }
 
 void Translator::FloatBinary(const Decoder::Instruction& inst, IR::ValueOpcode opcode,
@@ -132,20 +125,7 @@ void Translator::FloatBinary(const Decoder::Instruction& inst, IR::ValueOpcode o
 		const auto& operand = SourceAt(inst, reverse ? 1u - index : index);
 		args[index]        = ReadOperand(operand, IR::ArgTypeOf(opcode, index));
 	}
-	auto result = ir.Emit(opcode, {args[0], args[1]});
-	// Adjacent guest instructions at 0x34/0x38 use the same EXEC. The
-	// result is still written through WriteOperand's original EXEC merge.
-	// Select only period 796; all other inputs keep the guest multiply.
-	if (exact_matrix_candidate && inst.pc == 56u && opcode == IR::ValueOpcode::FPMul32 &&
-	    !matrix_seed_period.IsEmpty() && matrix_seed_period.GetType() == IR::Type::F32 &&
-	    inst.src0.kind == Decoder::OperandKind::LiteralConstant && inst.src0.value == 0x4f7ffffeu) {
-		const auto period_bits = ir.BitCastU32(IR::F32(matrix_seed_period));
-		const auto exact = ir.IEqual(period_bits, IR::U32(IR::Value(ExactModuloCertificate::MatrixPeriodBits)));
-		result = ir.Emit(IR::ValueOpcode::SelectF32, {exact,
-		    IR::Value::F32(std::bit_cast<float>(ExactModuloCertificate::MatrixSeedBits)), result});
-		program.ds_exact_matrix_seed = true;
-	}
-	WriteOperand(DestinationOperand(inst), result);
+	WriteOperand(DestinationOperand(inst), ir.Emit(opcode, {args[0], args[1]}));
 }
 
 void Translator::FloatTernary(const Decoder::Instruction& inst, IR::ValueOpcode opcode,

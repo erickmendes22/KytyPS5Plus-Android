@@ -6946,7 +6946,7 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
         report(false,"params_not_authoritative");return;
     }
     const bool admitted=cache.ArmExactProducer(shape,std::span(source).first(shape.words),params,
-        mapping,bindings.buffers[slots[1]],adjustments[1],availability,program.ds_exact_matrix_seed);
+        mapping,bindings.buffers[slots[1]],adjustments[1],availability);
     report(admitted,admitted?(availability.complete?"exact_snapshot":"exact_partial_snapshot"):"output_or_params_guard",params[1]);
 }
 

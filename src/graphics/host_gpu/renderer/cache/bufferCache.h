@@ -20,7 +20,6 @@
 #include "graphics/host_gpu/renderer/ExactWriterTickMap.h"
 #include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 #include "graphics/host_gpu/renderer/NativeProducerInputProof.h"
-#include "graphics/host_gpu/renderer/MatrixWordWitness.h"
 #include "graphics/host_gpu/renderer/demonsSamplerWitness.h"
 #include "graphics/host_gpu/renderer/LocalDirtyProofEpoch.h"
 
@@ -107,8 +106,7 @@ public:
     [[nodiscard]] bool ArmExactProducer(const ExactSmallProducer::Shape& shape,
         std::span<const uint32_t> source,std::span<const uint32_t> params,
         ExactSmallProducer::MappingStamp mapping,const vk::DescriptorBufferInfo& bound,
-        uint32_t adjustment,const ExactSmallProducer::SourceAvailability& availability = {},
-        bool exact_matrix_seed = false);
+        uint32_t adjustment,const ExactSmallProducer::SourceAvailability& availability = {});
     [[nodiscard]] bool TryReadExactProducer(uint64_t address, void* data, uint64_t bytes,
                                             uint64_t shader,bool ordinary_matrix_run=false);
     [[nodiscard]] bool CanCaptureCurrentMatrixLeaf(uint64_t address);
@@ -366,8 +364,6 @@ private:
     DemonsSamplerWitness::Tracker m_sampler_witness;
     ExactSmallProducer::MappingStamp m_sampler_witness_mapping{};
     unsigned m_sampler_witness_missing=0;
-    MatrixWordWitness::Sample m_matrix_word_witness{};
-    unsigned m_matrix_word_reports=0;
 	// Unique across BufferCache lifetimes and topology expansions. Guarded by
 	// m_gpu_modified_mutex; distinct from the existing write generation.
 	inline static std::atomic<uint64_t>                s_dirty_gap_epoch {1};
