@@ -52,6 +52,22 @@ struct Proof {uint32_t low=0,high=0,period=0;
         return High(high,i)<=quotient && uint64_t{High(low,i)}+2>=quotient;
     }
 };
+// Correctly rounded binary32: float(1/796) = 0x3aa4a9cf,
+// then float(recip * float(2^32 - 512)) = 0x4aa4a9ce = 5395687.
+// Only usable when the GPU IR emitted this deterministic seed.
+inline constexpr uint32_t MatrixPeriod = 796;
+inline constexpr uint32_t MatrixPeriodBits = 0x44470000u;
+inline constexpr uint32_t MatrixSeedBits = 0x4aa4a9ceu;
+inline constexpr uint32_t MatrixSeed = 5395687;
+static_assert(std::bit_cast<float>(MatrixPeriodBits) == float(MatrixPeriod));
+static_assert(std::bit_cast<float>(MatrixSeedBits) == float(MatrixSeed));
+constexpr Proof MatrixProof() {
+    const auto corrected = Corrected(MatrixSeed, MatrixPeriod);
+    return {corrected, corrected, MatrixPeriod};
+}
+static_assert([]{for(uint32_t i=0;i<MatrixPeriod;++i)
+    if(Index(i,MatrixPeriod,MatrixSeed)!=i || !MatrixProof().Certifies(i))return false;
+    return true;}());
 constexpr Proof Compile(uint32_t period) {
     const auto seeds=BoundSeeds(period);if(!seeds.valid)return {};
     // readfirstlane selects the seed used in the scalar correction, but

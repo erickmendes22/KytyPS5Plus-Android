@@ -175,7 +175,37 @@ static void CheckMatrixWordWitness() {
     }
     std::puts("786432 matrix word witness identity/publication/comparison checks");
 }
+static void CheckExactMatrixSeed() {
+    const Shape matrix {{0x200300a00ull,3184},{0x208880010ull,3184},{0x2174ff4f8ull,16},796,13};
+    ReadTable table;
+    std::array<uint32_t,MaxWords> src{};
+    for(uint32_t i=0;i<src.size();++i)src[i]=i*0x9e3779b9u;
+    const std::array params{796u,796u,0u,0u};
+    assert(table.Arm(matrix,src,params,{1,2},7,1));
+    auto* rec=table.Find(matrix.destination.address,4);assert(rec);
+    uint32_t value=0xdeadbeef;
+    assert(!rec->Word(matrix.destination.address+760*4,value)&&value==0xdeadbeef);
+    assert(table.Arm(matrix,src,params,{1,2},8,1,{},true));
+    rec=table.Find(matrix.destination.address,4);assert(rec&&rec->writer==8);
+    for(uint32_t i=0;i<src.size();++i){
+        assert(M::Index(i,796,M::MatrixSeed)==i);
+        assert(rec->Word(matrix.destination.address+i*4,value)&&value==src[i]);
+    }
+    SourceAvailability mask{};mask.complete=false;
+    for(unsigned i=0;i<4;++i) mask.known.set(i);
+    assert(table.Arm(matrix,src,params,{1,2},9,1,mask,true));
+    rec=table.Find(matrix.destination.address,4);assert(rec);
+    value=0xdeadbeef;assert(!rec->Word(matrix.destination.address+760*4,value)&&value==0xdeadbeef);
+    assert(rec->Word(matrix.destination.address,value)&&value==src[0]);
+    table.Invalidate(matrix.destination.address+760*4,4);assert(!table.Active());
+    assert(table.Arm(matrix,src,std::array{796u,795u,0u,0u},{1,2},10,1,{},true));
+    rec=table.Find(matrix.destination.address,4);assert(rec);
+    assert(rec->proof.period==795 && rec->proof.low==M::Lookup(795).low &&
+           rec->proof.high==M::Lookup(795).high);
+    std::puts("796 exact GPU seed, original fallback, partial source and invalidation verified");
+}
 int main() {
+    CheckExactMatrixSeed();
     CheckNativeUploadProofSize<180>();
     CheckNativeUploadProofSize<796>();
     CheckMatrixWordWitness();

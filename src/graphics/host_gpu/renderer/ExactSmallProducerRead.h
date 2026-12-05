@@ -157,10 +157,12 @@ public:
     }
     bool Arm(const Shape& shape,std::span<const uint32_t> source,
              std::span<const uint32_t> params,MappingStamp mapping,uint64_t writer,uint64_t unregister_epoch,
-             const SourceAvailability& availability = {}) {
+             const SourceAvailability& availability = {}, bool exact_matrix_seed = false) {
         if(!shape.Valid() || source.size()!=shape.words || params.size()!=4 || !availability.Any() ||
            params[0]!=shape.words || params[1]<2 || params[1]>shape.words || !mapping.Valid() || !writer)return false;
-        auto proof=ExactModuloCertificate::Lookup(params[1]);
+        auto proof=exact_matrix_seed && shape.words==ExactModuloCertificate::MatrixPeriod &&
+            params[1]==ExactModuloCertificate::MatrixPeriod
+            ? ExactModuloCertificate::MatrixProof() : ExactModuloCertificate::Lookup(params[1]);
         if(!proof.Valid())return false;
         Invalidate(shape.destination.address,shape.destination.bytes);
         // Reclaim only records already invalidated by a write or mapping change.

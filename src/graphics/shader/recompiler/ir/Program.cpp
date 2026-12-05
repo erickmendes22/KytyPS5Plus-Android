@@ -148,6 +148,7 @@ CompiledShaderInfo Program::TakeCompiledInfo() && {
 	    .user_data_count = user_data_count,
 	    .scratch_dwords  = scratch_dwords,
 	    .has_address_writes = has_address_writes,
+        .ds_exact_matrix_seed = ds_exact_matrix_seed,
 	    .info            = std::move(info),
 	    .bindings        = std::move(bindings),
 	};

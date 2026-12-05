@@ -1474,7 +1474,7 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
 bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
         std::span<const uint32_t> source,std::span<const uint32_t> params,
         ExactSmallProducer::MappingStamp mapping,const vk::DescriptorBufferInfo& bound,
-        uint32_t adjustment,const ExactSmallProducer::SourceAvailability& availability) {
+        uint32_t adjustment,const ExactSmallProducer::SourceAvailability& availability,bool exact_matrix_seed) {
     const auto address=shape.destination.address,bytes=shape.destination.bytes;
     if(!shape.Valid() || !mapping.Valid() || !GuestGpu::IsGpuThread() ||
        GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr ||
@@ -1494,7 +1494,7 @@ bool BufferCache::ArmExactProducer(const ExactSmallProducer::Shape& shape,
     ExactSmallProducer::MappingStamp current{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(current.backing,current.virtual_mapping) ||
        !(current==mapping))return false;
-    return m_exact_producer_reads.Arm(shape,source,params,mapping,tick,UnregisterEpoch(),availability);
+    return m_exact_producer_reads.Arm(shape,source,params,mapping,tick,UnregisterEpoch(),availability,exact_matrix_seed);
 }
 
 bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t bytes,uint64_t shader,

@@ -11,6 +11,8 @@
 #include "graphics/shader/recompiler/frontend/translate/Translator.h"
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
 #include "graphics/shader/recompiler/ir/passes/ConstantPropagation.h"
+#include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
+#include <bit>
 #include "graphics/shader/recompiler/ir/passes/DeadCodeElimination.h"
 #include "graphics/shader/recompiler/ir/passes/DeadLaneFold.h"
 #include "graphics/shader/recompiler/ir/passes/NativeFloat16.h"
@@ -901,6 +903,46 @@ TranslateResult TranslateProgram(const Decoder::Program& decoded, const CompileO
 		IR::EliminateDeadCode(ir.blocks);
 	};
 	simplify();
+    // Exact ISA: V_RCP_IFLAG followed by multiply by 0x4f7ffffe
+    // and unsigned conversion. For period 796 choose the correctly
+    // rounded seed on the GPU, retaining the original for other inputs.
+    // The CPU certificate requires the actual compiled variant.
+    if (ir.stage == ShaderType::Compute &&
+        ExactSmallProducer::MatchesCode(options.shader_hash, decoded.code)) {
+        using namespace IR;
+        Block* owner = nullptr;
+        Block::iterator site{};
+        Value period;
+        unsigned matches = 0;
+        for (auto* block : ir.blocks) {
+            for (auto it = block->begin(); it != block->end(); ++it) {
+                if (it->GetOpcode() != ValueOpcode::FPMul32) continue;
+                for (unsigned lane = 0; lane < 2; ++lane) {
+                    const auto scale = it->Arg(lane).Resolve();
+                    if (!scale.IsImmediate() || scale.GetType() != Type::F32 ||
+                        std::bit_cast<uint32_t>(scale.F32Value()) != 0x4f7ffffeu) continue;
+                    auto* reciprocal = it->Arg(1-lane).Resolve().TryInstruction();
+                    if (!reciprocal || reciprocal->GetOpcode() != ValueOpcode::FPRecipIFlag32) continue;
+                    owner = block; site = it; period = reciprocal->Arg(0).Resolve(); ++matches;
+                }
+            }
+        }
+        if (matches == 1 && period.GetType() == Type::F32) {
+            const auto emit = [&](ValueOpcode op, std::initializer_list<Value> args, uint64_t flags=0) {
+                return Value(&*owner->PrependNewInst(site,op,args,flags));
+            };
+            const auto period_bits = emit(ValueOpcode::BitCastU32F32,{period});
+            const auto equal = emit(ValueOpcode::IEqual32,
+                {period_bits,Value(ExactModuloCertificate::MatrixPeriodBits)});
+            const auto old = emit(ValueOpcode::FPMul32,{site->Arg(0),site->Arg(1)},site->Flags<uint64_t>());
+            const auto rounded = Value::F32(std::bit_cast<float>(ExactModuloCertificate::MatrixSeedBits));
+            site->ReplaceUsesWith(emit(ValueOpcode::SelectF32,{equal,rounded,old}));
+            ir.ds_exact_matrix_seed = true;
+            simplify();
+        }
+        Log::WriteToConsoleAndLog(fmt::format("[DS_MATRIX_SEED] exact={} matches={} hash={:016x}\n",
+            ir.ds_exact_matrix_seed,matches,options.shader_hash));
+    }
 	pass_done("simplify1");
 	const auto read_lane_stats = IR::EliminateReadLane(
 	    ir, ir.wave_size,
