@@ -34,9 +34,25 @@ struct Table {
         }
         for (uint32_t bits=active; bits; bits &= bits-1) {
             const auto i=std::countr_zero(bits);
-            const auto& r=records[i];
-            if (address < r.begin+r.bytes && r.begin < address+size)
-                active &= ~(uint32_t{1}<<i);
+            const auto r=records[i];
+            const auto end=address+size, old_end=r.begin+r.bytes;
+            if(address>=old_end || r.begin>=end)continue;
+            // Keep only untouched, complete 4 KiB blocks. A small partial
+            // overwrite invalidates its whole metadata block; never certify
+            // bytes from that block. Preserve original writer and stamps.
+            const auto left_end=address&~uint64_t{4095};
+            const auto right_begin=end>UINT64_MAX-4095 ? UINT64_MAX :
+                ((end+4095)&~uint64_t{4095});
+            const bool left=r.begin<left_end && left_end<=old_end;
+            const bool right=right_begin<old_end && right_begin>=r.begin;
+            if(left)records[i].bytes=left_end-r.begin;
+            else if(right){records[i].begin=right_begin;records[i].bytes=old_end-right_begin;}
+            else active&=~(uint32_t{1}<<i);
+            if(left && right && active!=UINT32_MAX) {
+                const auto free=std::countr_zero(~active);
+                records[free]=r;records[free].begin=right_begin;records[free].bytes=old_end-right_begin;
+                active|=uint32_t{1}<<free;
+            }
         }
     }
     constexpr void RecordFill(uint64_t address, uint64_t size, uint32_t word, uint64_t tick,

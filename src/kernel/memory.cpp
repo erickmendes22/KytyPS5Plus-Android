@@ -1352,6 +1352,17 @@ bool TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,
 	    read_mode == ShaderResourceRead::OrdinaryScalar ?
 	        Graphics::UfcPerf::DownloadOrigin::SrtScalar : Graphics::UfcPerf::DownloadOrigin::SrtPublish);
 	const bool read = TryReadBufferBacking(vaddr, data, size);
+    if(read && data && size==4 && vaddr==0x208880c10ull &&
+       Common::PerfStats::CurrentTraceShader()==0x3854cd9ed63e9e6bull &&
+       Common::PerfStats::CurrentPm4Opcode()==0x15u) {
+        static thread_local uint64_t count=0;
+        const auto n=++count;
+        if(n<=16||(n&(n-1))==0) {
+            uint32_t value=0;std::memcpy(&value,data,4);
+            Log::WriteToConsoleAndLog(fmt::format(
+                "[DS_15_STRUCTURAL_FALLBACK] count={} value={:08x}\n",n,value));
+        }
+    }
 	if (image_publication_attempted) {
 		static std::atomic_uint32_t results {0};
 		const uint32_t n = results.fetch_add(1u, std::memory_order_relaxed) + 1u;

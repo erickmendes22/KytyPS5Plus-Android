@@ -1576,9 +1576,21 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
     if(!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(address,bytes))
         return refuse("native_owner");
     std::array<uint32_t,ExactSmallProducer::MaxOrdinaryRunWords> values{};
-    if(!(generic ? m_exact_producer_reads.ReadRange(*record,address,std::span(values).first(bytes/4))
-                  : m_exact_producer_reads.Read(*record,shader,address,std::span(values).first(bytes/4))))
-        return refuse("arithmetic");
+    const bool hot_structural=generic && !ordinary_matrix_run && opcode==0x15u &&
+        shader==0x3854cd9ed63e9e6bull && bytes==4 &&
+        address==ExactSmallProducer::HotStructuralAddress;
+    bool proven=generic ? m_exact_producer_reads.ReadRange(*record,address,std::span(values).first(bytes/4))
+                        : m_exact_producer_reads.Read(*record,shader,address,std::span(values).first(bytes/4));
+    if(!proven && hot_structural)proven=record->HotStructuralWord(address,values[0]);
+    if(hot_structural) {
+        static thread_local uint64_t attempts=0;
+        const auto n=++attempts;
+        if(n<=16||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_15_STRUCTURAL] count={} writer={} period={} source_known={} source={:08x} admitted={} value={:08x}\n",
+            n,record->writer,record->proof.period,record->source_availability.Has(ExactSmallProducer::HotStructuralIndex),
+            record->source[ExactSmallProducer::HotStructuralIndex],proven,values[0]));
+    }
+    if(!proven)return refuse("arithmetic");
     std::memcpy(data,values.data(),bytes);
     if(ordinary_matrix_run && bytes>4) {
         static thread_local uint64_t runs=0;

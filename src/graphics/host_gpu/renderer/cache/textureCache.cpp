@@ -1941,6 +1941,26 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
             }
         }
     }
+    // Mixed slice keys may be covered by different native writers. A
+    // certified first byte which the original decoder rejects proves that
+    // slice is a no-op regardless of the remaining bytes. Require this for
+    // every slice before skipping the original publication. No image owner
+    // is adopted and no clear is performed from a first-byte-only proof.
+    if(ufc && count<=8) {
+        bool all_no_clear=true;
+        for(uint32_t slice=0;slice<count;++slice) {
+            uint8_t code=0;vk::ClearColorValue clear{};
+            if(!m_buffer_cache.TryKnownColorMetadataByte(read_address+slice_size*slice,1,code) ||
+               DecodeColorClear(desc,code,clear)) {all_no_clear=false;break;}
+        }
+        if(all_no_clear) {
+            static thread_local uint64_t hits=0;
+            const auto n=++hits;
+            if(n<=8||(n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+                "[UFC6_COLOR_SLICE_PROOF] count={} bytes={} slices={}\n",n,read_bytes,count));
+            return;
+        }
+    }
     // #962: all attempts were refused by the combined image/storage-format
     // gate. A color attachment clear does not require formatless storage writes.
     // Keep the original decoder, preserve the old pixels before a conditional
@@ -2076,7 +2096,13 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
 		if (!DecodeColorClear(desc, code, clear.color)) {
 			continue;
 		}
-		std::vector<uint8_t> bytes(slice_size);
+		// Reuse scratch on the measured UFC serial path; avoid allocation
+		// and zero-fill of every metadata slice immediately overwritten by
+		// the exact backing read. Other profiles retain local storage.
+		std::vector<uint8_t> local_bytes;
+		static thread_local std::vector<uint8_t> ufc_bytes;
+		auto& bytes=ufc?ufc_bytes:local_bytes;
+		bytes.resize(slice_size);
 		if (!LibKernel::Memory::TryReadBacking(address, bytes.data(), bytes.size())) {
 			EXIT("TextureCache: failed to read color metadata slice\n");
 		}

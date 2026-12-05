@@ -6,6 +6,8 @@
 
 #include "common/assert.h"
 #include "common/platform/sysFileIO.h"
+#include "common/platform/posixProtectedFileRead.h"
+#include <atomic>
 #include "common/platform/sysTimer.h"
 #include "common/stringUtils.h"
 
@@ -83,7 +85,15 @@ static void apply_cache_hint(FILE* f, sys_file_cache_type_t cache_type) {
 
 void SysFileRead(void* data, uint32_t size, sys_file_t& f, uint32_t* bytes_read) {
 	if (f.type == SYS_FILE_FILE) {
-		size_t w = fread(data, 1, size, f.f);
+		bool bounced=false;
+		const size_t w = Common::ProtectedFileRead::Read(f.f,data,size,bounced);
+		if(bounced) {
+			static std::atomic<uint64_t> retries{0};
+			const auto n=retries.fetch_add(1,std::memory_order_relaxed)+1;
+			if(n<=8||(n&(n-1))==0)std::printf(
+			    "[PROTECTED_FILE_READ] count=%llu requested=%u actual=%zu complete=%d\n",
+			    static_cast<unsigned long long>(n),size,w,int(w==size));
+		}
 		if (bytes_read != nullptr) {
 			*bytes_read = w;
 		}

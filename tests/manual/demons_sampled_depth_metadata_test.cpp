@@ -44,7 +44,10 @@ static void CheckColorMetadataFillProof() {
         t.Invalidate(0x14000,4);
         assert(t.Find(0x10000,0x4000,1,2,3));
         t.Invalidate(0x12004,4);
-        assert(!t.Find(0x10000,0x1000,1,2,3));
+        assert(t.Find(0x10000,0x1000,1,2,3));
+        assert(t.Find(0x13000,0x1000,1,2,3));
+        assert(!t.Find(0x12000,0x1000,1,2,3));
+        assert(!t.Find(0x10000,0x4000,1,2,3));
         t.RecordFill(0x10000,0x4000,code*0x01010101u,7,1,2,3);
         t.RecordFill(0x11000,0x1000,0x01020304,7,1,2,3);
         assert(!t.Find(0x11000,0x1000,1,2,3));
@@ -80,10 +83,30 @@ static void CheckColorMetadataFillProof() {
         assert(d && d->code==code && d->tick==8);
         assert(!p.Find(0x20000,0x2000,1,3,3));
         p.Invalidate(0x21000,4);
-        assert(!p.Find(0x20000,0x1000,1,2,3));
+        assert(p.Find(0x20000,0x1000,1,2,3));
+        assert(!p.Find(0x21000,1,1,2,3));
+        assert(!p.Find(0x20000,0x2000,1,2,3));
     }
 }
 
+static void CheckMetadataFragmentModel() {
+    using Libs::Graphics::ColorMetadataFillProof::Table;
+    for(unsigned code=0;code<256;++code) {
+        for(unsigned first=0;first<8;++first)for(unsigned last=first;last<8;++last) {
+            Table table;
+            constexpr uint64_t base=0x10000;
+            table.RecordFill(base,8*4096,code*0x01010101u,9,1,2,3);
+            const auto begin=base+first*4096+17, end=base+last*4096+23;
+            table.Invalidate(begin,end-begin);
+            for(unsigned page=0;page<8;++page) {
+                auto* proof=table.Find(base+page*4096,4096,1,2,3);
+                assert(bool(proof)==(page<first||page>last));
+                if(proof)assert(proof->code==code && proof->tick==9);
+            }
+            assert(!table.Find(begin,1,1,2,3));
+        }
+    }
+}
 static void CheckAliasAndScan() {
     using namespace Libs::Graphics::GpuColorMetadataPolicy;
     assert(AliasAllows(true,false,20,true,false,false,true,19));
@@ -117,6 +140,7 @@ static void CheckAliasAndScan() {
 }
 int main() {
     CheckAliasAndScan();
+    CheckMetadataFragmentModel();
     CheckColorMetadataFillProof();
     assert(IsSupportedDepthMetadataControl(3u, false, false));
     assert(!IsSupportedDepthMetadataControl(3u, true, false));

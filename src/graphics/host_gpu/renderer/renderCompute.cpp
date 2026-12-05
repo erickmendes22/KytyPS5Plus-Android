@@ -6933,14 +6933,23 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
         bindings.buffers[slots[0]],adjustments[0],std::span(source).first(shape.words))){
         // #946: one unproved input span used to discard every independently
         // available S# on the shared 180-DWORD table.
-        if(!DemonsSrtHot::Enabled() || shape.destination.address!=0x20ed7fcb0ull || shape.words!=180 ||
-           !ExactSmallProducer::CaptureSparse180(std::span(source).first(shape.words),availability,
-               [&](size_t first,std::span<uint32_t> words) {
-                   return cache.CopyExactProducerInput(shape.source.address+first*4,words.size_bytes(),
-                       bindings.buffers[slots[0]],adjustments[0]+uint32_t(first*4),words);
-               })) {
-            report(false,"source_not_authoritative");return;
+        bool salvaged=false;
+        if(DemonsSrtHot::Enabled() && shape.destination.address==DemonsSrtHot::MatrixBegin &&
+           shape.words==ExactSmallProducer::MaxWords) {
+            constexpr auto index=ExactSmallProducer::HotStructuralIndex;
+            availability.complete=false;
+            if(cache.CopyExactProducerInput(shape.source.address+index*4u,4,
+                bindings.buffers[slots[0]],adjustments[0]+index*4u,std::span(source).subspan(index,1))) {
+                availability.known.set(index);salvaged=true;
+            }
+        } else if(DemonsSrtHot::Enabled() && shape.destination.address==0x20ed7fcb0ull && shape.words==180) {
+            salvaged=ExactSmallProducer::CaptureSparse180(std::span(source).first(shape.words),availability,
+                [&](size_t first,std::span<uint32_t> words) {
+                    return cache.CopyExactProducerInput(shape.source.address+first*4,words.size_bytes(),
+                        bindings.buffers[slots[0]],adjustments[0]+uint32_t(first*4),words);
+                });
         }
+        if(!salvaged){report(false,"source_not_authoritative");return;}
     }
     if(!cache.CopyExactProducerInput(shape.params.address,shape.params.bytes,
         bindings.buffers[slots[2]],adjustments[2],params)){

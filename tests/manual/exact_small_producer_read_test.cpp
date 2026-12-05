@@ -156,6 +156,31 @@ int main() {
     CheckNativeUploadProof();
     CheckHotSamplerWitness();
     CheckSparseSource();
+    {
+        // The #972 structural reader consumes word 768, not the six
+        // deferred native leaves. The original quotient envelope contains
+        // both an in-range load and a formatted zero. Check both, with
+        // actual source bytes, and reject absent or divergent operands.
+        const Shape matrix{{0x200300a00ull,3184},{0x208880010ull,3184},
+                           {0x2174ff4f8ull,16},796,13};
+        ReadTable t;
+        std::array<uint32_t,MaxWords> source{};
+        SourceAvailability availability{};availability.complete=false;
+        availability.known.set(HotStructuralIndex);
+        assert(t.Arm(matrix,source,std::array{796u,796u,0u,0u},{1,2},7,1,availability));
+        auto* rec=t.Find(HotStructuralAddress,4);assert(rec);
+        uint32_t value=0xdeadbeefu;
+        assert(!rec->Word(HotStructuralAddress,value));
+        assert(rec->HotStructuralWord(HotStructuralAddress,value)&&value==0);
+        assert(!rec->HotStructuralWord(HotStructuralAddress-4,value));
+        rec->source[HotStructuralIndex]=0x3f800000u;value=0xdeadbeefu;
+        assert(!rec->HotStructuralWord(HotStructuralAddress,value)&&value==0xdeadbeefu);
+        rec->source[HotStructuralIndex]=0;rec->source_availability.known.reset(HotStructuralIndex);
+        assert(!rec->HotStructuralWord(HotStructuralAddress,value)&&value==0xdeadbeefu);
+        rec->source_availability.known.set(HotStructuralIndex);rec->proof=M::Lookup(795);
+        assert(!rec->HotStructuralWord(HotStructuralAddress,value));
+        std::puts("hot 0x15 structural word: exact zero, divergent, unavailable and wrong-shape controls passed");
+    }
     // Replay the 796-word producer shape with diverse input values and
     // reciprocal periods. Each accepted batch must equal the independent
     // scalar Word() path; a single ambiguous lane refuses atomically.

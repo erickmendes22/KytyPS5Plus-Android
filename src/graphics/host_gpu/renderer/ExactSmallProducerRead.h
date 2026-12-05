@@ -84,6 +84,8 @@ struct MappingStamp {
     [[nodiscard]] bool Valid() const {return backing!=0 && virtual_mapping!=0;}
     bool operator==(const MappingStamp&) const = default;
 };
+inline constexpr uint64_t HotStructuralAddress=0x208880c10ull;
+inline constexpr uint32_t HotStructuralIndex=768;
 struct ReadRecord {
     Range destination{};
     MappingStamp mapping{};
@@ -112,6 +114,33 @@ struct ReadRecord {
     [[nodiscard]] bool Covers(uint64_t address, uint64_t bytes) const {
         return writer && bytes==4 && !(address&3u) && address>=destination.address &&
             destination.bytes>=4 && address-destination.address<=destination.bytes-4;
+    }
+    // Scope: the captured 796-word exact producer (descriptor X, R32,
+    // formatted loads). The SPIR-V formatted bounds path explicitly returns
+    // zero for memory components outside the descriptor. Keep every possible
+    // quotient in the original conservative envelope; accept only unanimous
+    // actual source / formatted-zero results, never assume a modulo identity.
+    [[nodiscard]] bool HotStructuralWord(uint64_t address,uint32_t& value) const {
+        if(address!=HotStructuralAddress || destination.address!=0x208880010ull ||
+           destination.bytes!=MaxWords*4u || proof.period!=MaxWords ||
+           !proof.Valid() || !Covers(address,4))return false;
+        const auto lo=ExactModuloCertificate::High(proof.low,HotStructuralIndex);
+        const auto hi=ExactModuloCertificate::High(proof.high,HotStructuralIndex);
+        if(hi<lo || hi-lo>4)return false;
+        bool first=true;uint32_t result=0;
+        for(uint64_t q=lo;q<=hi;++q) {
+            const auto i=ProducerSamplerDomain::SourceIndex(HotStructuralIndex,proof.period,
+                static_cast<uint32_t>(q),MaxWords);
+            uint32_t word=0;
+            if(i!=ProducerSamplerDomain::Zero) {
+                if(!source_availability.Has(i))return false;
+                word=source[i];
+            }
+            if(!first && word!=result)return false;
+            result=word;first=false;
+        }
+        if(first)return false;
+        value=result;return true;
     }
     [[nodiscard]] bool Word(uint64_t address,uint32_t& value) const {
         if(!Covers(address,4))return false;
