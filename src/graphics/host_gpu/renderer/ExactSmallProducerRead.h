@@ -275,6 +275,15 @@ public:
         for(auto& r:m_entries)if(r.CoversSampler(address))return &r;
         return nullptr;
     }
+    // Scalar Find deliberately accepts only a DWORD. Mirror lookups must
+    // validate the entire contiguous span, including the last DWORD.
+    [[nodiscard]] ReadRecord* FindMirrorSpan(uint64_t address,uint64_t bytes) {
+        if(!Active() || !bytes || ((address|bytes)&3u))return nullptr;
+        for(auto& r:m_entries)if(r.writer && r.mirror.Available() &&
+            address>=r.destination.address && bytes<=r.destination.bytes &&
+            address-r.destination.address<=r.destination.bytes-bytes)return &r;
+        return nullptr;
+    }
     [[nodiscard]] ReadRecord* Find(uint64_t address,uint64_t bytes) {
         if(!Active())return nullptr;
         for(auto& r:m_entries)if(r.Covers(address,bytes))return &r;

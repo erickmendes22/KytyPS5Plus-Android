@@ -241,6 +241,14 @@ static void CheckExactProducerMirror() {
             const auto params=std::array{words,words,0u,0u};
             assert(table.Arm(shape,std::span(input).first(words),params,{1,2},trial+1,1,{},true));
             auto* record=table.Find(base,4);assert(record&&record->mirror.Available());
+            assert(table.FindMirrorSpan(base,words*4u)==record);
+            assert(table.FindMirrorSpan(base+4,16)==record);
+            assert(table.FindMirrorSpan(base+words*4u-4,4)==record);
+            assert(!table.FindMirrorSpan(base+words*4u-4,8));
+            assert(!table.FindMirrorSpan(base-4,8));
+            assert(!table.FindMirrorSpan(base+1,4));
+            assert(!table.FindMirrorSpan(base,0));
+            assert(!table.FindMirrorSpan(base,UINT64_MAX-3));
             const auto verify=[&]{++validations;return true;};
             const auto old=validations;
             for(unsigned i=0;i<256;++i) {
@@ -262,8 +270,8 @@ static void CheckExactProducerMirror() {
             auto as_bytes=[&]{return std::span<const uint8_t>(
                 reinterpret_cast<const uint8_t*>(expected.data()),sizeof(expected));};
             auto compare=[&]{return B::Compare(plan,as_bytes(),[&](uint64_t address,uint32_t bytes)->const uint8_t* {
-                if(E::KnownSpan(address,bytes)&&record->mirror.Available())
-                    return reinterpret_cast<const uint8_t*>(record->source.data())+(address-base);
+                if(auto* view=table.FindMirrorSpan(address,bytes))
+                    return reinterpret_cast<const uint8_t*>(view->source.data())+(address-view->destination.address);
                 if(address==0x200000000ull&&bytes==4)return reinterpret_cast<const uint8_t*>(&clean);
                 return nullptr;
             });};
@@ -272,6 +280,7 @@ static void CheckExactProducerMirror() {
             clean^=1;assert(compare()==B::Result::Different);clean^=1;
             table.RetireMirrors(base&~uint64_t{4095},4096);
             assert(table.Find(base,4)==record && !record->mirror.Available());
+            assert(!table.FindMirrorSpan(base,16));
             assert(compare()==B::Result::Refused);
             assert(!record->mirror.Admit(true,2,verify));
             // Rearming a new writer resets authority. New image overlap
@@ -284,6 +293,7 @@ static void CheckExactProducerMirror() {
             SourceAvailability partial;partial.complete=false;partial.known.set(48);
             assert(table.Arm(shape,std::span(input).first(words),params,{1,2},trial+1,1,partial,true));
             record=table.Find(base,4);assert(record&&!record->mirror.Available());
+            assert(!table.FindMirrorSpan(base,16));
             uint32_t result=0;
             assert(E::MeasuredScalar(0x16,base+192,4));
             assert(record->Word(base+192,result)&&result==reference[48]);

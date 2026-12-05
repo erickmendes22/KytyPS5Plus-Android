@@ -1661,8 +1661,8 @@ const uint8_t* BufferCache::ExactProducerMirrorBytes(uint64_t address,uint64_t b
        !DemonsSrtHot::Enabled() || !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() ||
        GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
        m_scheduler.Current().IsInvalid() || m_exact_mirror_bda_open)return nullptr;
-    auto* record=m_exact_producer_reads.Find(address,bytes);
-    if(!record || !record->mirror.Available())return nullptr;
+    auto* record=m_exact_producer_reads.FindMirrorSpan(address,bytes);
+    if(!record)return nullptr;
     // Empty queues need only atomic loads. A disjoint asynchronous writer
     // must not force this otherwise exact SRT view back to a readback.
     const auto begin=record->destination.address,length=record->destination.bytes;
