@@ -210,6 +210,9 @@ public:
 	[[nodiscard]] bool IsRegionCpuModified(uint64_t vaddr, uint64_t size);
 	[[nodiscard]] bool IsRegionGpuModified(uint64_t vaddr, uint64_t size);
     [[nodiscard]] bool TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, uint8_t& code);
+    [[nodiscard]] vk::DeviceAddress AcquireGpuColorMetadata(uint64_t address,uint64_t bytes);
+    [[nodiscard]] bool CanResolveGpuColorMetadata();
+    [[nodiscard]] bool ColorMetadataNeedsReadback(uint64_t address,uint64_t bytes);
 	void               ProcessFaultBuffer();
 	void               PrepareBdaWrites();
 	void               SettleBdaWrites(uint64_t shader_hash);

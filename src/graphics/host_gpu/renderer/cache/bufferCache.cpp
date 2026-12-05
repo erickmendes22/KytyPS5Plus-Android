@@ -9,6 +9,7 @@
 #include "graphics/host_gpu/renderer/demonsDominantGeometry.h"
 #include "graphics/host_gpu/renderer/cache/bufferUploadPolicy.h"
 #include "graphics/host_gpu/renderer/cache/bufferCache.h"
+#include "graphics/host_gpu/renderer/cache/GpuColorMetadataPolicy.h"
 #include "graphics/host_gpu/renderer/cache/streamDefaults.h"
 #include "graphics/host_gpu/renderer/uploadStats.h"
 #include "graphics/host_gpu/renderer/gpuPipeline.h"
@@ -77,6 +78,11 @@ bool UfcColorProofEnabled() {
         return v && std::strcmp(v,"1")==0;
     }();
     return enabled;
+}
+bool UfcMetadataSerialOwner() {
+    const auto* back=GpuPipeline::BackIfCreated();
+    return GpuColorMetadataPolicy::SerialOwner(GuestGpu::IsGpuThread(),GpuPipeline::OnBack(),
+        back!=nullptr,!back||back->Idle());
 }
 bool HotSamplerWitnessEnabled() {
     static const bool enabled=[] {
@@ -320,7 +326,8 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 		    });
 		    {
 			    const std::unique_lock lock(m_gpu_modified_mutex);
-			    m_gpu_modified_ranges.Subtract(address, bytes);
+			    if(m_color_metadata_fills.active)m_color_metadata_fills.Invalidate(address,bytes);
+                m_gpu_modified_ranges.Subtract(address, bytes);
 		    }
 	    });
 	if (copies.empty()) {
@@ -632,6 +639,7 @@ void BufferCache::RetagShaderWrite(uint64_t vaddr, uint64_t size, uint64_t prepa
 	    !GuestRange {vaddr, size}.Valid()) return;
 	// The producer's range was already marked GPU-written during binding.
 	// Only update its final command tick; do not expand protected/dirty bytes.
+    if(m_color_metadata_fills.active)m_color_metadata_fills.Invalidate(vaddr,size);
 	StampPendingWrites();
 	SetWriteTick(vaddr, vaddr + size, m_scheduler.CurrentTick());
 	if (m_readback_lead_enabled) NoteReadbackLeadWrite(vaddr, size);
@@ -1157,9 +1165,39 @@ uint64_t BufferCache::PrepareGuestRead(uint64_t vaddr, uint64_t size) {
 	return writer;
 }
 
+bool BufferCache::CanResolveGpuColorMetadata() {
+    return UfcColorProofEnabled() && UfcMetadataSerialOwner() && m_scheduler.Active() && !m_scheduler.Current().IsInvalid();
+}
+vk::DeviceAddress BufferCache::AcquireGpuColorMetadata(uint64_t guest,uint64_t bytes) {
+    uint64_t address=0;
+    if(!UfcColorProofEnabled() || !UfcMetadataSerialOwner() || !m_scheduler.Active() || m_scheduler.Current().IsInvalid() ||
+       !bytes || (bytes&3u) || !Kernel::AddressFold::FoldSpan(guest,bytes,&address) ||
+       !GuestRange{address,bytes}.Valid() || !LibKernel::Memory::IsMappedRange(address,bytes) ||
+       HasPendingBackingPublication(address,bytes) || IsRegionCpuModified(address,bytes) ||
+       m_texture_cache.HasCachedImageOverlap(address,bytes) ||
+       m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) || !IsRegionGpuModified(address,bytes))return 0;
+    const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
+    if(!id || !*id || IsBufferInvalid(*id))return 0;
+    auto& owner=m_slot_buffers[*id];
+    if(!owner.HasDeviceAddress() || !owner.IsInBounds(address,bytes) || (owner.Offset(address)&3u))return 0;
+    // The existing native owner is authoritative, not stale guest backing.
+    // Clean bytes in a mixed span are already synchronized; refuse any CPU dirty
+    // page or competing image. Mark the entire span writable for expansion.
+    auto [buffer,offset]=ObtainBuffer(address,bytes,true,false,*id);
+    return buffer->BufferDeviceAddress()+offset;
+}
+bool BufferCache::ColorMetadataNeedsReadback(uint64_t guest,uint64_t bytes) {
+    if(!IsRegionGpuModified(guest,bytes))return false;
+    uint64_t address=0;
+    if(!UfcMetadataSerialOwner() || !Kernel::AddressFold::FoldSpan(guest,bytes,&address) ||
+       !GuestRange{address,bytes}.Valid())return true;
+    // Page ownership alone does not imply that these metadata bytes were written.
+    return HasGpuDirtyBytes(address,bytes) || HasPendingBackingPublication(address,bytes) ||
+        m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) ||
+        m_texture_cache.HasCachedImageOverlap(address,bytes);
+}
 bool BufferCache::TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, uint8_t& code) {
-    if (!m_color_metadata_fills.active || !UfcColorProofEnabled() || !GuestGpu::IsGpuThread() ||
-        GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
+    if (!m_color_metadata_fills.active || !UfcColorProofEnabled() || !UfcMetadataSerialOwner() || !m_scheduler.Active() ||
         m_scheduler.Current().IsInvalid() || !bytes || bytes>UINT64_MAX-address) return false;
     address=Kernel::AddressFold::Fold(address);
     if (!GuestRange{address,bytes}.Valid()) return false;
@@ -2703,8 +2741,7 @@ void BufferCache::FillBuffer(uint64_t vaddr, uint64_t size, uint32_t value, bool
 	auto [dst, dst_offset] = ObtainBuffer(vaddr, size, true, true);
 	dst->Fill(dst_offset, size, value);
     // A real recorded uniform GPU fill, not an assumed clear or stale backing.
-    if (UfcColorProofEnabled() && GuestGpu::IsGpuThread() && !GpuPipeline::Enabled() &&
-        GpuPipeline::BackIfCreated()==nullptr && m_texture_cache.IsColorMetadataRange(vaddr,size)) {
+    if (UfcColorProofEnabled() && UfcMetadataSerialOwner() && m_texture_cache.IsColorMetadataRange(vaddr,size)) {
         ExactSmallProducer::MappingStamp stamp{};
         if (LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) && stamp.Valid())
             m_color_metadata_fills.RecordFill(vaddr,size,value,m_scheduler.CurrentTick(),stamp.backing,

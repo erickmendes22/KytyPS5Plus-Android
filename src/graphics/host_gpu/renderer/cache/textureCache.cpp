@@ -1,6 +1,7 @@
 #include "graphics/shader/demonsPcRenderParity.h"
 #include "graphics/host_gpu/renderer/demonsPrelightTrace.h"
 #include "graphics/host_gpu/renderer/cache/textureCache.h"
+#include "graphics/host_gpu/renderer/cache/GpuColorMetadataPolicy.h"
 #include "graphics/host_gpu/renderer/demonsCounterImagePolicy.h"
 #include "graphics/host_gpu/renderer/sampleHtileClearPolicy.h"
 #include "graphics/host_gpu/renderer/demonsRadianceTrace.h"
@@ -44,6 +45,7 @@
 #include <array>
 #include <bit>
 #include <chrono>
+#include <cmath>
 #include <cinttypes>
 #include <cstdlib>
 #include <cstring>
@@ -1903,6 +1905,33 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
     if (ufc && count==0) return;
     const auto read_address=ufc ? range.address+slice_size*first : range.address;
     const auto read_bytes=ufc ? slice_size*count : range.size;
+    // A certified uniform native fill determines the original clear exactly.
+    // Unlike a conditional draw it needs no speculative image owner change.
+    if(ufc && desc.type!=BindingType::VideoOut) {
+        uint8_t code=0;
+        vk::ClearValue clear{};
+        if(m_buffer_cache.TryKnownColorMetadataByte(read_address,read_bytes,code) &&
+           DecodeColorClear(desc,code,clear.color)) {
+            {
+                std::scoped_lock lock{m_lock};
+                const auto& image=m_slot_images[id];
+                const bool depth=image.info.IsDepth();
+                if(depth)clear.depthStencil={clear.color.float32[0],0u};
+                for(uint32_t slice=0;slice<count;++slice)
+                    ClearImage(m_scheduler.Current(),id,depth?image.backing.format:view.format,
+                        {depth?vk::ImageAspectFlagBits::eDepth:vk::ImageAspectFlagBits::eColor,
+                         view.base_level,view.level_count,image_first+slice,1},clear);
+            }
+            // Metadata has no cached image overlap (the fill proof checked it).
+            // Keep the expanded native keys coherent via the standard buffer writer.
+            m_buffer_cache.FillBuffer(read_address,read_bytes,0xffffffffu,false);
+            static thread_local uint64_t certified=0;
+            const auto n=++certified;
+            if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+                "[UFC6_COLOR_GPU] certified_clear={} bytes={} code={}\n",n,read_bytes,unsigned(code)));
+            return;
+        }
+    }
     // Known GPU fill + undecodable clear: no conversion is possible.
     // Keep native GPU ownership; actual guest accesses still publish it.
     if (ufc) {
@@ -1918,9 +1947,109 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
             return;
         }
     }
+    // #962: all attempts were refused by the combined image/storage-format
+    // gate. A color attachment clear does not require formatless storage writes.
+    // Keep the original decoder, preserve the old pixels before a conditional
+    // draw, and never adopt an overlapping live GPU owner.
+    const bool gpu_metadata_dirty=ufc && m_buffer_cache.ColorMetadataNeedsReadback(read_address,read_bytes);
+    if(ufc && desc.type!=BindingType::VideoOut && !volume_texture &&
+       view.level_count==1 && slice_size/4<=(1u<<20) && gpu_metadata_dirty &&
+       m_buffer_cache.CanResolveGpuColorMetadata()) {
+        const char* refusal=nullptr;
+        constexpr auto codes=GpuColorMetadataPolicy::Codes;
+        std::array<std::array<float,4>,6> colors{};uint32_t mask=0;
+        for(size_t i=0;i<codes.size();++i) {
+            vk::ClearColorValue clear{};
+            if(!DecodeColorClear(desc,codes[i],clear))continue;
+            if(!std::all_of(clear.float32.begin(),clear.float32.end(),[](float x){
+                return std::isfinite(x) && (x==0.0f || std::isnormal(x));
+            })){refusal="decoded_color";break;}
+            colors[i]=clear.float32;mask|=1u<<i;
+        }
+        if(!refusal && mask==0)return;
+        uint32_t facts=0;
+        if(!refusal) {
+            std::scoped_lock lock{m_lock};
+            auto& image=m_slot_images[id];
+            const auto fmt=view.format;
+            const bool float_color=fmt==vk::Format::eR8Unorm || fmt==vk::Format::eR8G8Unorm ||
+                fmt==vk::Format::eR8G8B8A8Unorm || fmt==vk::Format::eB8G8R8A8Unorm ||
+                fmt==vk::Format::eR16Unorm || fmt==vk::Format::eR16G16Unorm ||
+                fmt==vk::Format::eR16G16B16A16Unorm || fmt==vk::Format::eR16Sfloat ||
+                fmt==vk::Format::eR16G16Sfloat || fmt==vk::Format::eR16G16B16A16Sfloat ||
+                fmt==vk::Format::eR32Sfloat || fmt==vk::Format::eR32G32Sfloat ||
+                fmt==vk::Format::eR32G32B32A32Sfloat;
+            const auto owners=FindImagesInRegion(image.info.data.address,image.info.data.size,false);
+            const bool dirty=image.IsCpuDirty() || image.IsBufferModified();
+            const bool current=image.IsGpuModified() && !dirty;
+            bool conflict=false;
+            for(auto other:owners)if(other!=id) {
+                const auto* alias=m_slot_images.try_get(other);
+                if(!alias || !alias->registered)continue;
+                const bool same=SameBacking(image.info,alias->info,true) && SameBacking(alias->info,image.info,true) &&
+                    image.info.mip_layout==alias->info.mip_layout &&
+                    image.info.tiled_slice_stride==alias->info.tiled_slice_stride &&
+                    image.info.linear_slice_stride==alias->info.linear_slice_stride &&
+                    image.info.metadata.compression==alias->info.metadata.compression &&
+                    !alias->depth_id && !alias->info.IsDepth() && !alias->info.HasStencil();
+                if(!GpuColorMetadataPolicy::AliasAllows(current,dirty,image.gpu_write_order,
+                    alias->IsGpuModified(),alias->IsCpuDirty()||alias->IsBufferModified(),
+                    !alias->kept_gpu_layers.empty()||!alias->kept_unwatched.empty(),
+                    same,alias->gpu_write_order))conflict=true;
+            }
+            const bool owner_ok=!conflict && image.kept_gpu_layers.empty() && image.kept_unwatched.empty();
+            facts=(image.IsGpuModified()?1u:0u)|(image.IsCpuDirty()?2u:0u)|
+                (image.IsBufferModified()?4u:0u)|(conflict?8u:0u)|(owners.size()==1?16u:0u)|
+                (static_cast<uint32_t>(std::min<size_t>(owners.size(),255))<<8);
+            if(!float_color || desc.info.guest_format==Prospero::BufferFormat::k2_10_10_10UNorm)
+                refusal="color_format";
+            else if(!image.registered || image.depth_id || image.info.IsDepth() || image.info.IsVolume() ||
+                    image.info.HasStencil() || !image.backing.image || image.backing.image_type!=vk::ImageType::e2D)
+                refusal="image_kind";
+            else if(!owner_ok)refusal="live_or_layout_alias";
+            else if(!bool(image.backing.usage & vk::ImageUsageFlagBits::eColorAttachment) ||
+                !bool(m_graphics.GetFormatProperties(fmt).optimalTilingFeatures&vk::FormatFeatureFlagBits::eColorAttachment))
+                refusal="attachment_format";
+            else if(image.backing.samples!=1 || view.base_level>=image.backing.mip_levels ||
+                    image_first>=image.backing.layers || count>image.backing.layers-image_first)
+                refusal="subresources";
+            else if(image.backing.format!=fmt && (!bool(image.backing.flags&vk::ImageCreateFlagBits::eMutableFormat) ||
+                    !ImageViewOps::FormatsCompatible(image.backing.format,fmt)))
+                refusal="view_format";
+            else if(dirty) {
+                // The original no-clear path refreshes this image on final
+                // acquisition; do it now so LOAD preserves real old pixels.
+                RefreshImage(id);
+                if(image.IsCpuDirty()||image.IsBufferModified())refusal="refresh_incomplete";
+            }
+        }
+        const auto native=refusal?0:m_buffer_cache.AcquireGpuColorMetadata(read_address,read_bytes);
+        if(native) {
+            {
+                std::scoped_lock lock{m_lock};
+                auto& image=m_slot_images[id];
+                TrackImage(id);
+                for(uint32_t slice=0;slice<count;++slice)
+                    m_blit_helper.MaterializeColorMetadata(image,view.format,view.base_level,image_first+slice,
+                        native+slice_size*slice,static_cast<uint32_t>(slice_size/4),mask,colors);
+                CommitGpuWrite(image);
+            }
+            static thread_local uint64_t hits=0;
+            const auto n=++hits;
+            if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+                "[UFC6_COLOR_GPU] attachment_count={} bytes={} slices={} format={} mask=0x{:x} facts=0x{:x}\n",
+                n,read_bytes,count,static_cast<uint32_t>(view.format),mask,facts));
+            return;
+        }
+        static thread_local uint64_t misses=0;
+        const auto n=++misses;
+        if(n<=16 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+            "[UFC6_COLOR_GPU] fallback={} count={} bytes={} format={} facts=0x{:x}\n",
+            refusal?refusal:"metadata_owner",n,read_bytes,static_cast<uint32_t>(view.format),facts));
+    }
 	// Finish native metadata writes before reading backing bytes. This can submit the scheduler,
 	// so discovery runs before final draw uploads and never holds the texture lock across it.
-	if (m_buffer_cache.IsRegionGpuModified(read_address, read_bytes)) {
+	if (ufc ? gpu_metadata_dirty : m_buffer_cache.IsRegionGpuModified(read_address, read_bytes)) {
 		const Common::PerfStats::ScopedWaitSite site(Common::PerfStats::Wait::SemMetadata);
 		m_buffer_cache.ReadMemory(read_address, read_bytes, false);
 	}

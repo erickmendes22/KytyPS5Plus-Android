@@ -1,0 +1,45 @@
+#pragma once
+#include <array>
+#include <cstdint>
+#include <cstddef>
+#include <span>
+
+namespace Libs::Graphics::GpuColorMetadataPolicy {
+// A previously-created back thread is not an active recorder. The inline
+// front owns renderer state after drain, even with the automatic pipeline on.
+inline constexpr bool SerialOwner(bool gpu_thread,bool on_back,bool back_created,bool back_idle) {
+    return gpu_thread && !on_back && (!back_created || back_idle);
+}
+// Existing authoritative selected image can retain ownership on a conditional
+// no-op. A dirty selected image needs a full refresh and only same-layout
+// non-writers. Never replace a live different-layout or newer GPU owner.
+constexpr bool AliasAllows(bool selected_current,bool selected_dirty,uint64_t selected_order,
+                           bool alias_gpu,bool alias_dirty,bool alias_partial,
+                           bool same_layout,uint64_t alias_order) {
+    if(alias_partial)return false;
+    if(alias_gpu) {
+        return selected_current && !selected_dirty && !alias_dirty && same_layout &&
+            selected_order && alias_order && selected_order>alias_order;
+    }
+    return selected_current || same_layout;
+}
+inline constexpr std::array<uint8_t,6> Codes{0,0x10,0x20,0x40,0x80,0xc0};
+// CPU reference for gpu_metadata_scan.comp: the real GPU output is conditional
+// on every word matching its first byte and the host decoder accepting that code.
+inline constexpr std::array<uint32_t,4> ClearDraw(uint32_t index) {
+    return index<Codes.size()?std::array<uint32_t,4>{3,1,0,0}:std::array<uint32_t,4>{};
+}
+inline uint32_t Scan(std::span<const uint32_t> words,uint32_t mask) {
+    if(words.empty())return 6;
+    const auto first=words.front();
+    const auto code=first&255u;
+    if(first!=code*0x01010101u)return 6;
+    uint32_t selected=6;
+    for(uint32_t i=0;i<Codes.size();++i)if(Codes[i]==code)selected=i;
+    if(selected==6 || !(mask&(1u<<selected)))return 6;
+    for(std::size_t lane=0;lane<64;++lane)
+        for(std::size_t i=lane;i<words.size();i+=64)
+            if(words[i]!=first)return 6;
+    return selected;
+}
+}

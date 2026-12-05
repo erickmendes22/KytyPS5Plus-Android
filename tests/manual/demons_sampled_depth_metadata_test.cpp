@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/renderer/pipeline/sampledDepthMetadataPolicy.h"
 #include "graphics/host_gpu/renderer/cache/ColorMetadataFillProof.h"
+#include "graphics/host_gpu/renderer/cache/GpuColorMetadataPolicy.h"
 
 #include <cassert>
 #include <cstdint>
@@ -59,7 +60,31 @@ static void CheckColorMetadataFillProof() {
     assert(t.Find(0x18000,0x1000,1,2,3));
 }
 
+static void CheckAliasAndScan() {
+    using namespace Libs::Graphics::GpuColorMetadataPolicy;
+    assert(AliasAllows(true,false,20,true,false,false,true,19));
+    assert(!AliasAllows(true,false,20,true,false,false,true,21));
+    assert(!AliasAllows(true,false,20,true,false,false,false,19));
+    assert(!AliasAllows(true,false,20,true,true,false,true,19));
+    assert(!AliasAllows(true,false,20,false,false,true,true,0));
+    assert(AliasAllows(false,true,0,false,true,false,true,0));
+    assert(!AliasAllows(false,true,0,false,true,false,false,0));
+    assert(!AliasAllows(false,true,0,true,false,false,true,19));
+    assert(AliasAllows(true,false,20,false,false,false,false,0));
+    std::array<uint32_t,1024> words{};
+    for(unsigned code=0;code<256;++code)for(unsigned mask=0;mask<64;++mask) {
+        words.fill(code*0x01010101u);
+        unsigned expected=6;
+        for(unsigned i=0;i<Codes.size();++i)if(Codes[i]==code && (mask&(1u<<i)))expected=i;
+        assert(Scan(words,mask)==expected);
+    }
+    for(unsigned byte=0;byte<4096;++byte) {
+        words.fill(0x40404040u);words[byte/4]^=1u<<((byte%4)*8u);
+        assert(Scan(words,63)==6);
+    }
+}
 int main() {
+    CheckAliasAndScan();
     CheckColorMetadataFillProof();
     assert(IsSupportedDepthMetadataControl(3u, false, false));
     assert(!IsSupportedDepthMetadataControl(3u, true, false));
