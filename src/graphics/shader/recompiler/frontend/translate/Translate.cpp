@@ -1,4 +1,5 @@
 #include "graphics/shader/demonsV4LightTrace.h"
+#include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "graphics/shader/recompiler/frontend/translate/LiveVertexExec.h"
@@ -1954,6 +1955,8 @@ IR::Program TranslateProgram(const Decoder::Program& decoded, const CFG::Graph& 
 		    options.stage == ShaderType::Compute && !options.input_info.compute->async_compute,
 		    options.stage == ShaderType::Pixel ? options.input_info.pixel : nullptr);
 		translator.SetHalfRatePlan(half_rate.has_value() ? &*half_rate : nullptr);
+		translator.EnableExactMatrixSeed(options.stage == ShaderType::Compute &&
+		    ExactSmallProducer::MatchesCode(options.shader_hash, decoded.code));
 		for (uint32_t index = cfg_block.inst_begin; index < cfg_block.inst_end; index++) {
 			const auto& instruction = decoded.instructions[index];
 			if (IsCodeTableLoad(cfg, instruction.pc)) {
