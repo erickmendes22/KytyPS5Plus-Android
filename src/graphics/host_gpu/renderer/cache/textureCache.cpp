@@ -380,7 +380,7 @@ ImageId TextureCache::InsertImage(const ImageInfo& info, ImageId keep, bool scal
 					Log::WriteToConsoleAndLog(fmt::format(
 					    "[WOL_IMAGE_PREFLIGHT] before={}MiB after={}MiB "
 					    "budget={}MiB available={}MiB evicted={} "
-					    "clean_buffers={}MiB tick={}\\n",
+					    "clean_buffers={}MiB tick={}\n",
 					    live / GpuBudget::MiB, after / GpuBudget::MiB,
 					    m_graphics.MemoryBudget() / GpuBudget::MiB,
 					    available.value_or(0) / GpuBudget::MiB,
@@ -454,7 +454,7 @@ ImageId TextureCache::InsertImage(const ImageInfo& info, ImageId keep, bool scal
 				m_scheduler.Finish();
 				const auto after_trim = m_graphics.GetLiveDeviceMemory();
 				Log::WriteToConsoleAndLog(fmt::format(
-				    "[WOL_INACTIVE_BACKING_RECLAIM] images={} queued={}MiB actual={}MiB live_after={}MiB\\n",
+				    "[WOL_INACTIVE_BACKING_RECLAIM] images={} queued={}MiB actual={}MiB live_after={}MiB\n",
 				    inactive_count, inactive_queued / GpuBudget::MiB,
 				    after > after_trim ? (after - after_trim) / GpuBudget::MiB : 0,
 				    after_trim / GpuBudget::MiB));
@@ -1920,18 +1920,38 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
             return;
         }
     }
-    // General GPU route: actual metadata bytes (not a producer guess) determine
-    // both conditional image clear and key expansion. Restrict to an existing
-    // authoritative color owner and identical storage format; aliases, CPU-dirty,
-    // multisample, volume and unsupported conversions keep the original path.
+    // #962: all attempts were refused by the combined image/storage-format
+    // gate. A color attachment clear does not require formatless storage writes.
+    // Keep the original decoder, preserve the old pixels before a conditional
+    // draw, and never adopt an overlapping live GPU owner.
+    const bool gpu_metadata_dirty=ufc && m_buffer_cache.ColorMetadataNeedsReadback(read_address,read_bytes);
     if(ufc && desc.type!=BindingType::VideoOut && !volume_texture &&
-       view.level_count==1 && slice_size/4<=(1u<<20) &&
-       m_buffer_cache.IsRegionGpuModified(read_address,read_bytes)) {
-        bool eligible=false;
-        {
+       view.level_count==1 && slice_size/4<=(1u<<20) && gpu_metadata_dirty &&
+       m_buffer_cache.CanResolveGpuColorMetadata()) {
+        const char* refusal=nullptr;
+        constexpr auto codes=GpuColorMetadataPolicy::Codes;
+        std::array<std::array<float,4>,6> colors{};uint32_t mask=0;
+        for(size_t i=0;i<codes.size();++i) {
+            vk::ClearColorValue clear{};
+            if(!DecodeColorClear(desc,codes[i],clear))continue;
+            if(!std::all_of(clear.float32.begin(),clear.float32.end(),[](float x){
+                return std::isfinite(x) && (x==0.0f || std::isnormal(x));
+            })){refusal="decoded_color";break;}
+            colors[i]=clear.float32;mask|=1u<<i;
+        }
+        if(!refusal && mask==0)return;
+        if(!refusal && m_buffer_cache.IsGpuColorMetadataResolved(read_address,read_bytes,slice_size,static_cast<uint8_t>(mask))) {
+            static thread_local uint64_t reused=0;
+            const auto n=++reused;
+            if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+                "[UFC6_COLOR_GPU] resolved_reuse={} bytes={}\n",n,read_bytes));
+            return;
+        }
+        uint32_t facts=0;
+        if(!refusal) {
             std::scoped_lock lock{m_lock};
-            const auto& image=m_slot_images[id];
-            const auto fmt=image.backing.format;
+            auto& image=m_slot_images[id];
+            const auto fmt=view.format;
             const bool float_color=fmt==vk::Format::eR8Unorm || fmt==vk::Format::eR8G8Unorm ||
                 fmt==vk::Format::eR8G8B8A8Unorm || fmt==vk::Format::eB8G8R8A8Unorm ||
                 fmt==vk::Format::eR16Unorm || fmt==vk::Format::eR16G16Unorm ||
@@ -1940,62 +1960,68 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
                 fmt==vk::Format::eR32Sfloat || fmt==vk::Format::eR32G32Sfloat ||
                 fmt==vk::Format::eR32G32B32A32Sfloat;
             const auto owners=FindImagesInRegion(image.info.data.address,image.info.data.size,false);
-            eligible=float_color && image.registered && !image.depth_id && !image.info.IsDepth() &&
-                !image.info.IsVolume() && !image.info.HasStencil() && image.IsGpuModified() &&
-                !image.IsCpuDirty() && !image.IsBufferModified() && owners.size()==1 &&
-                image.backing.image && image.backing.image_type==vk::ImageType::e2D &&
-                image.backing.samples==1 && fmt==view.format &&
-                bool(image.backing.usage & vk::ImageUsageFlagBits::eStorage) &&
-                view.base_level<image.backing.mip_levels && image_first<image.backing.layers &&
-                count<=image.backing.layers-image_first &&
-                desc.info.guest_format!=Prospero::BufferFormat::k2_10_10_10UNorm;
-            if(eligible) {
-                // Formatless storage is required by the device but each format
-                // must also advertise storage-write-without-format support.
-                vk::FormatProperties3 props3{};
-                vk::FormatProperties2 props2{};props2.pNext=&props3;
-                m_graphics.physical_device.getFormatProperties2(fmt,&props2);
-                eligible=bool(props3.optimalTilingFeatures & vk::FormatFeatureFlagBits2::eStorageWriteWithoutFormat);
+            const bool dirty=image.IsCpuDirty() || image.IsBufferModified();
+            bool conflict=false;
+            for(auto other:owners)if(other!=id) {
+                const auto* alias=m_slot_images.try_get(other);
+                if(alias && alias->registered && alias->IsGpuModified())conflict=true;
+            }
+            // If the selected image already owns its GPU data, clean alias
+            // records do not change the owner on a conditional no-op.
+            const bool owner_ok=!conflict && (owners.size()==1 || (!dirty && image.IsGpuModified()));
+            facts=(image.IsGpuModified()?1u:0u)|(image.IsCpuDirty()?2u:0u)|
+                (image.IsBufferModified()?4u:0u)|(conflict?8u:0u)|(owners.size()==1?16u:0u)|
+                (static_cast<uint32_t>(std::min<size_t>(owners.size(),255))<<8);
+            if(!float_color || desc.info.guest_format==Prospero::BufferFormat::k2_10_10_10UNorm)
+                refusal="color_format";
+            else if(!image.registered || image.depth_id || image.info.IsDepth() || image.info.IsVolume() ||
+                    image.info.HasStencil() || !image.backing.image || image.backing.image_type!=vk::ImageType::e2D)
+                refusal="image_kind";
+            else if(!owner_ok)refusal="competing_image";
+            else if(!bool(image.backing.usage & vk::ImageUsageFlagBits::eColorAttachment) ||
+                !bool(m_graphics.GetFormatProperties(fmt).optimalTilingFeatures&vk::FormatFeatureFlagBits::eColorAttachment))
+                refusal="attachment_format";
+            else if(image.backing.samples!=1 || view.base_level>=image.backing.mip_levels ||
+                    image_first>=image.backing.layers || count>image.backing.layers-image_first)
+                refusal="subresources";
+            else if(image.backing.format!=fmt && (!bool(image.backing.flags&vk::ImageCreateFlagBits::eMutableFormat) ||
+                    !ImageViewOps::FormatsCompatible(image.backing.format,fmt)))
+                refusal="view_format";
+            else if(dirty) {
+                // The original no-clear path refreshes this image on final
+                // acquisition; do it now so LOAD preserves real old pixels.
+                RefreshImage(id);
+                if(image.IsCpuDirty()||image.IsBufferModified())refusal="refresh_incomplete";
             }
         }
-        constexpr auto codes=GpuColorMetadataPolicy::Codes;
-        std::array<std::array<float,4>,6> colors{};uint32_t mask=0;
-        if(eligible)for(size_t i=0;i<codes.size();++i) {
-            vk::ClearColorValue clear{};
-            if(!DecodeColorClear(desc,codes[i],clear))continue;
-            if(!std::all_of(clear.float32.begin(),clear.float32.end(),[](float x){
-                return std::isfinite(x) && (x==0.0f || std::isnormal(x));
-            })){eligible=false;break;}
-            colors[i]=clear.float32;mask|=1u<<i;
-        }
-        if(eligible && mask==0)return;
-        const auto native=eligible?m_buffer_cache.AcquireGpuColorMetadata(read_address,read_bytes):0;
+        const auto native=refusal?0:m_buffer_cache.AcquireGpuColorMetadata(read_address,read_bytes);
         if(native) {
-            std::scoped_lock lock{m_lock};
-            auto& image=m_slot_images[id];
-            TrackImage(id);
-            for(uint32_t slice=0;slice<count;++slice)
-                m_blit_helper.MaterializeColorMetadata(image,view.base_level,image_first+slice,
-                    native+slice_size*slice,static_cast<uint32_t>(slice_size/4),mask,colors);
-            // No alternate image owner exists. A no-clear dispatch leaves image
-            // contents untouched; conservatively retaining GPU ownership is valid.
-            CommitGpuWrite(image);
+            {
+                std::scoped_lock lock{m_lock};
+                auto& image=m_slot_images[id];
+                TrackImage(id);
+                for(uint32_t slice=0;slice<count;++slice)
+                    m_blit_helper.MaterializeColorMetadata(image,view.format,view.base_level,image_first+slice,
+                        native+slice_size*slice,static_cast<uint32_t>(slice_size/4),mask,colors);
+                CommitGpuWrite(image);
+            }
+            m_buffer_cache.NoteGpuColorMetadataResolved(read_address,read_bytes,slice_size,static_cast<uint8_t>(mask));
             static thread_local uint64_t hits=0;
             const auto n=++hits;
             if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
-                "[UFC6_COLOR_GPU] count={} bytes={} slices={} format={} mask=0x{:x}\n",
-                n,read_bytes,count,static_cast<uint32_t>(view.format),mask));
+                "[UFC6_COLOR_GPU] attachment_count={} bytes={} slices={} format={} mask=0x{:x} facts=0x{:x}\n",
+                n,read_bytes,count,static_cast<uint32_t>(view.format),mask,facts));
             return;
         }
         static thread_local uint64_t misses=0;
         const auto n=++misses;
-        if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
-            "[UFC6_COLOR_GPU] fallback={} count={} bytes={} format={}\n",
-            eligible?"metadata_owner":"image_or_format",n,read_bytes,static_cast<uint32_t>(view.format)));
+        if(n<=16 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+            "[UFC6_COLOR_GPU] fallback={} count={} bytes={} format={} facts=0x{:x}\n",
+            refusal?refusal:"metadata_owner",n,read_bytes,static_cast<uint32_t>(view.format),facts));
     }
 	// Finish native metadata writes before reading backing bytes. This can submit the scheduler,
 	// so discovery runs before final draw uploads and never holds the texture lock across it.
-	if (m_buffer_cache.IsRegionGpuModified(read_address, read_bytes)) {
+	if (ufc ? gpu_metadata_dirty : m_buffer_cache.IsRegionGpuModified(read_address, read_bytes)) {
 		const Common::PerfStats::ScopedWaitSite site(Common::PerfStats::Wait::SemMetadata);
 		m_buffer_cache.ReadMemory(read_address, read_bytes, false);
 	}
@@ -4197,7 +4223,7 @@ void TextureCache::RunGarbageCollector() {
 						m_evict_written = true;
 					}
 					Log::WriteToConsoleAndLog(fmt::format(
-					    "DS written image reclaim: enabled={} (cold/downloadable only)\\n",
+					    "DS written image reclaim: enabled={} (cold/downloadable only)\n",
 					    m_evict_written ? 1 : 0));
 				}
 			}
@@ -4525,7 +4551,7 @@ bool TextureCache::EvictForAllocation(ImageId keep, bool reclaim_recent_cpu_back
 			if (reported.fetch_add(1, std::memory_order_relaxed) < 32u) {
 				Log::WriteToConsoleAndLog(fmt::format(
 				    "[WOL_GPU_CHUNKED_EVICT] completed={} windows={} "
-				    "guest={}MiB live={}MiB budget={}MiB\\n",
+				    "guest={}MiB live={}MiB budget={}MiB\n",
 				    complete ? 1 : 0, windows, bytes_to_free / GpuBudget::MiB,
 				    m_graphics.GetLiveDeviceMemory() / GpuBudget::MiB,
 				    m_graphics.MemoryBudget() / GpuBudget::MiB));

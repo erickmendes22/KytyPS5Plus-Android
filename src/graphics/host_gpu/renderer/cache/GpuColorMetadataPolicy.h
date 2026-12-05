@@ -5,9 +5,17 @@
 #include <span>
 
 namespace Libs::Graphics::GpuColorMetadataPolicy {
+// A previously-created back thread is not an active recorder. The inline
+// front owns renderer state after drain, even with the automatic pipeline on.
+inline constexpr bool SerialOwner(bool gpu_thread,bool on_back,bool back_created,bool back_idle) {
+    return gpu_thread && !on_back && (!back_created || back_idle);
+}
 inline constexpr std::array<uint8_t,6> Codes{0,0x10,0x20,0x40,0x80,0xc0};
 // CPU reference for gpu_metadata_scan.comp: the real GPU output is conditional
 // on every word matching its first byte and the host decoder accepting that code.
+inline constexpr std::array<uint32_t,4> ClearDraw(uint32_t index) {
+    return index<Codes.size()?std::array<uint32_t,4>{3,1,0,0}:std::array<uint32_t,4>{};
+}
 inline uint32_t Scan(std::span<const uint32_t> words,uint32_t mask) {
     if(words.empty())return 6;
     const auto first=words.front();

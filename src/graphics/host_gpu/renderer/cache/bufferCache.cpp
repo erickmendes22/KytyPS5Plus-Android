@@ -9,6 +9,7 @@
 #include "graphics/host_gpu/renderer/demonsDominantGeometry.h"
 #include "graphics/host_gpu/renderer/cache/bufferUploadPolicy.h"
 #include "graphics/host_gpu/renderer/cache/bufferCache.h"
+#include "graphics/host_gpu/renderer/cache/GpuColorMetadataPolicy.h"
 #include "graphics/host_gpu/renderer/cache/streamDefaults.h"
 #include "graphics/host_gpu/renderer/uploadStats.h"
 #include "graphics/host_gpu/renderer/gpuPipeline.h"
@@ -77,6 +78,11 @@ bool UfcColorProofEnabled() {
         return v && std::strcmp(v,"1")==0;
     }();
     return enabled;
+}
+bool UfcMetadataSerialOwner() {
+    const auto* back=GpuPipeline::BackIfCreated();
+    return GpuColorMetadataPolicy::SerialOwner(GuestGpu::IsGpuThread(),GpuPipeline::OnBack(),
+        back!=nullptr,!back||back->Idle());
 }
 bool HotSamplerWitnessEnabled() {
     static const bool enabled=[] {
@@ -321,6 +327,8 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			    total_size += Common::AlignUp(end - start, 64);
 		    });
 		    {
+                m_exact_producer_reads.InvalidateWholeProof(address,bytes);
+                if(m_color_metadata_fills.active)m_color_metadata_fills.Invalidate(address,bytes);
 			    const std::unique_lock lock(m_gpu_modified_mutex);
 			    m_gpu_modified_ranges.Subtract(address, bytes);
 		    }
@@ -625,6 +633,7 @@ void BufferCache::RetagShaderWrite(uint64_t vaddr, uint64_t size, uint64_t prepa
 	    !GuestRange {vaddr, size}.Valid()) return;
 	// The producer's range was already marked GPU-written during binding.
 	// Only update its final command tick; do not expand protected/dirty bytes.
+    m_exact_producer_reads.InvalidateWholeProof(vaddr,size);
 	StampPendingWrites();
 	SetWriteTick(vaddr, vaddr + size, m_scheduler.CurrentTick());
 	if (m_readback_lead_enabled) NoteReadbackLeadWrite(vaddr, size);
@@ -1150,12 +1159,17 @@ uint64_t BufferCache::PrepareGuestRead(uint64_t vaddr, uint64_t size) {
 	return writer;
 }
 
+bool BufferCache::CanResolveGpuColorMetadata() {
+    return UfcColorProofEnabled() && UfcMetadataSerialOwner() && m_scheduler.Active() && !m_scheduler.Current().IsInvalid();
+}
 vk::DeviceAddress BufferCache::AcquireGpuColorMetadata(uint64_t guest,uint64_t bytes) {
     uint64_t address=0;
-    if(!UfcColorProofEnabled() || !m_scheduler.Active() || m_scheduler.Current().IsInvalid() ||
+    if(!UfcColorProofEnabled() || !UfcMetadataSerialOwner() || !m_scheduler.Active() || m_scheduler.Current().IsInvalid() ||
        !bytes || (bytes&3u) || !Kernel::AddressFold::FoldSpan(guest,bytes,&address) ||
-       !CanPreserveDeferredBuffer(guest,bytes) || !LibKernel::Memory::IsMappedRange(address,bytes) ||
-       m_scheduler.HasOutstandingPriorityOperations() || !IsRegionGpuModified(address,bytes))return 0;
+       !GuestRange{address,bytes}.Valid() || !LibKernel::Memory::IsMappedRange(address,bytes) ||
+       HasPendingBackingPublication(address,bytes) || IsRegionCpuModified(address,bytes) ||
+       m_texture_cache.HasCachedImageOverlap(address,bytes) ||
+       m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) || !IsRegionGpuModified(address,bytes))return 0;
     const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
     if(!id || !*id || IsBufferInvalid(*id))return 0;
     auto& owner=m_slot_buffers[*id];
@@ -1166,9 +1180,48 @@ vk::DeviceAddress BufferCache::AcquireGpuColorMetadata(uint64_t guest,uint64_t b
     auto [buffer,offset]=ObtainBuffer(address,bytes,true,false,*id);
     return buffer->BufferDeviceAddress()+offset;
 }
+bool BufferCache::ColorMetadataNeedsReadback(uint64_t guest,uint64_t bytes) {
+    if(!IsRegionGpuModified(guest,bytes))return false;
+    uint64_t address=0;
+    if(!UfcMetadataSerialOwner() || !Kernel::AddressFold::FoldSpan(guest,bytes,&address) ||
+       !GuestRange{address,bytes}.Valid())return true;
+    // Page ownership alone does not imply that these metadata bytes were written.
+    return HasGpuDirtyBytes(address,bytes) || HasPendingBackingPublication(address,bytes) ||
+        m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) ||
+        m_texture_cache.HasCachedImageOverlap(address,bytes);
+}
+bool BufferCache::IsGpuColorMetadataResolved(uint64_t guest,uint64_t bytes,uint64_t slice_bytes,uint8_t mask) {
+    uint64_t address=0;
+    if(!m_color_metadata_fills.active || !UfcColorProofEnabled() || !UfcMetadataSerialOwner() ||
+       !Kernel::AddressFold::FoldSpan(guest,bytes,&address) || !GuestRange{address,bytes}.Valid() ||
+       !LibKernel::Memory::IsMappedRange(address,bytes) || HasPendingBackingPublication(address,bytes) ||
+       IsRegionCpuModified(address,bytes) || m_texture_cache.HasCachedImageOverlap(address,bytes) ||
+       m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) || !IsRegionGpuModified(address,bytes))return false;
+    const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
+    if(!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(address,bytes))return false;
+    ExactSmallProducer::MappingStamp stamp{};
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping))return false;
+    const auto* r=m_color_metadata_fills.FindResolved(address,bytes,slice_bytes,mask,stamp.backing,stamp.virtual_mapping,m_unregister_epoch);
+    // A newer write invalidates the record. Keep exact coverage checks for
+    // live writes; completed writers may have been pruned, but never reuse
+    // after the dirty bytes have been published or the owner changed.
+    if(!r)return false;
+    if(HasExactProducerWriter(address,bytes,r->tick))return true;
+    if(r->tick>m_scheduler.GetMasterSemaphore().KnownGpuTick())return false;
+    const std::shared_lock lock(m_gpu_modified_mutex);
+    return m_gpu_modified_ranges.Contains(address,bytes);
+}
+void BufferCache::NoteGpuColorMetadataResolved(uint64_t guest,uint64_t bytes,uint64_t slice_bytes,uint8_t mask) {
+    uint64_t address=0;
+    if(!UfcColorProofEnabled() || !UfcMetadataSerialOwner() || !Kernel::AddressFold::FoldSpan(guest,bytes,&address))return;
+    ExactSmallProducer::MappingStamp stamp{};
+    const auto tick=m_scheduler.CurrentTick();
+    if(LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) &&
+       HasExactProducerWriter(address,bytes,tick))
+        m_color_metadata_fills.RecordResolved(address,bytes,slice_bytes,mask,tick,stamp.backing,stamp.virtual_mapping,m_unregister_epoch);
+}
 bool BufferCache::TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, uint8_t& code) {
-    if (!m_color_metadata_fills.active || !UfcColorProofEnabled() || !GuestGpu::IsGpuThread() ||
-        GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr || !m_scheduler.Active() ||
+    if (!m_color_metadata_fills.active || !UfcColorProofEnabled() || !UfcMetadataSerialOwner() || !m_scheduler.Active() ||
         m_scheduler.Current().IsInvalid() || !bytes || bytes>UINT64_MAX-address) return false;
     address=Kernel::AddressFold::Fold(address);
     if (!GuestRange{address,bytes}.Valid()) return false;
@@ -1408,7 +1461,7 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
             return true;
         }
     }
-    if(m_matrix_input_proofs.Active() && upload_eligible() &&
+    if(bytes==3184 && m_matrix_input_proofs.Active() && upload_eligible() &&
        LibKernel::Memory::GetShaderResourceMappingStamp(upload_stamp.backing,upload_stamp.virt)) {
         std::array<uint32_t,ExactSmallProducer::MaxWords> native{};
         if(m_matrix_input_proofs.Read(&owner,address,upload_stamp,std::span(native).first(output.size())) &&
@@ -1431,7 +1484,7 @@ bool BufferCache::CopyExactProducerInput(uint64_t address,uint64_t bytes,
            upload_after==upload_stamp)
             m_native_input_proofs.Upload(&owner,address,std::span<const uint8_t>(
                 reinterpret_cast<const uint8_t*>(output.data()),static_cast<size_t>(bytes)));
-        if(m_matrix_input_proofs.Active() &&
+        if(bytes==3184 && m_matrix_input_proofs.Active() &&
            LibKernel::Memory::GetShaderResourceMappingStamp(upload_after.backing,upload_after.virt))
             m_matrix_input_proofs.Upload(&owner,address,std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(output.data()),static_cast<uint64_t>(bytes)));
         return true;
@@ -1566,8 +1619,10 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
     // already-proven dispatch path or arbitrary guest fault reads.
     auto* record=m_exact_producer_reads.Find(address,4);
     const bool recorded_matrix=record && record->recorded_matrix_copy;
+    const bool hot_dispatch=record && ExactSmallProducer::MayReadHotDispatchSrt(shader,opcode,address,bytes,
+        record->destination.address,record->destination.bytes,record->proof.period);
     const bool generic = DemonsSrtHot::Enabled() &&
-        (ordinary_matrix_run || ExactSmallProducer::MayReadOrdinary(opcode, bytes,
+        (hot_dispatch || ordinary_matrix_run || ExactSmallProducer::MayReadOrdinary(opcode, bytes,
             recorded_matrix || DemonsSrtHot::WorthTryingScalarProof(shader, address)));
     if(!legacy&&!generic)return false;
     if(!record || bytes>record->destination.bytes-(address-record->destination.address) ||
@@ -1584,22 +1639,46 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
     };
     ExactSmallProducer::MappingStamp mapping{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) ||
-       !(record->mapping==mapping) || !LibKernel::Memory::IsMappedRange(address,bytes))
-        return refuse("mapping_or_owner_epoch");
-    if(m_scheduler.HasOutstandingPriorityBackingWrite(address, bytes) || HasPendingBackingPublication(address,bytes) ||
-       IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes) ||
-       m_texture_cache.HasCachedImageOverlap(address,bytes))
-        return refuse("ownership_or_writer");
-    if (!HasExactProducerWriter(address, bytes, record->writer))
-        return refuse("ownership_or_writer");
-    const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
-    if(!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(address,bytes))
-        return refuse("native_owner");
+       !(record->mapping==mapping))return refuse("mapping_or_owner_epoch");
+    // #962 checked mapping, image lookup, page owner and the writer interval
+    // for millions of DWORDs of the very same recorded transfer. Reuse a
+    // whole-range proof only in the current serial tick, with all per-read
+    // CPU/priority/publication checks intact.
+    const auto tick=m_scheduler.CurrentTick();
+    const auto image_epoch=m_texture_cache.ImageRegistrationEpoch();
+    const bool reuse=recorded_matrix && record->whole_proof_tick==tick &&
+        record->whole_proof_image_epoch==image_epoch;
+    if(m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) || HasPendingBackingPublication(address,bytes) ||
+       IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes))return refuse("ownership_or_writer");
+    if(!reuse) {
+        if(!LibKernel::Memory::IsMappedRange(address,bytes))return refuse("mapping_or_owner_epoch");
+        if(m_texture_cache.HasCachedImageOverlap(address,bytes) || !HasExactProducerWriter(address,bytes,record->writer))
+            return refuse("ownership_or_writer");
+        const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
+        if(!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(address,bytes))
+            return refuse("native_owner");
+        if(recorded_matrix) {
+            const auto a=record->destination.address,n=record->destination.bytes;
+            if(LibKernel::Memory::IsMappedRange(a,n) && m_slot_buffers[*id].IsInBounds(a,n) &&
+               !m_scheduler.HasOutstandingPriorityBackingWrite(a,n) && !HasPendingBackingPublication(a,n) &&
+               !IsRegionCpuModified(a,n) && IsRegionGpuModified(a,n) &&
+               !m_texture_cache.HasCachedImageOverlap(a,n) && HasExactProducerWriter(a,n,record->writer) &&
+               image_epoch==m_texture_cache.ImageRegistrationEpoch()) {
+                record->whole_proof_tick=tick;record->whole_proof_image_epoch=image_epoch;
+            }
+        }
+    }
     std::array<uint32_t,ExactSmallProducer::MaxOrdinaryRunWords> values{};
     if(!(generic ? m_exact_producer_reads.ReadRange(*record,address,std::span(values).first(bytes/4))
                   : m_exact_producer_reads.Read(*record,shader,address,std::span(values).first(bytes/4))))
         return refuse("arithmetic");
     std::memcpy(data,values.data(),bytes);
+    if(hot_dispatch) {
+        static thread_local uint64_t hits=0;
+        const auto n=++hits;
+        if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_HOT16_EXACT] count={} writer={} current={}\n",n,record->writer,tick));
+    }
     if(ordinary_matrix_run && bytes>4) {
         static thread_local uint64_t runs=0;
         const auto n=++runs;
@@ -1952,7 +2031,7 @@ bool BufferCache::CanCaptureCurrentMatrixLeaf(uint64_t guest) {
     const auto shader=Common::PerfStats::CurrentTraceShader();
     const auto opcode=Common::PerfStats::CurrentPm4Opcode();
     if(!DemonsSrtHot::Enabled() || !NativeSrtWordSource(guest,address) ||
-       !DemonsSrtHot::SharedMatrixLeaf(shader,opcode,address))return false;
+       !DemonsSrtHot::SharedProducerLeaf(shader,opcode,address))return false;
     const auto tick=m_scheduler.CurrentTick();
     const auto writer=WriterTick(address,address+4);
     // Preserve the #946 open-writer witness even if its CPU input refused.
@@ -1962,9 +2041,12 @@ bool BufferCache::CanCaptureCurrentMatrixLeaf(uint64_t guest) {
     // its live mapping, and exact current byte ownership. The materializer
     // still admits only GPU-only leaves proved by the SSA walk.
     const auto* record=m_exact_producer_reads.Find(address,4);
-    if(!record || !writer || writer>tick || record->writer!=writer ||
-       record->destination.address!=DemonsSrtHot::MatrixBegin ||
-       record->destination.bytes!=DemonsSrtHot::MatrixBytes)return false;
+    if(!record || !writer || writer>tick || record->writer!=writer)return false;
+    const bool sampler=DemonsSrtHot::HotSamplerLeaf(shader,opcode,address);
+    if(sampler ? (record->destination.address!=ExactSmallProducer::HotDispatchSrtTable ||
+                  record->destination.bytes!=720 || record->proof.period!=180) :
+                 (record->destination.address!=DemonsSrtHot::MatrixBegin ||
+                  record->destination.bytes!=DemonsSrtHot::MatrixBytes))return false;
     ExactSmallProducer::MappingStamp mapping{};
     return LibKernel::Memory::GetShaderResourceMappingStamp(mapping.backing,mapping.virtual_mapping) &&
         record->mapping==mapping && HasExactProducerWriter(address,4,writer);
@@ -2751,8 +2833,7 @@ void BufferCache::FillBuffer(uint64_t vaddr, uint64_t size, uint32_t value, bool
 	auto [dst, dst_offset] = ObtainBuffer(vaddr, size, true, true);
 	dst->Fill(dst_offset, size, value);
     // A real recorded uniform GPU fill, not an assumed clear or stale backing.
-    if (UfcColorProofEnabled() && GuestGpu::IsGpuThread() && !GpuPipeline::Enabled() &&
-        GpuPipeline::BackIfCreated()==nullptr && m_texture_cache.IsColorMetadataRange(vaddr,size)) {
+    if (UfcColorProofEnabled() && UfcMetadataSerialOwner() && m_texture_cache.IsColorMetadataRange(vaddr,size)) {
         ExactSmallProducer::MappingStamp stamp{};
         if (LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) && stamp.Valid())
             m_color_metadata_fills.RecordFill(vaddr,size,value,m_scheduler.CurrentTick(),stamp.backing,
@@ -3387,6 +3468,7 @@ void BufferCache::PollRtHalfCheck() {
 }
 
 void BufferCache::PrepareBdaWrites() {
+    m_exact_producer_reads.InvalidateWholeProof(0,0);
     m_color_metadata_fills.Invalidate(0,0);
     if(m_native_input_proofs.Active())m_native_input_proofs.Invalidate(0,0);
     if(m_matrix_input_proofs.Active())m_matrix_input_proofs.Invalidate(0,0);

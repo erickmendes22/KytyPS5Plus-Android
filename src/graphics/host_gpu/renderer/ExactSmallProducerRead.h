@@ -24,6 +24,16 @@ constexpr bool MayReadOrdinary(uint32_t opcode, uint64_t bytes, bool slow_scalar
     return (bytes == 16 || slow_scalar) &&
         (opcode == 0x15u || opcode == 0x25u || opcode == 0x2du || opcode == 0x35u || opcode == 0x38u);
 }
+// #962: a genuine 0x16 shader-SRT scalar, not the indirect dispatch argument.
+inline constexpr uint64_t HotDispatchSrtShader=0xb0667a3457482156ull;
+inline constexpr uint64_t HotDispatchSrtTable=0x20ed7fcb0ull;
+inline constexpr uint64_t HotDispatchSrtAddress=HotDispatchSrtTable+192;
+constexpr bool MayReadHotDispatchSrt(uint64_t shader,uint32_t opcode,uint64_t address,uint64_t bytes,
+    uint64_t table,uint64_t table_bytes,uint32_t period) {
+    return shader==HotDispatchSrtShader && opcode==0x16u && address==HotDispatchSrtAddress &&
+        bytes==4 && table==HotDispatchSrtTable && table_bytes==720 && period==180 &&
+        ExactModuloCertificate::Lookup(180).Certifies(48);
+}
 // Guest ISA: lighting loads a sampler at +0xc0; compositor loads samplers
 // at +0xa0 and +0xc0. They are NOT ordinary native SRT leaves.
 constexpr bool SamplerSpan(uint64_t hash, uint64_t offset, uint64_t bytes) {
@@ -104,6 +114,9 @@ struct ReadRecord {
     SourceAvailability source_availability{};
     uint32_t successful_reads=0;
     bool recorded_matrix_copy=false;
+    // Whole-table validation is reusable only in the same recorder tick and
+    // image topology. A partial readback drops it without dropping the record.
+    uint64_t whole_proof_tick=0,whole_proof_image_epoch=0;
     // Keyed by the descriptor's actual first DWORD. No fixed 180-word/offset restriction.
     std::map<uint32_t, ProducerSamplerDomain::Samplers> sampler_mirrors;
     [[nodiscard]] bool CoversSampler(uint64_t address) const {
@@ -172,6 +185,13 @@ public:
             r.writer=0;--m_active;
         }
     }
+    void InvalidateWholeProof(uint64_t address,uint64_t bytes) {
+        if(!Active())return;
+        for(auto& r:m_entries)if(r.writer && r.whole_proof_tick &&
+            (!bytes || bytes>UINT64_MAX-address ||
+             (address<r.destination.address+r.destination.bytes && r.destination.address<address+bytes)))
+            r.whole_proof_tick=0;
+    }
     bool Arm(const Shape& shape,std::span<const uint32_t> source,
              std::span<const uint32_t> params,MappingStamp mapping,uint64_t writer,uint64_t unregister_epoch,
              const SourceAvailability& availability = {},bool recorded_matrix_copy=false) {
@@ -194,6 +214,7 @@ public:
         ++m_active;
         r.destination=shape.destination;r.mapping=mapping;r.writer=writer;r.unregister_epoch=unregister_epoch;
         r.proof=proof;r.successful_reads=0;r.source_availability=availability;r.recorded_matrix_copy=recorded_matrix_copy;
+        r.whole_proof_tick=0;r.whole_proof_image_epoch=0;
         std::copy(source.begin(),source.end(),r.source.begin());
         // Only materialize mirrors for actually consumed S# descriptors.
         r.sampler_mirrors.clear();
@@ -213,6 +234,14 @@ public:
            output.size_bytes()>record.destination.bytes-(address-record.destination.address))return false;
         // One ownership proof for a consecutive run, but exactly the same
         // per-DWORD arithmetic certificate. No partial result on refusal.
+        if(record.recorded_matrix_copy) {
+            // These are the exact bytes already recorded via updateBuffer.
+            // No reciprocal envelope evaluation or temporary per word.
+            const auto first=(address-record.destination.address)/4;
+            std::copy_n(record.source.begin()+first,output.size(),output.begin());
+            if(record.successful_reads!=UINT32_MAX)++record.successful_reads;
+            return true;
+        }
         std::array<uint32_t,MaxOrdinaryRunWords> values{};
         for(size_t i=0;i<output.size();++i)
             if(!record.Word(address+4*i,values[i]))return false;

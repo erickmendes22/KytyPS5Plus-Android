@@ -45,7 +45,7 @@ void main() {
     memoryBarrierBuffer();
     barrier();
     if(lane==0u) {
-        r.groups=clear?uvec4((p.width+7u)/8u,(p.height+7u)/8u,1u,0u):uvec4(0u);
+        r.groups=clear?uvec4(3u,1u,0u,0u):uvec4(0u);
         if(clear)r.color=p.colors[selected];
     }
     if(clear)for(uint i=lane;i<p.words;i+=64u)m.words[i]=0xffffffffu;
