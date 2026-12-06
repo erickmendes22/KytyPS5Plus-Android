@@ -68,10 +68,21 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.KYTY_KEYSTORE_B64 }}
           MIGRATION_KEYSTORE_B64: ${{ secrets.KYTY_MIGRATION_KEYSTORE_B64 }}
+          SIGNING_BUNDLE: ${{ secrets.KYTY_MIGRATION_SIGNING_BUNDLE }}
         run: |
           set -euo pipefail
           umask 077
-          if [ -n "$KYTY_MIGRATION_SIGNER_SHA256" ]; then
+          if [ -n "$SIGNING_BUNDLE" ]; then
+            # The owner provides one secret from the private migration bundle.
+            # The public pin is fixed; the bundle cannot silently choose a different identity.
+            pin=6580d74a358341ca3bc739fd1c6eb6524b702324f24ad35293e01ecc6c24417d
+            bundle_fp=$(printf '%s' "$SIGNING_BUNDLE" | jq -er '.sha256')
+            [ "$bundle_fp" = "$pin" ] || { echo "::error::Migration signing bundle fingerprint mismatch"; exit 1; }
+            [ -z "$KYTY_MIGRATION_SIGNER_SHA256" ] || [ "$KYTY_MIGRATION_SIGNER_SHA256" = "$pin" ] || { echo "::error::Conflicting signer variable"; exit 1; }
+            KEYSTORE_B64=$(printf '%s' "$SIGNING_BUNDLE" | jq -er '.keystore_b64 | strings | select(length>0)')
+            echo "::add-mask::$KEYSTORE_B64"
+            echo "KYTY_MIGRATION_SIGNER_SHA256=$pin" >> "$GITHUB_ENV"
+          elif [ -n "$KYTY_MIGRATION_SIGNER_SHA256" ]; then
             [[ "$KYTY_MIGRATION_SIGNER_SHA256" =~ ^[a-f0-9]{64}$ ]] || { echo "::error::Invalid configured signing fingerprint"; exit 1; }
             : "${MIGRATION_KEYSTORE_B64:?Missing permanent migration signing secret}"
             KEYSTORE_B64="$MIGRATION_KEYSTORE_B64"
@@ -108,10 +119,19 @@ jobs:
           MIGRATION_STORE_PASSWORD: ${{ secrets.KYTY_MIGRATION_KEYSTORE_PASSWORD }}
           MIGRATION_ALIAS: ${{ secrets.KYTY_MIGRATION_KEY_ALIAS }}
           MIGRATION_KEY_PASSWORD: ${{ secrets.KYTY_MIGRATION_KEY_PASSWORD }}
+          SIGNING_BUNDLE: ${{ secrets.KYTY_MIGRATION_SIGNING_BUNDLE }}
         run: |
           set -euo pipefail
           : "${KYTY_KEYSTORE_FILE:?Missing stable release keystore}"
-          if [ -n "$KYTY_MIGRATION_SIGNER_SHA256" ]; then
+          if [ -n "$SIGNING_BUNDLE" ]; then
+            [ "$KYTY_MIGRATION_SIGNER_SHA256" = "6580d74a358341ca3bc739fd1c6eb6524b702324f24ad35293e01ecc6c24417d" ] || { echo "::error::Missing migration certificate pin"; exit 1; }
+            KYTY_KEYSTORE_PASSWORD=$(printf '%s' "$SIGNING_BUNDLE" | jq -er '.password')
+            KYTY_KEY_ALIAS=$(printf '%s' "$SIGNING_BUNDLE" | jq -er '.alias')
+            [[ "$KYTY_KEYSTORE_PASSWORD" =~ ^[0-9a-f]{64}$ ]] && [ "$KYTY_KEY_ALIAS" = kyty-plus-v2 ] || { echo "::error::Invalid signing bundle"; exit 1; }
+            echo "::add-mask::$KYTY_KEYSTORE_PASSWORD"
+            export KYTY_KEYSTORE_PASSWORD KYTY_KEY_ALIAS
+            export KYTY_KEY_PASSWORD="$KYTY_KEYSTORE_PASSWORD"
+          elif [ -n "$KYTY_MIGRATION_SIGNER_SHA256" ]; then
             export KYTY_KEYSTORE_PASSWORD="${MIGRATION_STORE_PASSWORD:?Missing migration store password}"
             export KYTY_KEY_ALIAS="${MIGRATION_ALIAS:?Missing migration alias}"
             export KYTY_KEY_PASSWORD="${MIGRATION_KEY_PASSWORD:?Missing migration key password}"
@@ -311,9 +331,18 @@ jobs:
           MIGRATION_STORE_PASSWORD: ${{ secrets.KYTY_MIGRATION_KEYSTORE_PASSWORD }}
           MIGRATION_ALIAS: ${{ secrets.KYTY_MIGRATION_KEY_ALIAS }}
           MIGRATION_KEY_PASSWORD: ${{ secrets.KYTY_MIGRATION_KEY_PASSWORD }}
+          SIGNING_BUNDLE: ${{ secrets.KYTY_MIGRATION_SIGNING_BUNDLE }}
         run: |
           set -euo pipefail
-          if [ -n "$KYTY_MIGRATION_SIGNER_SHA256" ]; then
+          if [ -n "$SIGNING_BUNDLE" ]; then
+            [ "$KYTY_MIGRATION_SIGNER_SHA256" = "6580d74a358341ca3bc739fd1c6eb6524b702324f24ad35293e01ecc6c24417d" ] || { echo "::error::Missing migration certificate pin"; exit 1; }
+            KYTY_KEYSTORE_PASSWORD=$(printf '%s' "$SIGNING_BUNDLE" | jq -er '.password')
+            KYTY_KEY_ALIAS=$(printf '%s' "$SIGNING_BUNDLE" | jq -er '.alias')
+            [[ "$KYTY_KEYSTORE_PASSWORD" =~ ^[0-9a-f]{64}$ ]] && [ "$KYTY_KEY_ALIAS" = kyty-plus-v2 ] || { echo "::error::Invalid signing bundle"; exit 1; }
+            echo "::add-mask::$KYTY_KEYSTORE_PASSWORD"
+            export KYTY_KEYSTORE_PASSWORD KYTY_KEY_ALIAS
+            export KYTY_KEY_PASSWORD="$KYTY_KEYSTORE_PASSWORD"
+          elif [ -n "$KYTY_MIGRATION_SIGNER_SHA256" ]; then
             export KYTY_KEYSTORE_PASSWORD="${MIGRATION_STORE_PASSWORD:?Missing migration store password}"
             export KYTY_KEY_ALIAS="${MIGRATION_ALIAS:?Missing migration alias}"
             export KYTY_KEY_PASSWORD="${MIGRATION_KEY_PASSWORD:?Missing migration key password}"
@@ -399,10 +428,21 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.KYTY_KEYSTORE_B64 }}
           MIGRATION_KEYSTORE_B64: ${{ secrets.KYTY_MIGRATION_KEYSTORE_B64 }}
+          SIGNING_BUNDLE: ${{ secrets.KYTY_MIGRATION_SIGNING_BUNDLE }}
         run: |
           set -euo pipefail
           umask 077
-          if [ -n "$KYTY_MIGRATION_SIGNER_SHA256" ]; then
+          if [ -n "$SIGNING_BUNDLE" ]; then
+            # The owner provides one secret from the private migration bundle.
+            # The public pin is fixed; the bundle cannot silently choose a different identity.
+            pin=6580d74a358341ca3bc739fd1c6eb6524b702324f24ad35293e01ecc6c24417d
+            bundle_fp=$(printf '%s' "$SIGNING_BUNDLE" | jq -er '.sha256')
+            [ "$bundle_fp" = "$pin" ] || { echo "::error::Migration signing bundle fingerprint mismatch"; exit 1; }
+            [ -z "$KYTY_MIGRATION_SIGNER_SHA256" ] || [ "$KYTY_MIGRATION_SIGNER_SHA256" = "$pin" ] || { echo "::error::Conflicting signer variable"; exit 1; }
+            KEYSTORE_B64=$(printf '%s' "$SIGNING_BUNDLE" | jq -er '.keystore_b64 | strings | select(length>0)')
+            echo "::add-mask::$KEYSTORE_B64"
+            echo "KYTY_MIGRATION_SIGNER_SHA256=$pin" >> "$GITHUB_ENV"
+          elif [ -n "$KYTY_MIGRATION_SIGNER_SHA256" ]; then
             [[ "$KYTY_MIGRATION_SIGNER_SHA256" =~ ^[a-f0-9]{64}$ ]] || { echo "::error::Invalid configured signing fingerprint"; exit 1; }
             : "${MIGRATION_KEYSTORE_B64:?Missing permanent migration signing secret}"
             KEYSTORE_B64="$MIGRATION_KEYSTORE_B64"
@@ -439,10 +479,19 @@ jobs:
           MIGRATION_STORE_PASSWORD: ${{ secrets.KYTY_MIGRATION_KEYSTORE_PASSWORD }}
           MIGRATION_ALIAS: ${{ secrets.KYTY_MIGRATION_KEY_ALIAS }}
           MIGRATION_KEY_PASSWORD: ${{ secrets.KYTY_MIGRATION_KEY_PASSWORD }}
+          SIGNING_BUNDLE: ${{ secrets.KYTY_MIGRATION_SIGNING_BUNDLE }}
         run: |
           set -euo pipefail
           : "${KYTY_KEYSTORE_FILE:?Missing stable release keystore}"
-          if [ -n "$KYTY_MIGRATION_SIGNER_SHA256" ]; then
+          if [ -n "$SIGNING_BUNDLE" ]; then
+            [ "$KYTY_MIGRATION_SIGNER_SHA256" = "6580d74a358341ca3bc739fd1c6eb6524b702324f24ad35293e01ecc6c24417d" ] || { echo "::error::Missing migration certificate pin"; exit 1; }
+            KYTY_KEYSTORE_PASSWORD=$(printf '%s' "$SIGNING_BUNDLE" | jq -er '.password')
+            KYTY_KEY_ALIAS=$(printf '%s' "$SIGNING_BUNDLE" | jq -er '.alias')
+            [[ "$KYTY_KEYSTORE_PASSWORD" =~ ^[0-9a-f]{64}$ ]] && [ "$KYTY_KEY_ALIAS" = kyty-plus-v2 ] || { echo "::error::Invalid signing bundle"; exit 1; }
+            echo "::add-mask::$KYTY_KEYSTORE_PASSWORD"
+            export KYTY_KEYSTORE_PASSWORD KYTY_KEY_ALIAS
+            export KYTY_KEY_PASSWORD="$KYTY_KEYSTORE_PASSWORD"
+          elif [ -n "$KYTY_MIGRATION_SIGNER_SHA256" ]; then
             export KYTY_KEYSTORE_PASSWORD="${MIGRATION_STORE_PASSWORD:?Missing migration store password}"
             export KYTY_KEY_ALIAS="${MIGRATION_ALIAS:?Missing migration alias}"
             export KYTY_KEY_PASSWORD="${MIGRATION_KEY_PASSWORD:?Missing migration key password}"
