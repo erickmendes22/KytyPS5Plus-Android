@@ -1320,7 +1320,7 @@ SrtWalker::SrtWalker(const ResourcePlan& program, ResourcePlan::Scratch& scratch
     : m_program(program), m_scratch(scratch), m_runtime(runtime), m_clean_evaluator(clean_evaluator),
       m_session(this),
       m_read_policy(clean_evaluator != nullptr ? 2u : 0u), m_context(AcquireContext()),
-      m_arithmetic(runtime.read_clean_memory != nullptr && !program.srt_arithmetic.nodes.empty()
+      m_arithmetic((runtime.read_clean_memory != nullptr || runtime.serial_arithmetic) && !program.srt_arithmetic.nodes.empty()
                        ? &program.srt_arithmetic : nullptr),
       m_arithmetic_budget(clean_evaluator != nullptr ? clean_evaluator->m_arithmetic_budget
                                                    : &m_arithmetic_depth) {}

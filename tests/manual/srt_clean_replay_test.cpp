@@ -59,6 +59,16 @@ int main() {
         assert(Common::SrtArithmeticPolicy::ShouldPrepare(ds, ufc, exact) ==
                (enabled(ds) || (enabled(ufc) && enabled(exact))));
     }
+    for (auto ds : values) for (auto ufc : values) for (auto exact : values)
+        for (auto astro : values) for (auto option : values) {
+            auto enabled = [](const char* value) { return value && std::string_view(value) == "1"; };
+            assert(Common::SrtArithmeticPolicy::ShouldPrepare(ds, ufc, exact, astro, option) ==
+                   (enabled(ds) || (enabled(ufc) && enabled(exact)) ||
+                    (enabled(astro) && (!option || enabled(option)))));
+        }
+    for (bool local : {false, true}) for (unsigned hits=0; hits<=64; ++hits)
+        assert(Common::SrtArithmeticPolicy::ColdCooldown(local,hits) ==
+               (local && hits==0 ? 1024u : 128u));
     // Exercise the same ownership dispatch used by the production UFC reader.
     // Positive certificates are possible only for clean dirty/image/pending
     // state; a refused page must preserve exact subrange fallback.

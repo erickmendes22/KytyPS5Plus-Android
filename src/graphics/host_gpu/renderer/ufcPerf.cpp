@@ -103,7 +103,7 @@ static bool DetailedAttributionEnabled() {
 static bool DownloadAttributionEnabled() {
     // Keep continuous download attribution available in the reference A/B,
     // independently of the experimental scalar-readback optimization.
-    static const bool enabled = DetailedAttributionEnabled() || EnvEnabled("KYTY_DS_PERF") || AstroEnabled();
+    static const bool enabled = DetailedAttributionEnabled() || EnvEnabled("KYTY_DS_PERF") || AstroEnabled() || EnvEnabled("KYTY_UFC6_PERF");
     return enabled;
 }
 

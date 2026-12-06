@@ -3,6 +3,7 @@
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
 #include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 #include "graphics/host_gpu/renderer/ufcPerf.h"
+#include "common/srtArithmeticPolicy.h"
 #include "graphics/host_gpu/renderer/astroIndirectFallback.h"
 #include "graphics/host_gpu/renderer/MeasuredIndirectRead.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
@@ -1551,6 +1552,12 @@ struct PipelineCache::ProgramCache {
                 };
             }
 		}
+		static const bool astro_arithmetic = ::Common::SrtArithmeticPolicy::AstroSerial(
+		    std::getenv("KYTY_ASTRO_PERF"), std::getenv("KYTY_ASTRO_SRT_ARITHMETIC"));
+		runtime.serial_arithmetic = astro_arithmetic && GuestGpu::IsGpuThread() &&
+		    !GpuPipeline::Enabled() && GpuPipeline::BackIfCreated() == nullptr &&
+		    !WalkFan::t_prewalk && DemonsCausalMatrix::Mode() == DemonsCausalMatrix::Control &&
+		    !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled();
 		if (!runtime.read_clean_memory && Libs::LibKernel::Memory::UfcExactSrtSerial() &&
             !WalkFan::t_prewalk && !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled()) {
             runtime.local_exact_memo = true;

@@ -114,6 +114,8 @@ struct SrtRuntime {
     // Scoped 0x16 callback survives the ordinary-read capture wrapper.
     // No global extended-batch or fan-out switch is enabled.
     bool measured_indirect_runs = false;
+    // Immutable arithmetic only: original readers, no clean-memo or run authority.
+    bool serial_arithmetic = false;
 };
 
 // Every input one resource materialization took from outside its plan, in order: guest memory

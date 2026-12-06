@@ -1530,9 +1530,14 @@ bool TryReadExactMatrixRunBacking(uint64_t vaddr, void* data, uint64_t size) {
            !IsMappedRange(group.address,group.bytes))return Result::Refused;
         const uint8_t* exact=nullptr;
         if(ufc) {
-            if(buffers.HasGpuDirtyBytes(address,group.bytes)||
-               buffers.HasPendingBackingPublication(address,group.bytes)||
-               images.HasCachedImageOverlap(address,group.bytes)||
+            // Reuse the same negative page proof as the UFC scalar reader.
+            // A refused proof retains the exact subrange checks. Priority writes,
+            // mapping epochs and the locked comparator are still checked.
+            const bool proven=ProveSrtCleanPage(renderer,address,group.bytes,true);
+            if(!Graphics::SrtCleanOwnership(proven,
+                   [&]{return buffers.HasGpuDirtyBytes(address,group.bytes);},
+                   [&]{return buffers.HasPendingBackingPublication(address,group.bytes);},
+                   [&]{return images.HasCachedImageOverlap(address,group.bytes);}) ||
                renderer.GetCommandScheduler().HasOutstandingPriorityBackingWrite(address,group.bytes))
                 return Result::Refused;
         } else if(!ProveSrtCleanPage(renderer,address,group.bytes)) {

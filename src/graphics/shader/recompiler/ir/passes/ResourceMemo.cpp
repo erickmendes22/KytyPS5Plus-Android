@@ -1,5 +1,6 @@
 #include "graphics/shader/recompiler/ir/passes/ResourceMemo.h"
 #include "common/ufcPureSrtStats.h"
+#include "common/srtArithmeticPolicy.h"
 #include "graphics/shader/recompiler/ir/passes/ExactMemoKey.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMemoRebase.h"
 #include "graphics/host_gpu/renderer/demonsCausalMatrix.h"
@@ -474,7 +475,9 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		if (m_exact_attempts == 64) {
 			m_exact_admission.FinishWindow(true, m_exact_hits);
 			if (m_exact_hits < 16) {
-				m_exact_cooldown = 128;
+				// UFC cold plans with zero hits take the ordinary exact walk longer;
+				// periodically retry; never penalize a window with any useful entry.
+				m_exact_cooldown = ::Common::SrtArithmeticPolicy::ColdCooldown(local_exact, m_exact_hits);
 				if (m_exact_hits == 0) {
 					m_entries.clear(); m_index.clear(); m_hand = 0;
 					m_exact_admission.Reset();

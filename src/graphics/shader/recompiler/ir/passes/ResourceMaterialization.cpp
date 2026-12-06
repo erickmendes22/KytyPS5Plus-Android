@@ -1862,7 +1862,8 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 	// runtime walker still requires its clean-reader callback before replay.
 	static const bool exact_srt = ::Common::SrtArithmeticPolicy::ShouldPrepare(
 	    std::getenv("KYTY_DS_SRT_EXACT"), std::getenv("KYTY_UFC6_PERF"),
-	    std::getenv("KYTY_UFC6_EXACT_SRT"));
+	    std::getenv("KYTY_UFC6_EXACT_SRT"), std::getenv("KYTY_ASTRO_PERF"),
+	    std::getenv("KYTY_ASTRO_SRT_ARITHMETIC"));
 	if (exact_srt && DemonsCausalMatrix::Mode() == DemonsCausalMatrix::Control)
 		CompileSrtArithmeticProgram(plan);
 	return plan;

@@ -16,7 +16,7 @@ class AstroIndependentLightingPresetsTest {
         val active = GamePresets.activePerformancePresets(title, catalog.forTitle(title))
         val nonTiled = "astro_nontiled"
         val gi = "astro_disable_gi"
-        assertEquals(setOf(nonTiled, gi), active.map { it.id }.toSet())
+        assertEquals(setOf(nonTiled, gi, "astro_resolution_cap"), active.map { it.id }.toSet())
         val old = setOf("nonrt", "particle_screen_cull", "dof_optional")
         val original = JSONObject(File(root, "nonrt/launch/astro_nonrt.json").readText())
         for (ids in listOf(emptySet(), setOf(nonTiled), setOf(gi), setOf(nonTiled,gi))) {
@@ -45,5 +45,39 @@ class AstroIndependentLightingPresetsTest {
             assertEquals(gi in ids, "0x711d0b3" in mods)
         }
         assertEquals(1,original.getJSONArray("mods").length())
+    }
+
+    @Test fun resolutionCapIndependentAndDisjoint() {
+        val cap = "astro_resolution_cap"
+        val nonTiled = "astro_nontiled"
+        val gi = "astro_disable_gi"
+        val active = GamePresets.activePerformancePresets("PPSA21564", catalog.forTitle("PPSA21564"))
+        val preset = active.single { it.id == cap }
+        assertNull(preset.launch.renderScale)
+        assertTrue(preset.launch.env.isEmpty())
+        val patch = JSONObject(File(root, "$cap/launch/${preset.launch.gamePatch}").readText())
+        assertEquals("PPSA21564", patch.getString("id"))
+        assertEquals("01.007.000", patch.getString("version"))
+        val mods = patch.getJSONArray("mods")
+        assertEquals(1, mods.length())
+        val writes = mods.getJSONObject(0).getJSONArray("memory")
+        assertEquals(28, writes.length())
+        val occupied = mutableSetOf<Long>()
+        for (i in 0 until writes.length()) {
+            val entry = writes.getJSONObject(i)
+            val off = entry.getString("off")
+            val on = entry.getString("on")
+            assertEquals(off.length, on.length)
+            assertTrue(off.isNotEmpty() && off.length % 2 == 0 && off != on)
+            assertTrue(off.matches(Regex("[0-9a-f]+")) && on.matches(Regex("[0-9a-f]+")))
+            val start = entry.getString("offset").removePrefix("0x").toLong(16)
+            for (byte in 0 until off.length / 2) assertTrue(occupied.add(start + byte))
+        }
+        assertTrue((0x73eb993L until 0x73eb993L + 22).none { it in occupied })
+        assertTrue((0x711d0b3L until 0x711d0b3L + 13).none { it in occupied })
+        for (mask in 0..7) {
+            val selected = listOf(cap, nonTiled, gi).filterIndexed { i, _ -> mask and (1 shl i) != 0 }.toSet()
+            assertEquals(selected, GamePresets.effectivePresetIds("PPSA21564", selected))
+        }
     }
 }
