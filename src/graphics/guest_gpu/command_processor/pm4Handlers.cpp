@@ -2017,6 +2017,10 @@ KYTY_CP_OP_PARSER(CpOpIndirectShRegs) {
 		EXIT("indirect SH registers have null address, num_regs = %" PRIu32 "\n", indirect_num_dw);
 	}
 	const auto indirect_address = reinterpret_cast<uint64_t>(indirect_buffer);
+	static const bool bulk_ufc = [] {
+		const char* title = std::getenv("KYTY_UFC6_PERF");
+		return title && title[0] == '1' && title[1] == '\0';
+	}();
 
 	for (uint32_t i = 0; i < indirect_num_dw; i++, indirect_buffer += 2) {
 		auto raw_cmd_offset = indirect_buffer[0];
@@ -2042,6 +2046,34 @@ KYTY_CP_OP_PARSER(CpOpIndirectShRegs) {
 			     cmd_offset, raw_cmd_offset, value);
 		}
 
+		// Only the four SGPR banks have identical value/type/count effects
+		// and consume the marker on the first pair. Do not cross a bank,
+		// sentinel, gap or other register (including a duplicate offset).
+		if (bulk_ufc) {
+			uint32_t run = 1;
+			const auto try_bank = [&](uint32_t first, uint32_t last, auto setter) {
+				if (cmd_offset < first || cmd_offset > last) return false;
+				run = HW::IndirectUserSgprRunLength(indirect_buffer, indirect_num_dw-i,
+				                                  cmd_offset, last, RegisterSelectorMask);
+				if (run < 2) return false;
+				(cp.GetShCtx().*setter)(cmd_offset-first, run, value, indirect_buffer,
+				                       cp.GetUserDataMarker());
+				cp.SetUserDataMarker(HW::UserSgprType::Unknown);
+				return true;
+			};
+			if (try_bank(Pm4::SPI_SHADER_USER_DATA_PS_0, Pm4::SPI_SHADER_USER_DATA_PS_31,
+			             &HW::Shader::SetPsIndirectUserSgprs) ||
+			    try_bank(Pm4::SPI_SHADER_USER_DATA_GS_0, Pm4::SPI_SHADER_USER_DATA_GS_31,
+			             &HW::Shader::SetGsIndirectUserSgprs) ||
+			    try_bank(Pm4::SPI_SHADER_USER_DATA_HS_0, Pm4::SPI_SHADER_USER_DATA_HS_31,
+			             &HW::Shader::SetHsIndirectUserSgprs) ||
+			    try_bank(Pm4::COMPUTE_USER_DATA_0, Pm4::COMPUTE_USER_DATA_15,
+			             &HW::Shader::SetCsIndirectUserSgprs)) {
+				i += run-1u;
+				indirect_buffer += 2u*(run-1u);
+				continue;
+			}
+		}
 		auto pfunc = g_hw_sh_indirect_func[cmd_offset];
 
 		if (pfunc == nullptr) {

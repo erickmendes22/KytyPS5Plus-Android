@@ -658,6 +658,8 @@ jobs:
             exact_writer_coverage_test
             demons_counter_image_policy_test
             exact_memo_admission_test
+            indirect_user_sgpr_test
+            astro_indirect_fallback_test
             exact_memo_key_test
             mesh_priority_policy_test
             mesh_multipass_policy_test

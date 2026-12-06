@@ -5,6 +5,7 @@
 #include "common/common.h"
 #include "graphics/guest_gpu/gpu_defs.h"
 #include "graphics/guest_gpu/userSgprBulk.h"
+#include "graphics/guest_gpu/indirectUserSgpr.h"
 
 namespace Libs::Graphics::HW {
 
@@ -1078,6 +1079,11 @@ public:
 	void SetPsUserSgprs(uint32_t slot, uint32_t count, const uint32_t* values, UserSgprType type) {
 		WriteUserSgprRun(m_ps.ps_user_sgpr, slot, count, values, type);
 	}
+	void SetPsIndirectUserSgprs(uint32_t slot, uint32_t count, uint32_t first_value,
+	                                  const uint32_t* pairs, UserSgprType first_marker) {
+		WriteIndirectUserSgprRun(m_ps.ps_user_sgpr, slot, count, first_value, pairs,
+		                        first_marker, UserSgprType::Unknown);
+	}
 	void SetPsUserSgpr(uint32_t id, uint32_t value, UserSgprType type) {
 		m_ps.ps_user_sgpr.value[id] = value;
 		m_ps.ps_user_sgpr.type[id]  = type;
@@ -1086,6 +1092,11 @@ public:
 	}
 	void SetCsUserSgprs(uint32_t slot, uint32_t count, const uint32_t* values, UserSgprType type) {
 		WriteUserSgprRun(m_cs.cs_user_sgpr, slot, count, values, type);
+	}
+	void SetCsIndirectUserSgprs(uint32_t slot, uint32_t count, uint32_t first_value,
+	                                  const uint32_t* pairs, UserSgprType first_marker) {
+		WriteIndirectUserSgprRun(m_cs.cs_user_sgpr, slot, count, first_value, pairs,
+		                        first_marker, UserSgprType::Unknown);
 	}
 	void SetCsUserSgpr(uint32_t id, uint32_t value, UserSgprType type) {
 		m_cs.cs_user_sgpr.value[id] = value;
@@ -1096,6 +1107,11 @@ public:
 	void SetHsUserSgprs(uint32_t slot, uint32_t count, const uint32_t* values, UserSgprType type) {
 		WriteUserSgprRun(m_vs.hs_user_sgpr, slot, count, values, type);
 	}
+	void SetHsIndirectUserSgprs(uint32_t slot, uint32_t count, uint32_t first_value,
+	                                  const uint32_t* pairs, UserSgprType first_marker) {
+		WriteIndirectUserSgprRun(m_vs.hs_user_sgpr, slot, count, first_value, pairs,
+		                        first_marker, UserSgprType::Unknown);
+	}
 	void SetHsUserSgpr(uint32_t id, uint32_t value, UserSgprType type) {
 		m_vs.hs_user_sgpr.value[id] = value;
 		m_vs.hs_user_sgpr.type[id]  = type;
@@ -1104,6 +1120,11 @@ public:
 	}
 	void SetGsUserSgprs(uint32_t slot, uint32_t count, const uint32_t* values, UserSgprType type) {
 		WriteUserSgprRun(m_vs.gs_user_sgpr, slot, count, values, type);
+	}
+	void SetGsIndirectUserSgprs(uint32_t slot, uint32_t count, uint32_t first_value,
+	                                  const uint32_t* pairs, UserSgprType first_marker) {
+		WriteIndirectUserSgprRun(m_vs.gs_user_sgpr, slot, count, first_value, pairs,
+		                        first_marker, UserSgprType::Unknown);
 	}
 	void SetGsUserSgpr(uint32_t id, uint32_t value, UserSgprType type) {
 		m_vs.gs_user_sgpr.value[id] = value;
