@@ -409,8 +409,9 @@ void DumpShaderOriginal(const char* stage_name, uint64_t shader_hash,
 // Fixed slots bound disk usage; an incomplete write is never published as SPIR-V.
 void CaptureAstroNativeWitness(const ShaderRecompiler::CompileOptions& options,
                                const std::vector<uint32_t>& spirv, uint32_t push_start) {
+    if (options.stage != ShaderType::Mesh) return;
     const auto* vertex = options.input_info.vertex;
-    if (options.stage != ShaderType::Mesh || !vertex || vertex->mesh.emulated ||
+    if (!vertex || vertex->mesh.emulated ||
         !AstroIndirect::CaptureAllowed(UfcPerf::AstroEnabled(), true, options.shader_hash,
                                       spirv.size() * sizeof(uint32_t), 0)) return;
     const bool indirect = vertex->indirect.enabled;
@@ -2790,7 +2791,7 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		    vertex_info[0].indirect.native_mesh && vertex_info[0].indirect.enabled &&
 		    m_program_cache->MeshPassesRejected(vertex_params[0],vertex_info[0])) {
 			vertex_info[0].stage = {};
-			if (AstroIndirect::SkipRejectedPreparation(UfcPerf::AstroEnabled(), false, pixel_active,
+			if (pixel_active && AstroIndirect::SkipRejectedPreparation(UfcPerf::AstroEnabled(), false, true,
 			        true, vertex_params[0].hash, pixel_params.hash)) {
 				// DrawIndirect will retry the original packet on CPU. Do not prepare
 				// the direct programs twice or count this as dropped geometry.
