@@ -1383,6 +1383,7 @@ bool BufferSpecializedAsUniform(const ResourcePlan& program, uint32_t buffer, co
 }
 
 ResourcePlan ExtractResourcePlan(const Program& program) {
+	ScopedOperandContext operand_context(program.shader_hash,"extract_resource_plan");
 	ResourcePlan plan;
 	plan.stage                      = program.stage;
 	plan.shader_hash                = program.shader_hash;

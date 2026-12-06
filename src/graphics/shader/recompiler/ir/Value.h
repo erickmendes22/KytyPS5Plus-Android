@@ -17,6 +17,30 @@ namespace Libs::Graphics::ShaderRecompiler::IR {
 class Block;
 class Inst;
 
+// Set only on compiler entry/pass transitions, never in the hot operand
+// accessor. If another invalid IR root exists, identify the actual shader
+// and phase in the fatal diagnostic without weakening the assertion.
+inline thread_local uint64_t operand_context_shader=0;
+inline thread_local const char* operand_context_phase="outside_compile";
+class ScopedOperandContext {
+public:
+    ScopedOperandContext(uint64_t shader,const char* phase)
+        : previous_shader(operand_context_shader),previous_phase(operand_context_phase) {
+        operand_context_shader=shader;
+        operand_context_phase=phase;
+    }
+    ~ScopedOperandContext() {
+        operand_context_shader=previous_shader;
+        operand_context_phase=previous_phase;
+    }
+    ScopedOperandContext(const ScopedOperandContext&)=delete;
+    ScopedOperandContext& operator=(const ScopedOperandContext&)=delete;
+    void Phase(const char* phase) {operand_context_phase=phase;}
+private:
+    uint64_t previous_shader;
+    const char* previous_phase;
+};
+
 class Value {
 public:
 	Value() = default;
@@ -305,8 +329,9 @@ inline size_t Inst::NumPhiBlocks() const {
 }
 inline Value Inst::Arg(size_t index) const {
 	if (index >= NumArgs()) {
-		EXIT("IR operand index out of range: opcode=%u index=%zu argc=%zu\n",
-		     static_cast<unsigned>(opcode), index, NumArgs());
+		EXIT("IR operand index out of range: opcode=%u index=%zu argc=%zu shader=%016llx phase=%s\n",
+		     static_cast<unsigned>(opcode), index, NumArgs(),
+		     static_cast<unsigned long long>(operand_context_shader),operand_context_phase);
 	}
 	if (num_args <= InlineArity) {
 		return fixed_args[index];

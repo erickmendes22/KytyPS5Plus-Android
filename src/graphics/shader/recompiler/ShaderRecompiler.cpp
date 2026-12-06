@@ -12,6 +12,7 @@
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
 #include "graphics/shader/recompiler/ir/passes/ConstantPropagation.h"
 #include "graphics/shader/recompiler/ir/passes/DeadCodeElimination.h"
+#include "graphics/shader/recompiler/ir/passes/HostPlanValueRoots.h"
 #include "graphics/shader/recompiler/ir/passes/DeadLaneFold.h"
 #include "graphics/shader/recompiler/ir/passes/NativeFloat16.h"
 #include "graphics/shader/recompiler/ir/passes/ReadLaneElimination.h"
@@ -746,6 +747,7 @@ TranslateResult TranslateProgram(std::span<const uint32_t> code, const CompileOp
 }
 
 TranslateResult TranslateProgram(const Decoder::Program& decoded, const CompileOptions& options) {
+	IR::ScopedOperandContext operand_context(options.shader_hash,"translate");
 	EXIT_IF(decoded.instructions.empty());
 	if (decoded.has_swap_pc) {
 		for (const auto& inst: decoded.instructions) {
@@ -889,8 +891,10 @@ TranslateResult TranslateProgram(const Decoder::Program& decoded, const CompileO
 			     }());
 		}
 	};
+	operand_context.Phase("rewrite_ssa");
 	IR::RewriteToSsa(ir.blocks);
 	pass_done("RewriteToSsa");
+	operand_context.Phase("translate_optimization");
 	const bool wqm_entry_lane_fold = options.device_features.wqm_entry_lane_fold;
 	const bool first_lane_sets     = options.device_features.first_lane_value_sets;
 	const auto user_depth          = options.device_features.fold_user_depth;
@@ -943,6 +947,7 @@ TranslateResult TranslateProgram(const Decoder::Program& decoded, const CompileO
 		}
 	}
 	pass_begin = std::chrono::steady_clock::now();
+	operand_context.Phase("track_resources");
 	IR::TrackResources(ir, decoded, native_cfg, options.input_info);
 	pass_done("TrackResources");
 	ir.uniform_buffer_limit = options.device_features.uniform_constant_buffer_bytes;
@@ -961,10 +966,17 @@ CompileResult CompileProgram(TranslateResult translated, const CompileOptions& o
                              uint32_t push_data_start_dword) {
 	const auto emit_begin = std::chrono::steady_clock::now();
 	auto& ir = translated.program;
+	IR::ScopedOperandContext operand_context(options.shader_hash,"apply_specialization");
 	ir.ds_canonical_period796 = options.ds_canonical_period796;
 	IR::ApplyResourceSpecialization(ir, specialization);
-	// The resource plan owns host descriptor evaluation now. Keep only dependencies consumed
-	// by GPU memory operations; bound descriptor dwords must not retain shader instructions.
+	// The cached ResourcePlan is independent of this temporary Program.
+	// RemoveIdentities (also called by later native passes) must never
+	// inspect non-owning host roots after their instructions are freed.
+	// Retire just the Value roots; preserve descriptor shapes and SRT slots.
+	operand_context.Phase("retire_host_plan");
+	IR::RetireHostPlanValueRoots(ir);
+	// Keep only dependencies consumed by GPU memory operations; bound
+	// descriptor dwords must not retain shader instructions.
 	for (auto& inst: ir.value_storage) {
 		inst.Invalidate();
 	}
@@ -1001,8 +1013,11 @@ CompileResult CompileProgram(TranslateResult translated, const CompileOptions& o
 		}
 	}
 	ir.value_storage.clear();
+	operand_context.Phase("native_remove_identities");
 	IR::RemoveIdentities(ir);
+	operand_context.Phase("native_dead_code");
 	IR::EliminateDeadCode(ir.blocks);
+	operand_context.Phase("native_postpasses");
 	// Without the barycentric extension a pixel shader takes native interpolated inputs when it
 	// can. One that needs barycentrics or per-vertex data instead gets them from a generated
 	// geometry stage (see BarycentricEmulation) when the device has one.
@@ -1100,6 +1115,7 @@ CompileResult CompileProgram(TranslateResult translated, const CompileOptions& o
 		// Lane branches inside the re-trace loop are not proven; KYTY_RT_HALF_LOOP_LANES=1 keeps them (A/B).
 		device_features.lane_exec_branches = false;
 	}
+	operand_context.Phase("emit_spirv");
 	auto spirv = Spirv::EmitProgram(ir, options.input_info, push_data_start_dword,
 	                                options.maintenance8_enabled, device_features,
 	                                options.device_quirks, options.emit_debug_info);
