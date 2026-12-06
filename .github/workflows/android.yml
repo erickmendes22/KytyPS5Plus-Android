@@ -437,7 +437,9 @@ jobs:
       - name: Verify scheduler readiness and stream waits from production source
         run: python3 tests/manual/scheduler_readiness_test.py --cxx g++
       - name: Verify exact shader reads leave clean traffic on the cheap path
-        run: python3 tests/manual/exact_shader_read_budget_test.py
+        run: |
+          python3 tests/manual/exact_shader_read_budget_test.py
+          python3 tests/manual/astro_native_mesh_oracle.py
       - name: Verify empty image range proofs from production queries
         run: python3 tests/manual/empty_image_range_cache_test.py --cxx g++ --android-counters
       - name: Validate independent vertex oracle and SPIR-V instrumentation

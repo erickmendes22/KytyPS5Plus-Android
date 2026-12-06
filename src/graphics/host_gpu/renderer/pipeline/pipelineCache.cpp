@@ -907,15 +907,19 @@ struct PipelineCache::ProgramCache {
 	                                      std::span<const uint32_t> function_code) {
 		const bool multipass=options.stage==ShaderType::Mesh && options.input_info.vertex &&
 		    options.input_info.vertex->mesh.passes>1u;
+		const bool native_indirect=options.stage==ShaderType::Mesh && options.input_info.vertex &&
+		    !options.input_info.vertex->mesh.emulated && options.input_info.vertex->indirect.native_mesh &&
+		    options.input_info.vertex->indirect.enabled;
+		const bool recoverable= multipass || native_indirect;
 		ShaderRecompiler::CompileResult result;
 		{
 			const Common::PerfStats::ScopedTranslatePhase phase(Common::PerfStats::TranslatePhase::Emit);
 			result = ShaderRecompiler::CompileProgram(std::move(translated), options,
 			                                          specialization, push_data_start_dword);
-			if (multipass && result.spirv.empty())return {};
+			if (recoverable && result.spirv.empty())return {};
 			if (!ValidateShaderSpirv(options.dump_label, options.shader_hash, result.spirv,
-			                         options.maintenance8_enabled,multipass)) {
-				if(multipass)return {};
+			                         options.maintenance8_enabled,recoverable)) {
+				if(recoverable)return {};
 				DumpShaderSpirv(stage_name, options.shader_hash, result.spirv);
 				EXIT("%s failed hash=0x%016" PRIx64 ": SPIR-V validation failed\n", options.dump_label,
 				     options.shader_hash);
@@ -1033,7 +1037,7 @@ struct PipelineCache::ProgramCache {
 		vk::ShaderModule module = nullptr;
 		{
 			const Common::PerfStats::ScopedTranslatePhase phase(Common::PerfStats::TranslatePhase::Module);
-			if(multipass) {
+			if(recoverable) {
 				vk::ShaderModuleCreateInfo info{};
 				info.codeSize=result.spirv.size()*sizeof(uint32_t);
 				info.pCode=result.spirv.data();
@@ -1278,7 +1282,7 @@ struct PipelineCache::ProgramCache {
 	// The rejected multipass key includes the complete static shader ABI.
 	// Only the original compute-emulated path is used for such a key.
 	bool MeshPassesRejected(const ShaderParams& params,const ShaderVertexInputInfo& input) const {
-		if(input.mesh.passes<=1u)return false;
+		if(input.mesh.passes<=1u && !(input.indirect.native_mesh && input.indirect.enabled && !input.mesh.emulated))return false;
 		ProgramKey key;
 		key.stage=ShaderType::Mesh;key.hash=params.hash;
 		key.user_data_count=params.user_data_count;key.code_size=static_cast<uint32_t>(params.code.size());
@@ -1525,7 +1529,8 @@ struct PipelineCache::ProgramCache {
 		// Installs a compiled permutation for this draw; the GPU thread owns the entry.
 		const auto install = [&](Permutation&& compiled) -> ShaderProgram {
 			if constexpr(std::is_same_v<InputInfo,ShaderVertexInputInfo>) {
-				if(stage==ShaderType::Mesh && input_info.mesh.passes>1u && !compiled.handle) {
+				if(stage==ShaderType::Mesh && !compiled.handle && (input_info.mesh.passes>1u ||
+				    (input_info.indirect.native_mesh && input_info.indirect.enabled && !input_info.mesh.emulated))) {
 					std::unique_lock lock(programs_mutex);
 					mesh_pass_refused.insert(lookup_key);
 					input_info.stage={};
@@ -2574,7 +2579,8 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		if (stage_info.logical_stage == ShaderType::Vertex ||
 		    (stage_info.logical_stage == ShaderType::Mesh && !stage_info.mesh.fast_launch &&
 		     (stage_info.mesh.emulated || (indirect.native_mesh &&
-		      !stage_info.fetch_embedded && stage_info.start_instance_sgpr < 0)))) {
+		      !stage_info.fetch_embedded && (stage_info.start_instance_sgpr < 0 ||
+		       stage_info.start_instance_sgpr == indirect.instance_sgpr))))) {
 			vertex_info[0].indirect = indirect;
 		}
 		vertex_info[0].mesh.merge = !m_graphics.bindless_enabled && MeshMergeApplies(vertex_info[0]);
@@ -2730,8 +2736,15 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 			    m_program_cache->Get(vertex_params[i], vertex_info[i], push_data_cursor, true);
 			result.ready = result.ready && static_cast<bool>(result.vertex[i]);
 		}
-		if(!mesh_active || mesh_emulated || vertex_info[0].mesh.passes<=1u ||
+		if(!mesh_active || mesh_emulated ||
 		   !m_program_cache->MeshPassesRejected(vertex_params[0],vertex_info[0]))break;
+		if (vertex_info[0].indirect.native_mesh && vertex_info[0].indirect.enabled) {
+		    // Retain the original native shader and return the packet to CPU readback.
+		    vertex_info[0].stage={};vertex_info[0].indirect={};
+		    Log::WriteToConsoleAndLog(fmt::format("[ASTRO_NATIVE_INDIRECT_REFUSED] shader={:016x} reason=compile_or_validation\n",vertex_params[0].hash));
+		    first_push_data_cursor=first_cursor();
+		    continue;
+		}
 		// Compilation/validation refused the exact native variant. Do not
 		// skip geometry permanently. Rebuild the entire graphics ABI.
 		auto& mesh_input=vertex_info[0];

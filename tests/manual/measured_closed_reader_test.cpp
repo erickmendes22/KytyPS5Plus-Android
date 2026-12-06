@@ -20,5 +20,14 @@ int main(){
             assert(waits==unsigned(writer&&writer<current&&writer>known&&probe));++reads;
         }
     }
-    std::printf("exact read=%llu failures=0\n",(unsigned long long)reads);
+    unsigned native_cases=0;
+    for(unsigned i=0;i<hashes.size();++i)for(uint32_t op=0;op<256;++op) {
+        const bool scoped=MeasuredIndirectRead::NativeLeafConsumer(op,hashes[i]);
+        assert(scoped==(i<4&&op==0x16));
+        for(uint64_t w=0;w<16;++w)for(uint64_t c=1;c<16;++c)for(bool exact:{false,true}) {
+            assert(MeasuredIndirectRead::NativeLeafWriter(scoped,w,c,exact)==(i<4&&op==0x16&&w!=0&&w<=c&&exact));
+            ++native_cases;
+        }
+    }
+    std::printf("exact read=%llu native_leaf=%u failures=0\n",(unsigned long long)reads,native_cases);
 }

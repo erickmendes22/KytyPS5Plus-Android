@@ -6593,7 +6593,8 @@ bool RenderExecutor::DrawIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	state.indirect.native_mesh = UfcPerf::AstroEnabled() && native_mesh_enabled &&
 	    args.indexed && args.max_count == 1 && args.count_addr == 0 && args.stride == 20 &&
 	    !primitive_restart && index_source.size != 0 &&
-	    index_source.size == uint64_t{args.index_buffer_size} * index_source.guest_element_size;
+	    index_source.size == uint64_t{args.index_buffer_size} * index_source.guest_element_size &&
+	    !m_context.GetTextureCache().HasCachedImageOverlap(args.args_addr,20);
 	if (!PrepareDrawRenderState(buffer, draw, 0, state)) {
         ds_cmd.outcome="prepare_rejected";
 		ResetBindings();

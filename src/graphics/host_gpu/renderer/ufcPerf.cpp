@@ -674,6 +674,8 @@ void ReportMaybe() {
     if (EnvEnabled("KYTY_UFC6_PERF")) {
         const auto [hits, walks] = ::Common::UfcPureSrtStats::Take();
         Log::WriteToConsoleAndLog(fmt::format("[UFC6_PURE_SRT] dt={:.2f}s hits={} capture_walks={}\n", seconds, hits, walks));
+        const auto [exact_hits, attempts] = ::Common::UfcPureSrtStats::TakeExact();
+        Log::WriteToConsoleAndLog(fmt::format("[UFC6_EXACT_SRT] dt={:.2f}s hits={} attempts={}\n", seconds, exact_hits, attempts));
     }
     Log::WriteToConsoleAndLog(fmt::format(
         "[{}] dt={:.2f}s pm4_cpu={:.1f}ms/s blocked={:.1f}ms/s "

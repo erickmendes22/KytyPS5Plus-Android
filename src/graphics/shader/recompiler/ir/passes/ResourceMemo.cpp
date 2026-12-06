@@ -420,6 +420,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	}();
 	const bool local_exact = runtime.local_exact_memo && runtime.read_clean_memory &&
 	    plan.resource_tracking_complete && plan.srt_plan_complete;
+	if (local_exact) ::Common::UfcPureSrtStats::ExactAttempt();
 	if (!Enabled() && !local_exact && ufc_pure) return MaterializePure(plan, runtime, snapshot, specialization);
 	// Linked call sources read their code through source_reads, outside the log.
 	// F needs the actual address-to-value read log for this draw; rebasing a
@@ -602,6 +603,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 				if (matches_retained_key) Bump(g_retained);
 				entry.referenced = true;
 				Bump(g_hits);
+				if (local_exact) ::Common::UfcPureSrtStats::ExactHit();
 				if (exact) {
 					if (collect) ++m_exact_hits;
 					else Bump(g_cooldown_hits);

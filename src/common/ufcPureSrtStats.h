@@ -7,6 +7,12 @@
 // UFC perf reporter. Standalone wait-attribution tests need not link the IR.
 namespace Common::UfcPureSrtStats {
 inline std::atomic<uint64_t> hits {0}, walks {0};
+inline std::atomic<uint64_t> exact_hits{0}, exact_attempts{0};
+inline void ExactAttempt() { exact_attempts.fetch_add(1, std::memory_order_relaxed); }
+inline void ExactHit() { exact_hits.fetch_add(1, std::memory_order_relaxed); }
+inline std::pair<uint64_t,uint64_t> TakeExact() {
+    return {exact_hits.exchange(0,std::memory_order_relaxed),exact_attempts.exchange(0,std::memory_order_relaxed)};
+}
 inline void Hit() { hits.fetch_add(1, std::memory_order_relaxed); }
 inline void Walk() { walks.fetch_add(1, std::memory_order_relaxed); }
 inline std::pair<uint64_t,uint64_t> Take() {
