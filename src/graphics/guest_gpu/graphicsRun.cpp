@@ -2323,8 +2323,8 @@ void CommandProcessor::Flip(void* dst_gpu_addr, uint32_t value) {
 	}
 
 	EXIT_IF(dst_gpu_addr == nullptr);
-	if(!m_renderer.GetBufferCache().TryOverwriteCompletedPm4Label(
-	       reinterpret_cast<uint64_t>(dst_gpu_addr),&value,sizeof(value)))
+	if(!m_renderer.GetBufferCache().TryOverwriteCompletedFlipLabel(
+	       reinterpret_cast<uint64_t>(dst_gpu_addr),value))
 		std::memcpy(dst_gpu_addr, &value, sizeof(value));
 	auto request = Sync::PrepareVideoOutFlip(command, m_flip.handle, m_flip.index, m_flip.flip_mode,
 	                                         m_flip.flip_arg);
@@ -2351,8 +2351,8 @@ void CommandProcessor::FlipWithInterrupt(uint32_t eop_event_type, uint32_t cache
 		EXIT("unknown event type\n");
 	}
 	EXIT_IF(dst_gpu_addr == nullptr);
-	if(!m_renderer.GetBufferCache().TryOverwriteCompletedPm4Label(
-	       reinterpret_cast<uint64_t>(dst_gpu_addr),&value,sizeof(value)))
+	if(!m_renderer.GetBufferCache().TryOverwriteCompletedFlipLabel(
+	       reinterpret_cast<uint64_t>(dst_gpu_addr),value))
 		std::memcpy(dst_gpu_addr, &value, sizeof(value));
 	auto request = Sync::PrepareVideoOutFlip(command, m_flip.handle, m_flip.index, m_flip.flip_mode,
 	                                         m_flip.flip_arg);

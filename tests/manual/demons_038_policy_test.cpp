@@ -57,14 +57,15 @@ int main() {
         using namespace Common::PerformanceAdmission;
         using namespace Libs::Graphics::MeasuredProducerWords;
         unsigned cases=0;
-        for(unsigned size:{4u,8u})for(unsigned a=0;a<32;++a)
+        constexpr unsigned size=4;
+        for(unsigned a=0;a<32;++a)
         for(unsigned b=0;b<40;++b)for(unsigned e=0;e<40;++e)
         for(unsigned spans=0;spans<3;++spans)for(unsigned w=0;w<5;++w)
         for(unsigned k=0;k<5;++k) {
             const bool expected=a%size==0 && a+size<=32 && spans==1 &&
                 b>=a && e>b && e<=a+size && w>0 && w<=k && w<4;
             assert(CompletedFlipOverwrite(0x1000+a,0x1000,32,spans,
-                0x1000+b,0x1000+e,w,k,4,size)==expected);
+                0x1000+b,0x1000+e,w,k,4)==expected);
             ++cases;
         }
         constexpr uint64_t bases[2][5]={{0x207b00000,0x207b00000,0x20fa6bb20,0x20fa7f500,0x2092e0010},{0x207b00000,0x207b00000,0x20fa6b9a0,0x20fa7f260,0x2092e0010}};
@@ -111,7 +112,7 @@ int main() {
         }));
         assert(ptr==scratch.data());
         for(size_t i=0;i<32;++i)assert(ptr[i]==raw[i]);
-        std::printf("ReleaseMem and measured producer: %u overwrite cases; five targets passed\n",cases);
+        std::printf("Baseline four-byte flip overwrite and measured producer: %u overwrite cases; five targets passed\n",cases);
     }
     unsigned cases = 0;
     for (unsigned flags = 0; flags < 64; ++flags)

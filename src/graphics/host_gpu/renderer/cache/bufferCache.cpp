@@ -13,7 +13,6 @@
 #include "graphics/host_gpu/renderer/demonsDominantGeometry.h"
 #include "graphics/host_gpu/renderer/cache/bufferUploadPolicy.h"
 #include "graphics/host_gpu/renderer/cache/bufferCache.h"
-#include "graphics/host_gpu/renderer/CompletedMetadataSlice.h"
 #include "graphics/host_gpu/renderer/cache/GpuColorMetadataPolicy.h"
 #include "graphics/host_gpu/renderer/cache/streamDefaults.h"
 #include "graphics/host_gpu/renderer/uploadStats.h"
@@ -1374,19 +1373,17 @@ bool BufferCache::TryExpandCertifiedColorZero(uint64_t guest,uint64_t bytes,bool
 // Avoid copying an obsolete native word only if its complete dirty page
 // contains no other bytes to preserve and the exact producer is finished.
 // Do not advance an in-flight notification or change the guest label value.
-bool BufferCache::TryOverwriteCompletedPm4Label(uint64_t guest,const void* data,uint64_t bytes) {
-    const auto opcode=Common::PerfStats::CurrentPm4Opcode();
-    if(!UfcColorProofEnabled() || opcode!=0x10u ||
-       !data || (bytes!=4 && bytes!=8) ||
+bool BufferCache::TryOverwriteCompletedFlipLabel(uint64_t guest,uint32_t value) {
+    if(!UfcColorProofEnabled() || Common::PerfStats::CurrentPm4Opcode()!=0x10u ||
        GpuPipeline::Enabled() || !UfcMetadataSerialOwner() ||
        !m_targeted_readback || !m_scheduler.Active() || m_scheduler.Current().IsInvalid())return false;
     uint64_t address=0;
-    if(!Kernel::AddressFold::FoldSpan(guest,bytes,&address) || (address&(bytes-1)) ||
-       !GuestRange{address,bytes}.Valid())return false;
+    if(!Kernel::AddressFold::FoldSpan(guest,sizeof(value),&address) || (address&3u) ||
+       !GuestRange{address,sizeof(value)}.Valid())return false;
     constexpr uint64_t page_size=TRACKER_PAGE_SIZE;
     const uint64_t page=address-address%page_size;
-    if(!GuestRange{page,page_size}.Valid() || address-page>page_size-bytes ||
-       !IsRegionGpuModified(address,bytes))return false;
+    if(!GuestRange{page,page_size}.Valid() || address-page>page_size-sizeof(value) ||
+       !IsRegionGpuModified(address,sizeof(value)))return false;
     ExactSmallProducer::MappingStamp before{},after{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(before.backing,before.virtual_mapping) ||
        !before.Valid())return false;
@@ -1402,19 +1399,19 @@ bool BufferCache::TryOverwriteCompletedPm4Label(uint64_t guest,const void* data,
     const auto current=m_scheduler.CurrentTick();
     const auto known=m_scheduler.GetMasterSemaphore().KnownGpuTick();
     if(!::Common::PerformanceAdmission::CompletedFlipOverwrite(address,page,page_size,
-            spans,begin,end,writer,known,current,bytes) ||
+            spans,begin,end,writer,known,current) ||
        HasPendingBackingPublication(page,page_size) ||
        m_scheduler.HasOutstandingPriorityBackingWrite(page,page_size) ||
        m_texture_cache.HasCachedImageOverlap(page,page_size) ||
        IsRegionCpuModified(page,page_size) ||
-       !LibKernel::Memory::IsMappedRange(guest,bytes) ||
+       !LibKernel::Memory::IsMappedRange(guest,sizeof(value)) ||
        !LibKernel::Memory::IsMappedRange(page,page_size) ||
        !HasExactProducerWriter(begin,end-begin,writer))return false;
     const auto* id=m_page_table.Find(page>>PageTable::kPageBits);
     if(!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(page,page_size))return false;
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) ||
        !(before==after))return false;
-    if(!LibKernel::Memory::TryWriteBacking(address,data,bytes))return false;
+    if(!LibKernel::Memory::TryWriteBacking(address,&value,sizeof(value)))return false;
     {
         const std::unique_lock lock(m_gpu_modified_mutex);
         m_gpu_modified_ranges.Subtract(page,page_size);
@@ -1423,15 +1420,15 @@ bool BufferCache::TryOverwriteCompletedPm4Label(uint64_t guest,const void* data,
         m_exact_producer_reads.Invalidate(page,page_size);
         if(m_native_input_proofs.Active())m_native_input_proofs.InvalidateWords(page,page_size);
     }
-    if(m_sampler_witness.active)InvalidateHotSamplerWitness(page,page_size,"cpu_pm4_label");
+    if(m_sampler_witness.active)InvalidateHotSamplerWitness(page,page_size,"cpu_flip_label");
     m_memory_tracker.TakeGpuPagesForCpu(page,page_size);
     m_memory_tracker.QueueBdaSync(page,page_size);
-    WalkFan::NoteBackingWrite(address,bytes);
+    WalkFan::NoteBackingWrite(address,sizeof(value));
     static thread_local uint64_t accepted=0;
     const auto n=++accepted;
     if(n<=16 || (n&255u)==0)Log::WriteToConsoleAndLog(fmt::format(
-        "[UFC6_PM4_LABEL_OVERWRITE] n={} opcode=0x{:x} address=0x{:x} writer={} known={} dirty_bytes={} store_bytes={}\n",
-        n,opcode,address,writer,known,end-begin,bytes));
+        "[UFC6_FLIP_LABEL_OVERWRITE] n={} address=0x{:x} writer={} known={} dirty_bytes={}\n",
+        n,address,writer,known,end-begin));
     return true;
 }
 
@@ -1459,49 +1456,10 @@ bool BufferCache::TryProveColorMetadataNoClear(uint64_t guest,uint64_t bytes,uin
         [&](uint64_t sample,uint8_t code) {
             uint8_t actual=0;
             return TryKnownColorMetadataByte(guest+(sample-address),1,actual,true) && actual==code;
-        }) || TryProveCompletedMetadataSliceNoClear(address,bytes,decode_mask);
+        });
     return result && !IsRegionCpuModified(address,bytes) && !HasPendingBackingPublication(address,bytes) &&
         !m_scheduler.HasOutstandingPriorityOperations() &&
         LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) && before==after;
-}
-
-// The legacy metadata consumer only needs one authoritative disqualifying
-// word. Reuse a single completed native owner for the entire small slice
-// rather than force publication when the three sampled words are uniform.
-bool BufferCache::TryProveCompletedMetadataSliceNoClear(uint64_t address,uint64_t bytes,uint32_t mask) {
-    if(!CanResolveGpuColorMetadata() || !m_targeted_readback || (address&3u) ||
-       !CompletedMetadataSlice::Eligible(bytes,1,1,2,true,true) ||
-       !GuestRange{address,bytes}.Valid() || !LibKernel::Memory::IsMappedRange(address,bytes) ||
-       HasPendingBackingPublication(address,bytes) || m_scheduler.HasOutstandingPriorityOperations() ||
-       IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes))return false;
-    const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
-    if(!id || !*id || IsBufferInvalid(*id))return false;
-    auto& owner=m_slot_buffers[*id];
-    if(!owner.IsCoherent() || !owner.IsInBounds(address,bytes))return false;
-    const auto view=owner.ReadbackView();
-    const auto offset=owner.Offset(address);
-    if(offset>view.size() || bytes>view.size()-offset)return false;
-    ExactSmallProducer::MappingStamp before{},after{};
-    if(!LibKernel::Memory::GetShaderResourceMappingStamp(before.backing,before.virtual_mapping) || !before.Valid())return false;
-    bool result=false;
-    {
-        const std::shared_lock lock(m_gpu_modified_mutex);
-        const auto writer=WriterTick(address,address+bytes),current=m_scheduler.CurrentTick();
-        const bool exact=m_gpu_modified_ranges.Contains(address,bytes) &&
-            HasExactWriterCoverage(m_write_ticks,m_pending_writes,current,address,address+bytes,writer);
-        result=CompletedMetadataSlice::Prove(bytes,writer,m_scheduler.GetMasterSemaphore().KnownGpuTick(),current,
-            true,exact,[&](uint64_t off,uint32_t& word) {
-                std::memcpy(&word,view.data()+offset+off,4);return true;
-            },[&](uint32_t word){return GpuColorMetadataPolicy::NoClearWord(word,mask);});
-    }
-    if(!result || HasPendingBackingPublication(address,bytes) || m_scheduler.HasOutstandingPriorityOperations() ||
-       IsRegionCpuModified(address,bytes) ||
-       !LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) || before!=after)return false;
-    static thread_local uint64_t hits=0;
-    const auto n=++hits;
-    if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
-        "[UFC6_COMPLETED_METADATA_NO_CLEAR] count={} address=0x{:x} bytes={}\n",n,address,bytes));
-    return true;
 }
 
 bool BufferCache::TryProveDifferentColorMetadataBytes(uint64_t guest,uint64_t bytes,uint8_t expected_first) {

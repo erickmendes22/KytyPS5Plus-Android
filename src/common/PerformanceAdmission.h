@@ -24,15 +24,14 @@ struct InstanceProbe {
     }
 };
 // The caller has enumerated the complete tracker page's dirty intervals.
-// Only one exact, completed interval wholly replaced by the CPU store is
-// eligible. An unfinished writer or any neighboring byte retains fallback.
+// Only one exact, completed interval wholly replaced by the four-byte store
+// is eligible. An unfinished writer or any neighboring byte retains fallback.
 constexpr bool CompletedFlipOverwrite(uint64_t address, uint64_t page, uint64_t page_size,
     unsigned spans, uint64_t begin, uint64_t end, uint64_t writer, uint64_t known,
-    uint64_t current, uint64_t store_bytes=4) noexcept {
-    return (store_bytes==4 || store_bytes==8) && address && page_size>=store_bytes &&
-        page_size<=UINT64_MAX-page && address>=page &&
-        address-page<=page_size-store_bytes && !(address&(store_bytes-1)) &&
-        spans==1 && begin>=address && end>begin && end-address<=store_bytes &&
+    uint64_t current) noexcept {
+    return address && page_size>=4 && page_size<=UINT64_MAX-page &&
+        address>=page && address-page<=page_size-4 && !(address&3) &&
+        spans==1 && begin>=address && end>begin && end-address<=4 &&
         writer && writer<current && writer<=known;
 }
 }
