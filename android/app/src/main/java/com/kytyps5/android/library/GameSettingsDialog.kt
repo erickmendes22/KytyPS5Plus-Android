@@ -56,7 +56,9 @@ class GameSettingsDialog(
         val current = settings.gameSettings(game.path).forTitle(game.titleId)
         val resolution = spinner(listOf("Global (" + settings.resolution.label + ")") + Resolution.entries.map { it.label })
         resolution.setSelection(current.resolution?.let { Resolution.entries.indexOf(it) + 1 } ?: 0)
-        val renderScale = spinner(listOf("Global (" + settings.renderScale.label + ")") + RenderScale.entries.map { it.label })
+        val defaultScaleLabel = if (GameResolutionPolicy.usesGuestDefaultScale(game.titleId))
+            "Nativa (gerenciada pelo jogo)" else "Global (" + settings.renderScale.label + ")"
+        val renderScale = spinner(listOf(defaultScaleLabel) + RenderScale.entries.map { it.label })
         renderScale.setSelection(current.renderScale?.let { RenderScale.entries.indexOf(it) + 1 } ?: 0)
         val shadowScale = spinner(listOf("Global (" + settings.shadowScale.label + ")") + ShadowScale.entries.map { it.label })
         shadowScale.setSelection(current.shadowScale?.let { ShadowScale.entries.indexOf(it) + 1 } ?: 0)

@@ -453,11 +453,20 @@ object GpuDriverChoice {
     }
 }
 
-/** These titles have verified guest-side resolution selection. Do not stack host scaling on it. */
+/** DS keeps its guest resolution patches; UFC allows explicit host scaling without inheriting it. */
 object GameResolutionPolicy {
     fun usesOwnInternalResolution(titleId: String?): Boolean =
-        titleId.equals("PPSA01341", ignoreCase = true) ||
-            titleId.equals("PPSA23566", ignoreCase = true)
+        titleId.equals("PPSA01341", ignoreCase = true)
+
+    fun usesGuestDefaultScale(titleId: String?): Boolean =
+        titleId.equals("PPSA23566", ignoreCase = true)
+
+    fun resolveRenderScale(titleId: String?, perGame: RenderScale?, global: RenderScale): RenderScale =
+        when {
+            usesOwnInternalResolution(titleId) -> RenderScale.NATIVE
+            usesGuestDefaultScale(titleId) -> perGame ?: RenderScale.NATIVE
+            else -> perGame ?: global
+        }
 }
 
 /** Settings a launch actually uses after per-game overrides are applied to the global ones. */
@@ -493,8 +502,7 @@ data class LaunchOptions(
                 env = game.forTitle(titleId).envVars +
                     (if (titleId.equals("PPSA01341", ignoreCase = true))
                         listOf(EnvVar("KYTY_PACKED_INTERP", "0")) else emptyList()),
-                renderScale = if (GameResolutionPolicy.usesOwnInternalResolution(titleId))
-                    RenderScale.NATIVE else game.renderScale ?: globalRenderScale,
+                renderScale = GameResolutionPolicy.resolveRenderScale(titleId, game.renderScale, globalRenderScale),
                 shadowScale = if (titleId.equals("PPSA01341", ignoreCase = true))
                     ShadowScale.NATIVE else game.shadowScale ?: globalShadowScale,
                 gpuTurbo = game.gpuTurbo ?: if (titleId.equals("PPSA01341", ignoreCase = true)) false else globalGpuTurbo,

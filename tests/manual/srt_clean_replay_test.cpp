@@ -1,4 +1,6 @@
 #include "graphics/shader/recompiler/ir/passes/SrtPathReplay.h"
+#include "common/srtArithmeticPolicy.h"
+#include <string_view>
 #include <cassert>
 #include <random>
 using Libs::Graphics::ShaderRecompiler::IR::SrtPathReplay;
@@ -51,6 +53,12 @@ struct Log {
 #include "graphics/host_gpu/renderer/srtCleanPageProof.h"
 
 int main() {
+    const char* values[] = {nullptr, "", "0", "1", "01", "10", "true"};
+    for (auto ds : values) for (auto ufc : values) for (auto exact : values) {
+        auto enabled = [](const char* value) { return value && std::string_view(value) == "1"; };
+        assert(Common::SrtArithmeticPolicy::ShouldPrepare(ds, ufc, exact) ==
+               (enabled(ds) || (enabled(ufc) && enabled(exact))));
+    }
     // Exercise the same ownership dispatch used by the production UFC reader.
     // Positive certificates are possible only for clean dirty/image/pending
     // state; a refused page must preserve exact subrange fallback.

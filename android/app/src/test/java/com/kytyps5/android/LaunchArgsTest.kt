@@ -7,6 +7,32 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class LaunchArgsTest {
+    @Test fun ufcResolutionOverrideIsExplicitAndDoesNotChangeOtherTitles() {
+        for (title in listOf("PPSA23566", "ppsa23566")) {
+            val defaults = LaunchOptions.resolve(Resolution.HD_720, false, true,
+                GameSettings.DEFAULT, globalRenderScale = RenderScale.HALF, titleId = title)
+            assertEquals(RenderScale.NATIVE, defaults.renderScale)
+            assertEquals(Resolution.HD_720, defaults.resolution)
+            assertEquals(-1, LaunchArgs.forSettings("/g", title, defaults, GameSettings.DEFAULT).indexOf("--render-scale"))
+            for (resolution in Resolution.entries) for (scale in RenderScale.entries) {
+                val game = GameSettings(resolution = resolution, renderScale = scale)
+                val opts = LaunchOptions.resolve(Resolution.HD_720, false, true, game,
+                    globalRenderScale = RenderScale.HALF, titleId = title)
+                assertEquals(resolution, opts.resolution)
+                assertEquals(scale, opts.renderScale)
+                val args = LaunchArgs.forSettings("/g", title, opts, game)
+                assertEquals(resolution.width.toString(), args[args.indexOf("--screen-width") + 1])
+                assertEquals(resolution.height.toString(), args[args.indexOf("--screen-height") + 1])
+                if (scale == RenderScale.NATIVE) assertEquals(-1, args.indexOf("--render-scale"))
+                else assertEquals(scale.factor, args[args.indexOf("--render-scale") + 1])
+            }
+        }
+        assertEquals(RenderScale.NATIVE, GameResolutionPolicy.resolveRenderScale(
+            "PPSA01341", RenderScale.HALF, RenderScale.HALF))
+        assertEquals(RenderScale.HALF, GameResolutionPolicy.resolveRenderScale(
+            "PPSA00000", null, RenderScale.HALF))
+    }
+
     @Test fun demonsPackedDefaultAndExperimentalShaderAreTitleScoped() {
         val ds = "PPSA01341"
         val game = GameSettings(envVars = listOf(EnvVar("KYTY_PACKED_INTERP", "1"), EnvVar("KYTY_DS_SKIP_HOT_VOLUME", "1")))

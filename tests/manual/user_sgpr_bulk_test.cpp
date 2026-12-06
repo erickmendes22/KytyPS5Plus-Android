@@ -36,5 +36,27 @@ int main() {
                         }
                         ++cases;
                     }
-    std::printf("SGPR bulk equivalence: %u cases\n", cases);
+    unsigned alias_cases = 0;
+    for (uint32_t dst = 0; dst < 32; ++dst)
+        for (uint32_t src = 0; src < 32; ++src)
+            for (uint32_t n = 0; n <= 32 - std::max(dst, src); ++n) {
+                Info a{};
+                for (uint32_t i = 0; i < 32; ++i) a.value[i] = i * 73 + 11;
+                Info b = a;
+                uint32_t input[32]{};
+                std::copy_n(a.value + src, n, input);
+                for (uint32_t i = 0; i < n; ++i) {
+                    a.value[dst + i] = input[i];
+                    a.type[dst + i] = Marker::Region;
+                    a.count = std::max(a.count, dst + i + 1);
+                }
+                WriteUserSgprRun(b, dst, n, b.value + src, Marker::Region);
+                assert(a.count == b.count);
+                for (uint32_t i = 0; i < 32; ++i) {
+                    assert(a.value[i] == b.value[i]);
+                    assert(a.type[i] == b.type[i]);
+                }
+                ++alias_cases;
+            }
+    std::printf("SGPR bulk equivalence: %u cases; overlapping writes: %u\n", cases, alias_cases);
 }

@@ -10,6 +10,7 @@
 
 #include "common/assert.h"
 #include "common/perfWaits.h"
+#include "common/srtArithmeticPolicy.h"
 #include "graphics/guest_gpu/gpu_format.h"
 #include "graphics/shader/recompiler/BufferFormat.h"
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
@@ -1857,12 +1858,11 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 		if (reg >= plan.user_data_base && index < 64u)
 			plan.resource_user_data_mask |= uint64_t{1} << index;
 	}
-	// Match the renderer's exact-SRT policy at preparation time too: other
-	// runtimes keep empty vectors rather than retaining programs they never use.
-	static const bool exact_srt = [] {
-		const char* value = std::getenv("KYTY_DS_SRT_EXACT");
-		return value != nullptr && value[0] == '1' && value[1] == '\0';
-	}();
+	// Match both renderer exact-SRT policies at preparation time. The
+	// runtime walker still requires its clean-reader callback before replay.
+	static const bool exact_srt = ::Common::SrtArithmeticPolicy::ShouldPrepare(
+	    std::getenv("KYTY_DS_SRT_EXACT"), std::getenv("KYTY_UFC6_PERF"),
+	    std::getenv("KYTY_UFC6_EXACT_SRT"));
 	if (exact_srt && DemonsCausalMatrix::Mode() == DemonsCausalMatrix::Control)
 		CompileSrtArithmeticProgram(plan);
 	return plan;

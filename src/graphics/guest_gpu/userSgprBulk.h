@@ -11,8 +11,13 @@ template <typename Info, typename Marker>
 inline void WriteUserSgprRun(Info& info, uint32_t slot, uint32_t count,
                              const uint32_t* values, Marker marker) {
     if (count == 0) return;
-    std::memmove(info.value + slot, values, count * sizeof(uint32_t));
-    std::fill_n(info.type + slot, count, marker);
+    if (count == 1) {
+        info.value[slot] = values[0];
+        info.type[slot] = marker;
+    } else {
+        std::memmove(info.value + slot, values, count * sizeof(uint32_t));
+        std::fill_n(info.type + slot, count, marker);
+    }
     info.count = std::max(info.count, slot + count);
 }
 } // namespace Libs::Graphics::HW
