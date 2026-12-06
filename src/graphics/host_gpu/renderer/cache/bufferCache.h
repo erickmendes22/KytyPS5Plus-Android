@@ -331,7 +331,7 @@ private:
 	[[nodiscard]] bool SynchronizeBufferFromImage(Buffer& buffer, uint64_t vaddr, uint64_t size);
 	// Synchronous downloads publish before returning; asynchronous callers wait before reuse.
 	struct GuestWriteFaultWitness {
-		uint64_t sequence=0, pc=0, lr=0;
+		uint64_t sequence, pc, lr;
 	};
 	template <bool async>
 	[[nodiscard]] bool DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size,
