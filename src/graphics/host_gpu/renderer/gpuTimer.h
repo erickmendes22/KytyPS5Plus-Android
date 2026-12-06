@@ -43,7 +43,7 @@ public:
 	~GpuTimer();
 	KYTY_CLASS_NO_COPY(GpuTimer);
 
-	[[nodiscard]] bool Enabled() const noexcept { return m_enabled && !m_light; }
+	[[nodiscard]] bool Enabled() const noexcept { return m_enabled && !m_light && (!m_sample_regions || m_recording); }
 
 	// Recording thread only: the command buffer was begun / is about to end / was submitted.
 	void Begin(vk::CommandBuffer buffer);
@@ -113,6 +113,10 @@ private:
 	MasterSemaphore&           m_master;
 	uint32_t                   m_sample_rng = 0x57ccf125u;
 	bool                       m_light       = false;
+	bool                       m_sample_regions = false;
+	uint64_t                   m_sample_eligible=0, m_sample_selected=0, m_sample_collected=0;
+	uint64_t                   m_sample_pool_refused=0, m_sample_truncated=0;
+	bool                       m_current_truncated=false;
 	bool                       m_enabled     = false;
 	double                     m_period_ns   = 1.0;
 	uint64_t                   m_valid_mask  = ~uint64_t {0};

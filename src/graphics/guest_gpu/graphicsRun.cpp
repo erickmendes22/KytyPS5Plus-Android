@@ -2194,6 +2194,7 @@ void CommandProcessor::TriggerEvent(uint32_t event_type, uint32_t event_index,
 			constexpr uint64_t counter_mask = ready_bit - 1u;
 			auto*              results      = reinterpret_cast<volatile uint64_t*>(event_address);
 			const auto         value        = ready_bit | m_synthetic_occlusion_counter;
+            UfcPerf::NoteOcclusionDump(event_address,m_submit_id,GetScheduler().CurrentTick(),m_synthetic_occlusion_counter);
 			for (uint32_t db = 0; db < 16u; db++) {
 				results[db * 2u] = value;
 			}

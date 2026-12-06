@@ -70,14 +70,25 @@ static bool EnvEnabled(const char* name) {
     const char* v = std::getenv(name);
     return v != nullptr && std::strcmp(v, "1") == 0;
 }
+bool AstroEnabled() {
+    static const bool on=EnvEnabled("KYTY_ASTRO_PERF");
+    return on;
+}
+bool UfcStageCostsEnabled() {
+    static const bool on=EnvEnabled("KYTY_UFC6_PERF") && EnvEnabled("KYTY_UFC6_STAGE_COSTS");
+    return on;
+}
 bool Enabled() {
-    static const bool on = EnvEnabled("KYTY_UFC6_PERF") || EnvEnabled("KYTY_DS_PERF");
+    static const bool on = EnvEnabled("KYTY_UFC6_PERF") || EnvEnabled("KYTY_DS_PERF") || AstroEnabled();
     return on;
 }
 bool DsCostsEnabled() {
     static const bool enabled = EnvEnabled("KYTY_DS_PERF") &&
         !(std::getenv("KYTY_DS_COSTS") && std::strcmp(std::getenv("KYTY_DS_COSTS"), "0") == 0);
     return enabled;
+}
+static bool StageCostsEnabled() {
+    return DsCostsEnabled() || AstroEnabled() || UfcStageCostsEnabled();
 }
 static bool DetailedAttributionEnabled() {
     static const bool enabled = EnvEnabled("KYTY_DS_PERF") && EnvEnabled("KYTY_DS_PM4_ATTRIBUTION");
@@ -123,7 +134,7 @@ Stage SwitchStage(Stage next) {
     sample.stage = next;
     return previous;
 }
-PacketSample::PacketSample(uint8_t op) : owner(DsCostsEnabled() && !sampling_stages), opcode(op) {
+PacketSample::PacketSample(uint8_t op) : owner(StageCostsEnabled() && !sampling_stages), opcode(op) {
     if (!owner) return;
     sample.elapsed.fill(0);
     sampled_fast_paths.fill(0);
@@ -172,9 +183,18 @@ void NoteGpuSample(uint64_t ns) {
     gpu_samples.fetch_add(1, std::memory_order_relaxed);
 }
 static std::atomic<uint64_t> perf_flips {};
+static std::atomic<uint64_t> astro_occlusion_dumps {};
+void NoteOcclusionDump(uint64_t address,uint64_t submit,uint64_t tick,uint64_t counter) {
+    if(!AstroEnabled())return;
+    astro_occlusion_dumps.fetch_add(1,std::memory_order_relaxed);
+    static thread_local uint64_t serial=0;
+    const auto n=++serial;
+    if(n<=64 || (n&255u)==0)Log::WriteToConsoleAndLog(fmt::format(
+        "[ASTRO_OCCLUSION] event={} address=0x{:x} submit={} tick={} synthetic_counter={}\\n",n,address,submit,tick,counter));
+}
 void NoteFlipCompletion() {
     if (Enabled()) perf_flips.fetch_add(1, std::memory_order_relaxed);
-    if (DsCostsEnabled()) flips.fetch_add(1, std::memory_order_relaxed);
+    if (StageCostsEnabled()) flips.fetch_add(1, std::memory_order_relaxed);
 }
 static void ReportDsCosts(int64_t now) {
     // ReportMaybe may be called by different threads. Elect one reporter per window.
@@ -206,8 +226,9 @@ static void ReportDsCosts(int64_t now) {
     const double gpu_ms = gpu_ns.exchange(0) * 1e-6;
     const auto completed_flips = flips.exchange(0);
     Log::WriteToConsoleAndLog(fmt::format(
-        "[DS_COST] dt_s={:.3f} flip_completions={} sampled_packets={} p=1/128 packet_cpu_sample_ms={:.3f} "
+        "[{}] dt_s={:.3f} flip_completions={} sampled_packets={} p=1/128 packet_cpu_sample_ms={:.3f} "
         "gpu_cb_samples={} gpu_cb_elapsed_sum_ms={:.3f} exclusive_packet_wall_sample_ms{} fast_path_calls_sampled{}\n",
+        AstroEnabled()?"ASTRO_COST":UfcStageCostsEnabled()?"UFC6_COST":"DS_COST",
         (now-prior)*1e-9, completed_flips, sampled_packets.exchange(0), sampled_cpu.exchange(0)*1e-6,
         gpu_count, gpu_ms, stages, fast_paths));
     if (DetailedAttributionEnabled()) {
@@ -406,14 +427,14 @@ WaitSnapshot TakeWaitAttribution() {
     }
     return snapshot;
 }
-std::string FormatWaitAttribution(const WaitSnapshot& snapshot, double seconds, bool ufc) {
+std::string FormatWaitAttribution(const WaitSnapshot& snapshot, double seconds, bool ufc, bool astro) {
     constexpr std::array families {"timeline", "finish", "priority"};
     constexpr std::array causes {"stream", "mesh_ring", "download", "read_fault", "write_fault",
         "indirect", "metadata", "gc_buffer", "gc_image", "gc_image_chunk",
         "fault_buffer", "swapchain", "descriptors", "flush",
         "finish", "background_priority", "other"};
     static_assert(families.size() == WaitFamilyCount && causes.size() == WaitCauseCount);
-    auto line = fmt::format("[{}] dt_s={:.6f} scope=elapsed_calls sampled=0 families_may_overlap=1", ufc ? "UFC6_WAIT" : "DS_WAIT", seconds);
+    auto line = fmt::format("[{}] dt_s={:.6f} scope=elapsed_calls sampled=0 families_may_overlap=1", astro ? "ASTRO_WAIT" : ufc ? "UFC6_WAIT" : "DS_WAIT", seconds);
     for (size_t family = 0; family < WaitFamilyCount; ++family) {
         const auto total = snapshot.families[family].Total();
         line += fmt::format(" {}_count={} {}_ns={}", families[family], total.count, families[family], total.ns);
@@ -582,7 +603,7 @@ void ReportMaybe() {
     }
     if (now - old < 1'000'000'000ll ||
         !g_last.compare_exchange_strong(old, now, std::memory_order_relaxed)) return;
-    if (DsCostsEnabled()) ReportDsCosts(now);
+    if (StageCostsEnabled()) ReportDsCosts(now);
     const double seconds = static_cast<double>(now - old) * 1e-9;
     std::array<uint64_t, N> counts{}, total{};
     for (size_t i = 0; i < N; i++) {
@@ -601,6 +622,9 @@ void ReportMaybe() {
     const auto ms = [&](Site s) { return total[static_cast<size_t>(s)] * 1e-6 / seconds; };
     const auto calls = [&](Site s) { return counts[static_cast<size_t>(s)] / seconds; };
     const auto completed = perf_flips.exchange(0, std::memory_order_relaxed);
+    if(AstroEnabled())Log::WriteToConsoleAndLog(fmt::format(
+        "[ASTRO_OCCLUSION_SUM] dt_s={:.6f} flips={} dumps={} mode=synthetic\\n",seconds,completed,
+        astro_occlusion_dumps.exchange(0,std::memory_order_relaxed)));
     const auto reuse = g_reused.exchange(0, std::memory_order_relaxed);
     const auto write = g_written.exchange(0, std::memory_order_relaxed);
     const auto submits = g_submits.exchange(0, std::memory_order_relaxed);
@@ -646,7 +670,7 @@ void ReportMaybe() {
         const auto index = static_cast<size_t>(s);
         return counts[index] ? static_cast<double>(total[index]) / counts[index] / 1000.0 : 0.0;
     };
-    Log::WriteToConsoleAndLog(FormatWaitAttribution(wait_snapshot, seconds, !EnvEnabled("KYTY_DS_PERF")));
+    Log::WriteToConsoleAndLog(FormatWaitAttribution(wait_snapshot, seconds, !EnvEnabled("KYTY_DS_PERF"), AstroEnabled()));
     if (EnvEnabled("KYTY_UFC6_PERF")) {
         const auto [hits, walks] = ::Common::UfcPureSrtStats::Take();
         Log::WriteToConsoleAndLog(fmt::format("[UFC6_PURE_SRT] dt={:.2f}s hits={} capture_walks={}\n", seconds, hits, walks));
@@ -663,7 +687,7 @@ void ReportMaybe() {
         "draw_shader_lookup={:.2f}us/{} draw_target_lookup={:.2f}us/{} "
         "wait_submit_inline={} wait_submit_queued={} wait_submit_pending={:.2f}ms/s({:.1f}/s) "
         "tracker_waits={:.1f}/s tracker_queries={:.2f}ms/s({:.1f}/s) flip_completions={} flips_per_s={:.2f}\n",
-        EnvEnabled("KYTY_DS_PERF") ? "DS_PERF" : "UFC6_PERF",
+        AstroEnabled() ? "ASTRO_PERF" : EnvEnabled("KYTY_DS_PERF") ? "DS_PERF" : "UFC6_PERF",
         seconds, ms(Site::Pm4), ms(Site::GpuQueueBlocked),
         ms(Site::VkQueueSubmit), calls(Site::VkQueueSubmit), ms(Site::SubmitDrain),
         ms(Site::TimelineWait), ms(Site::Finish), ms(Site::PriorityWait), ms(Site::DescriptorPrepare),

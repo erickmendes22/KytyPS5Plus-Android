@@ -4286,12 +4286,14 @@ void TextureCache::UnmapMemory(uint64_t address, uint64_t size) {
 }
 
 void TextureCache::TrimGtInactiveBackings() {
-	if (!m_gt_prealloc_reclaim || !m_scheduler.Active() || m_gc_tick < 12 ||
+	const bool astro=UfcPerf::AstroEnabled();
+    if ((!m_gt_prealloc_reclaim && !astro) || !m_scheduler.Active() || m_gc_tick < 12 ||
 	    (m_gt_last_alternate_trim && m_gc_tick - m_gt_last_alternate_trim < 12))
 		return;
 	const auto available = Common::ReadProcessMemory().available;
-	if (!available || *available >= GpuBudget::kGtPreallocLowRam)
-		return;
+    if(astro) {
+        if(!GpuBudget::AstroTrimAlternates(m_graphics.GetLiveDeviceMemory(),m_pressure_gc_memory,available))return;
+    } else if (!available || *available >= GpuBudget::kGtPreallocLowRam) return;
 	m_gt_last_alternate_trim = m_gc_tick;
 	uint64_t bytes_queued = 0;
 	uint32_t images_queued = 0;
@@ -4303,6 +4305,9 @@ void TextureCache::TrimGtInactiveBackings() {
 		if (image == nullptr || !image->registered || image->depth_id ||
 		    image->binding.is_bound || image->binding.is_target)
 			return false;
+        if(astro && !GpuBudget::AstroAlternateEligible(image->registered,bool(image->depth_id),
+           image->bindless_pinned,image->binding.is_bound,image->binding.is_target,image->usage.video_out,
+           !image->kept_gpu_layers.empty()||!image->kept_unwatched.empty()))return false;
 		const uint64_t freed = image->ReleaseInactiveBacking();
 		if (freed == 0) return false;
 		bytes_queued += freed;
@@ -4310,6 +4315,14 @@ void TextureCache::TrimGtInactiveBackings() {
 		return bytes_queued >= 256u * GpuBudget::MiB || images_queued >= 48;
 	});
 	if (!images_queued) return;
+    if(astro) {
+        // The alternate handles are retired by the existing completion callback.
+        // Do NOT force submission/wait or subtract queued bytes from live usage.
+        Log::WriteToConsoleAndLog(fmt::format(
+            "[ASTRO_ALTERNATE_RECLAIM] host_available={}MiB queued={}MiB images={} tick={} forced_wait=0\\n",
+            *available/GpuBudget::MiB,bytes_queued/GpuBudget::MiB,images_queued,m_gc_tick));
+        return;
+    }
 	// Deferred destruction must run before the following texture allocation.
 	m_scheduler.Finish();
 	Log::WriteToConsoleAndLog(fmt::format(

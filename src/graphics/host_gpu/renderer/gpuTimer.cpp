@@ -128,8 +128,9 @@ uint32_t ParseCrumbKinds(const char* spec) {
 
 GpuTimer::GpuTimer(GraphicContext& graphics, MasterSemaphore& master)
     : m_graphics(graphics), m_master(master) {
-	m_light = !Common::PerfStats::Enabled() && UfcPerf::DsCostsEnabled();
-	if ((!Common::PerfStats::Enabled() && !m_light) || graphics.queue_family == static_cast<uint32_t>(-1)) {
+	m_sample_regions = !Common::PerfStats::Enabled() && UfcPerf::AstroEnabled();
+	m_light = !Common::PerfStats::Enabled() && !m_sample_regions && (UfcPerf::DsCostsEnabled() || UfcPerf::UfcStageCostsEnabled());
+	if ((!Common::PerfStats::Enabled() && !m_light && !m_sample_regions) || graphics.queue_family == static_cast<uint32_t>(-1)) {
 		return;
 	}
 	// Keep lightweight DS cost collection unless explicitly disabled. Full per-region
@@ -152,10 +153,10 @@ GpuTimer::GpuTimer(GraphicContext& graphics, MasterSemaphore& master)
 	m_last_dump_ns = Common::PerfStats::Detail::MonotonicNs();
 	m_start_ns     = m_last_dump_ns;
 	m_instance     = g_instances.fetch_add(1, std::memory_order_relaxed);
-	if (m_instance == 0) {
+	if (m_instance == 0 && !m_sample_regions) {
 		CreateProbe();
 	}
-	if (EnvLong("KYTY_GPU_BREADCRUMBS", 0) != 0) {
+	if (!m_sample_regions && EnvLong("KYTY_GPU_BREADCRUMBS", 0) != 0) {
 		CreateBreadcrumbs();
 	}
 	{
@@ -372,7 +373,8 @@ std::pair<vk::QueryPool, uint32_t> GpuTimer::AcquirePool() {
 		m_free_pools.pop_back();
 		return pool;
 	}
-	if (m_light && m_all_pools.size() >= 4) return {nullptr, 0};
+	if ((m_light && m_all_pools.size() >= 4) ||
+        (m_sample_regions && m_all_pools.size() >= 8)) return {nullptr, 0};
 	vk::QueryPoolCreateInfo create {};
 	create.queryType  = vk::QueryType::eTimestamp;
 	create.queryCount = m_light ? 2u : kQueriesPerBuffer;
@@ -389,19 +391,23 @@ void GpuTimer::Begin(vk::CommandBuffer buffer) {
 		return;
 	}
 	EXIT_IF(m_recording);
-	if (m_light) {
+	if(m_sample_regions)++m_sample_eligible;
+	if (m_light || m_sample_regions) {
 		m_sample_rng ^= m_sample_rng << 13;
 		m_sample_rng ^= m_sample_rng >> 17;
 		m_sample_rng ^= m_sample_rng << 5;
-		if ((m_sample_rng & 63u) != 0u) return;
+		if ((m_sample_rng & (m_sample_regions?7u:63u)) != 0u) return;
+        if(m_sample_regions)++m_sample_selected;
 	}
 	Collect();
 	if (!m_light) RecordProbe(buffer);
 	m_current                = {};
 	const auto [pool, dirty] = AcquirePool();
 	if (pool == nullptr) {
+        if(m_sample_regions)++m_sample_pool_refused;
 		return;
 	}
+    m_current_truncated=false;
 	m_current.pool = pool;
 	buffer.resetQueryPool(pool, 0, dirty);
 	buffer.writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe, m_current.pool, 0);
@@ -416,9 +422,11 @@ void GpuTimer::Begin(vk::CommandBuffer buffer) {
 void GpuTimer::Mark(vk::CommandBuffer buffer, const char* kind, uint64_t hash,
                     const GpuPassInfo& pass) {
 	// Keep the last query for End().
-	if (!m_recording || m_light || m_current.count + 1 >= kQueriesPerBuffer) {
-		return;
-	}
+	if (!m_recording || m_light) return;
+    if(m_current.count+1>=kQueriesPerBuffer) {
+        if(m_sample_regions && !m_current_truncated){++m_sample_truncated;m_current_truncated=true;}
+        return;
+    }
 	buffer.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, m_current.pool,
 	                      m_current.count++);
 	m_current.labels.push_back({kind, hash, pass});
@@ -461,7 +469,7 @@ void GpuTimer::Collect() {
 	// Only the GPU progress the renderer already observed: querying the timeline here would
 	// perturb what is being measured (it is a kernel call on some drivers).
 	std::vector<uint64_t> stamps;
-	while (!m_pending.empty() && (m_light ? m_pending.front().tick <= m_master.KnownGpuTick()
+	while (!m_pending.empty() && ((m_light || m_sample_regions) ? m_pending.front().tick <= m_master.KnownGpuTick()
 	                                     : m_master.IsFree(m_pending.front().tick))) {
 		auto& recording = m_pending.front();
 		stamps.resize(recording.count);
@@ -473,6 +481,7 @@ void GpuTimer::Collect() {
 				const auto ticks = (stamps[1] - stamps[0]) & m_valid_mask;
 				UfcPerf::NoteGpuSample(static_cast<uint64_t>(static_cast<double>(ticks) * m_period_ns));
 			} else {
+                if(m_sample_regions)++m_sample_collected;
 				Account(recording, stamps);
 			}
 		}
@@ -575,16 +584,27 @@ void GpuTimer::MaybeDump() {
 	std::vector<std::pair<std::string, Cost>> sorted(m_costs.begin(), m_costs.end());
 	std::sort(sorted.begin(), sorted.end(),
 	          [](const auto& a, const auto& b) { return a.second.ns > b.second.ns; });
-	if (sorted.empty()) {
+	if (sorted.empty() && !m_sample_regions) {
 		return;
 	}
 	char head[96];
 	std::snprintf(head, sizeof(head), "[perf-gpu%u] busy=%.1fms/s top regions (ms/s, count/s):",
 	              m_instance, static_cast<double>(m_window_busy_ns) / 1e6 / seconds);
 	std::string line = head;
+    if(m_sample_regions) {
+        // These are observed sums only, not extrapolated GPU utilization.
+        char sample[320];
+        std::snprintf(sample,sizeof(sample),"[ASTRO_GPU%u] dt_s=%.3f p=1/8 eligible=%" PRIu64
+            " selected=%" PRIu64 " collected=%" PRIu64 " pool_refused=%" PRIu64
+            " truncated=%" PRIu64 " pending=%zu sampled_cb_ms=%.3f top_sampled_regions (ms/s,count/s):",
+            m_instance,seconds,m_sample_eligible,m_sample_selected,m_sample_collected,
+            m_sample_pool_refused,m_sample_truncated,m_pending.size(),m_window_busy_ns/1e6);
+        line=sample;
+        m_sample_eligible=m_sample_selected=m_sample_collected=m_sample_pool_refused=m_sample_truncated=0;
+    }
 	char        file_name[32];
 	std::snprintf(file_name, sizeof(file_name), "_perf_gpu%u.txt", m_instance);
-	if (FILE* out = std::fopen(file_name, "w"); out != nullptr) {
+	if (FILE* out = m_sample_regions?nullptr:std::fopen(file_name, "w"); out != nullptr) {
 		std::fprintf(out, "# last %.1f s, GPU busy %.1f ms/s; region ms/s, count/s, us/each, "
 		                  "draws/each, Kindices/each\n",
 		             seconds, static_cast<double>(m_window_busy_ns) / 1e6 / seconds);
@@ -600,7 +620,7 @@ void GpuTimer::MaybeDump() {
 		}
 		std::fclose(out);
 	}
-	for (size_t i = 0; i < std::min(sorted.size(), LogTop()); i++) {
+	for (size_t i = 0; i < std::min(sorted.size(), m_sample_regions?size_t{16}:LogTop()); i++) {
 		const auto& [name, cost] = sorted[i];
 		char part[192];
 		std::snprintf(part, sizeof(part), " [%s]=%.1f(%.0f)", name.c_str(),
@@ -608,7 +628,8 @@ void GpuTimer::MaybeDump() {
 		              static_cast<double>(cost.count) / seconds);
 		line += part;
 	}
-	Common::PerfStats::EmitLine(line);
+	if(m_sample_regions)Log::WriteToConsoleAndLog(line+"\n");
+    else Common::PerfStats::EmitLine(line);
 	m_costs.clear();
 	m_window_busy_ns = 0;
 }

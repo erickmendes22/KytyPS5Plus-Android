@@ -64,16 +64,15 @@ inline constexpr uint64_t        kWrittenChunkBytes = 8 * MiB;
     return threshold != 0 && live - std::min(live, queued_clean) < threshold;
 }
 
-// Astro Bot #984 has clean image churn below the pressure threshold and
-// substantial host headroom during those intervals. Avoid reclaiming its
-// working set merely to reach the normal 55% target. Never defer critical
-// collection, written-image protection or unknown/low-RAM recovery.
-[[nodiscard]] constexpr uint64_t AstroCleanTarget(Thresholds thresholds,uint64_t live,
-                                                  std::optional<uint64_t> available) {
-    if(!available || *available < 2*GiB || !thresholds.trigger ||
-       thresholds.pressure<=thresholds.trigger || live>=thresholds.critical)
-        return thresholds.trigger;
-    return thresholds.pressure;
+// #988 Astro: prefer cold alternate allocation retirement over primary
+// image churn. No action on missing headroom, small working sets or healthy RAM.
+[[nodiscard]] constexpr bool AstroTrimAlternates(uint64_t live,uint64_t pressure,
+                                                 std::optional<uint64_t> available) {
+    return pressure && available && live>=pressure && *available<2*GiB;
+}
+[[nodiscard]] constexpr bool AstroAlternateEligible(bool registered,bool depth_record,
+    bool pinned,bool bound,bool target,bool video_out,bool retained_layers) {
+    return registered && !depth_record && !pinned && !bound && !target && !video_out && !retained_layers;
 }
 
 // PPSA24156: the two Android REASON_LOW_MEMORY sessions (09:54 / 09:58)

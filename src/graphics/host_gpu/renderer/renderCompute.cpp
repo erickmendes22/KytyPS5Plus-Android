@@ -7459,6 +7459,26 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 	buffer.MarkGpu("cs", program.shader_hash);
 	RetagDsRecordedComputeWrites(m_context, bindings, ds_preparation_tick);
 	RememberDsBufferProducers(m_context, bindings, false, submit_id);
+    if(m_context.GetBufferCache().CanResolveGpuColorMetadata()) {
+        constexpr std::array<uint64_t,3> residual{0x11c65c0000ull,0x11c2620000ull,0x11c26a0000ull};
+        static thread_local std::array<uint64_t,3> events{};
+        for(const auto& res:program.info.buffers) {
+            if(!res.written || res.descriptor_index>=bindings.buffer_sources.size())continue;
+            const auto& source=bindings.buffer_sources[res.descriptor_index];
+            uint64_t folded=0;
+            if(!source.size || !Kernel::AddressFold::FoldSpan(source.address,source.size,&folded))continue;
+            for(size_t i=0;i<residual.size();++i) {
+                if(!GuestRange{folded,source.size}.Valid() || folded>=residual[i]+8192 ||
+                   residual[i]>=folded+source.size)continue;
+                const auto n=++events[i];
+                if(n<=16 || (n&255u)==0)Log::WriteToConsoleAndLog(fmt::format(
+                    "[UFC6_RESIDUAL_WRITER] target=0x{:x} serial={} shader=0x{:x} tick={} base=0x{:x} bytes={} slot={} fill_kind={} fill_resource={} fill_value=0x{:x} indirect={} read={} atomic={} dma={} bda_write={} images={}\\n",
+                    residual[i],n,program.shader_hash,ufc_recorded_tick,folded,source.size,res.descriptor_index,
+                    unsigned(resources.uniform_fill.kind),resources.uniform_fill.resource,resources.uniform_fill.value,
+                    bool(descriptor_dispatch.buffer),res.read,res.atomic,program.info.uses_dma,program.info.bda_writes,program.info.images.size()));
+            }
+        }
+    }
     // Keep executing the original shader. A complete uniform store may
     // subsequently certify a real metadata clear without a GPU wait.
     if(m_context.GetBufferCache().CanResolveGpuColorMetadata() &&
@@ -7491,7 +7511,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
            resource.image_alias==ShaderRecompiler::IR::BufferResource::NoImageAlias &&
            resource.chunk_count==1 && slot<bindings.buffers.size() &&
            ResolveComputeBufferFill(input_info,guest[0],guest[1],guest[2],
-                                    mode,descriptor,value,bytes) && value==0) {
+                                    mode,descriptor,value,bytes) && value==uint32_t(uint8_t(value))*0x01010101u) {
             uint64_t dest=0;
             bool disjoint=Kernel::AddressFold::FoldSpan(descriptor.Base48(),bytes,&dest);
             for(size_t i=0;disjoint && i<resources.buffers.size();++i) {
@@ -7509,7 +7529,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
                 if(disjoint && bound.buffer && bound.range!=VK_WHOLE_SIZE && adjustment<=bound.range &&
                    bytes<=bound.range-adjustment && adjustment<=UINT64_MAX-bound.offset)
                     m_context.GetBufferCache().RecordComputeColorZero(descriptor.Base48(),bytes,
-                        bound.buffer,bound.offset+adjustment,ufc_recorded_tick,program.shader_hash);
+                        bound.buffer,bound.offset+adjustment,ufc_recorded_tick,program.shader_hash,value);
             }
         }
     }

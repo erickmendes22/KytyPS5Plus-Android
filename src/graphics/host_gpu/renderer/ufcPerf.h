@@ -106,7 +106,7 @@ struct WaitSnapshot {
                                      WaitCause fallback = WaitCause::Other);
 void Add(Site site, uint64_t duration_ns, WaitTag wait);
 [[nodiscard]] WaitSnapshot TakeWaitAttribution();
-[[nodiscard]] std::string FormatWaitAttribution(const WaitSnapshot& snapshot, double seconds, bool ufc = false);
+[[nodiscard]] std::string FormatWaitAttribution(const WaitSnapshot& snapshot, double seconds, bool ufc = false, bool astro = false);
 void NoteDescriptor(bool reused);
 void NoteSubmit(uint32_t work_items);
 void NoteBatch(uint32_t queued_command_buffers);
@@ -134,6 +134,9 @@ void ReportMaybe();
 enum class Stage : uint8_t { Other, Pipeline, Materialize, SrtWalk, Variant, CoherentRead,
                              Buffers, Images, Descriptors, IndirectFixup, Flush, Wait, Count };
 bool DsCostsEnabled();
+bool AstroEnabled();
+bool UfcStageCostsEnabled();
+void NoteOcclusionDump(uint64_t address,uint64_t submit,uint64_t tick,uint64_t counter);
 inline thread_local bool sampling_stages = false;
 // Counts from the same sampled packets as DS_COST, not lifetime totals or
 // per-plan timings. TLS increments avoid an atomic or timer on each lookup.

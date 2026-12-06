@@ -63,6 +63,19 @@ constexpr std::array<uint64_t,3> NoClearWordOffsets(uint64_t bytes) {
     if(bytes<4 || (bytes&3u))return {UINT64_MAX,UINT64_MAX,UINT64_MAX};
     return {0,bytes-4,(bytes/2)&~uint64_t{3}};
 }
+// A single authoritative word can disprove a uniform decodable slice.
+template<class Read>
+constexpr bool ProbeNoClear(uint64_t bytes,uint32_t mask,Read&& read) {
+    for(auto offset:NoClearWordOffsets(bytes)) {
+        if(offset==UINT64_MAX)continue;
+        uint32_t word=0;
+        if(read(offset,word) && NoClearWord(word,mask))return true;
+    }
+    return false;
+}
+constexpr bool CompletedWord(uint64_t writer,uint64_t known,uint64_t current,bool coherent,bool exact) {
+    return writer && writer<=known && writer<current && coherent && exact;
+}
 // CPU reference for gpu_metadata_scan.comp: the real GPU output is conditional
 // on every word matching its first byte and the host decoder accepting that code.
 inline constexpr std::array<uint32_t,4> ClearDraw(uint32_t index) {

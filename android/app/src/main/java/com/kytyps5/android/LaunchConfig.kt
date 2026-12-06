@@ -176,6 +176,11 @@ object LaunchArgs {
                     "--gpu-memory-budget", "auto", "--gpu-evict-written", "1",
                     "--vma-block-size", "32", "--env", "KYTY_STAGING_MIB=32",
                     "--env", "KYTY_PRESENT_COMPACT=1", "--env", "KYTY_WOLVERINE_RT_ALIAS_RECLAIM=1") else emptyArray()) +
+            // Astro telemetry uses sampled command buffers and existing PM4 counters.
+            // No full CPU profiler, clock probe, GPU readback or forced submission.
+            (if (titleId.equals("PPSA21564", ignoreCase = true) ||
+                 titleId.equals("PPSA21567", ignoreCase = true))
+                arrayOf("--env", "KYTY_ASTRO_PERF=1") else emptyArray()) +
             // UFC 6 (PPSA23566) uses persistent depth and stencil state across
             // dependent graphics passes. Asynchronous shader translation skips a
             // draw whenever a shader/pipeline is still being built; that draw is
@@ -225,6 +230,7 @@ object LaunchArgs {
                     // timeline waits, descriptor work and GC. No sampler
                     // signals, per-draw logs, readbacks or GPU instrumentation.
                     "--env", "KYTY_UFC6_PERF=1",
+                    "--env", "KYTY_UFC6_STAGE_COSTS=1",
                     // U59-derived fix: skip only per-draw fatal scalar-overlap
                     // audit, not actual resource barriers or producer tracking.
                     "--env", "KYTY_UFC6_SKIP_SCALAR_OVERLAP_AUDIT=1",
