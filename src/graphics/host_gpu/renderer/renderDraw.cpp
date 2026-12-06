@@ -6526,8 +6526,8 @@ static void LogIndirectFallback(const char* reason,const IndirectDrawArgs& args,
     if(args.ds_split_child) {
         static std::atomic<uint64_t> ds_events{};
         const auto n=ds_events.fetch_add(1,std::memory_order_relaxed);
-        if(n<32 || n%128==0) std::printf("[DS_038_GPU_REFUSAL] event=%llu reason=\"%s\" address=0x%llx\n",
-            static_cast<unsigned long long>(n),reason,static_cast<unsigned long long>(args.args_addr));
+        if(n<32 || n%128==0) Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_038_GPU_REFUSAL] event={} reason=\"{}\" address=0x{:x}\n",n,reason,args.args_addr));
     }
     if(UfcPerf::AstroEnabled()) {
         static std::atomic<uint64_t> events{};

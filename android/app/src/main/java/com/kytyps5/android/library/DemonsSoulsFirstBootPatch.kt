@@ -61,11 +61,14 @@ object DemonsSoulsFirstBootPatch {
         Site("Contact shadow variant 1", 0x9e005eL, 16, "4180bf9100000001488b80d80a000048", 0, hexBytes("803dc161ae010190")),
         Site("Contact shadow variant 2", 0x9e0521L, 16, "4180bf9100000001488b80d80a000048", 0, hexBytes("803dfe5cae010190")),
         Site("Contact shadow predicate", 0x9e3d1bL, 16, "80b891000000017529c5f857c0c5f82e", 0, hexBytes("803d0425ae0101")),
-        Site("Cascade shadow list producer", 0xa0b15fL, 16, "80b8cd000000010f857d010000488b85", 0, hexBytes("803dc0b0ab0101")),
-        Site("Cascade shadow preparation", 0xa0bd6dL, 16, "80b8cd00000001759a488d358b865502", 0, hexBytes("803db2a4ab0101")),
-        Site("Resolve cascade shadow consumer", 0xa11300L, 16, "80b8cd000000017514488b85d8fdffff", 0, hexBytes("803d1f4fab0101")),
-        Site("Cascade shadow material consumer", 0xab1b1fL, 16, "80b9cd000000010f8544fcffffc5fc10", 0, hexBytes("803d0047a10101")),
         Site("IBL occlusion optional preparation", 0x9d5fb6L, 16, "4180be710700000175494c8d7dc0488d", 0, hexBytes("803d6902af010190")),
+    )
+    // Shared between the two opt-in shadow controls; emit each address once.
+    private val cascadeShadowSites = listOf(
+        Site("Sombras em cascata a0b15f", 0xa0b15fL, 16, "80b8cd000000010f857d010000488b85", 0, hexBytes("803dc0b0ab0101")),
+        Site("Sombras em cascata a0bd6d", 0xa0bd6dL, 16, "80b8cd00000001759a488d358b865502", 0, hexBytes("803db2a4ab0101")),
+        Site("Sombras em cascata a11300", 0xa11300L, 16, "80b8cd000000017514488b85d8fdffff", 0, hexBytes("803d1f4fab0101")),
+        Site("Sombras em cascata ab1b1f", 0xab1b1fL, 16, "80b9cd000000010f8544fcffffc5fc10", 0, hexBytes("803d0047a10101")),
     )
     private val sombrasSites = listOf(
         Site("Desativar sombras de luzes locais 1", 0xa0b2e9L, 16, "80b8f0000000014c89ad80feffff0f85", 0, hexBytes("803d36afab0101")),
@@ -73,10 +76,6 @@ object DemonsSoulsFirstBootPatch {
         Site("Desativar sombras de luzes locais 3", 0xa10e46L, 16, "80b8f0000000010f85a00300004889bd", 0, hexBytes("803dd953ab0101")),
         Site("Desativar sombras de luzes locais 4", 0xaafb75L, 16, "80b8f0000000017538c4c17a10873002", 0, hexBytes("803daa66a10101")),
         Site("Desativar sombras de luzes locais 5", 0xaafe48L, 16, "80b8f0000000010f85a8000000c4c17a", 0, hexBytes("803dd763a10101")),
-        Site("Sombras em cascata a0b15f", 0xa0b15fL, 16, "80b8cd000000010f857d010000488b85", 0, hexBytes("803dc0b0ab0101")),
-        Site("Sombras em cascata a0bd6d", 0xa0bd6dL, 16, "80b8cd00000001759a488d358b865502", 0, hexBytes("803db2a4ab0101")),
-        Site("Sombras em cascata a11300", 0xa11300L, 16, "80b8cd000000017514488b85d8fdffff", 0, hexBytes("803d1f4fab0101")),
-        Site("Sombras em cascata ab1b1f", 0xab1b1fL, 16, "80b9cd000000010f8544fcffffc5fc10", 0, hexBytes("803d0047a10101")),
     )
 
     private val particulasSites = listOf(
@@ -161,7 +160,8 @@ object DemonsSoulsFirstBootPatch {
             (if (noParticles) particulasSites else emptyList()) +
             (if (cameraDown) cameraSites else emptyList()) +
             (if (noSsr) ssrOffSites else emptyList()) +
-            (if (noRemainingShadows) remainingShadowSites else emptyList())
+            (if (noRemainingShadows) remainingShadowSites else emptyList()) +
+            (if (noSpotShadows || noRemainingShadows) cascadeShadowSites else emptyList())
         if (sites.isEmpty()) return Result(error = "No selected Demon's Souls memory patches")
         val candidates = listOf(File(gameDir, "decrypted/eboot.bin"), File(gameDir, "eboot.bin"))
         val errors = mutableListOf<String>()

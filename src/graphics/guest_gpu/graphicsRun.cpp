@@ -57,6 +57,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <fmt/format.h>
 
 namespace Libs::Graphics {
 
@@ -1707,14 +1708,13 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 	    record>=m_draw_indirect_args_base_addr &&
 	    uint64_t{draw_count}*stride_in_bytes<=UINT64_MAX-record;
 	if (ds038) {
-		static uint64_t packets=0;
-		const auto n=++packets;
-		if(n<=16 || (n&255u)==0) std::printf(
-		    "[DS_038_PACKET] n=%llu submit=%llu address=0x%llx count=%u stride=%u count_from_gpu=%u capacity=%u vertex_reg=0x%x instance_reg=0x%x first_reg=0x%x subdraw_reg=0x%x split=%u\n",
-		    static_cast<unsigned long long>(n),static_cast<unsigned long long>(m_submit_id),
-		    static_cast<unsigned long long>(record),draw_count,stride_in_bytes,
+		static std::atomic<uint64_t> packets{0};
+		const auto n=packets.fetch_add(1,std::memory_order_relaxed)+1;
+		if(n<=16 || (n&255u)==0) Log::WriteToConsoleAndLog(fmt::format(
+		    "[DS_038_PACKET] n={} submit={} address=0x{:x} count={} stride={} count_from_gpu={} capacity={} vertex_reg=0x{:x} instance_reg=0x{:x} first_reg=0x{:x} subdraw_reg=0x{:x} split={}\n",
+		    n,m_submit_id,record,draw_count,stride_in_bytes,
 		    unsigned(count_addr!=nullptr),m_index_buffer_size,registers.vertex_offset,registers.instance_offset,
-		    registers.index_offset,registers.draw_index,unsigned(split));
+		    registers.index_offset,registers.draw_index,unsigned(split)));
 	}
 	for (uint32_t i = 0; i < draw_count; i++) {
 		const auto args_addr = m_draw_indirect_args_base_addr + data_offset +
@@ -1729,11 +1729,11 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 			if(TryDrawIndirectOnGpu(data_offset+i*stride_in_bytes,1,nullptr,stride_in_bytes,
 			                         child_regs,true,true)) {
 				Common::PerfStats::Count(Common::PerfStats::Counter::IndirectDrawsGpu);
-				static uint64_t children=0;
-				const auto n=++children;
-				if(n<=16 || (n&255u)==0) std::printf("[DS_038_GPU_CHILD] n=%llu submit=%llu address=0x%llx subdraw=%u\n",
-				    static_cast<unsigned long long>(n),static_cast<unsigned long long>(m_submit_id),
-				    static_cast<unsigned long long>(args_addr),i);
+				static std::atomic<uint64_t> children{0};
+				const auto n=children.fetch_add(1,std::memory_order_relaxed)+1;
+				if(n<=16 || (n&255u)==0) Log::WriteToConsoleAndLog(fmt::format(
+				    "[DS_038_GPU_CHILD] n={} submit={} address=0x{:x} subdraw={}\n",
+				    n,m_submit_id,args_addr,i));
 				continue;
 			}
 		}

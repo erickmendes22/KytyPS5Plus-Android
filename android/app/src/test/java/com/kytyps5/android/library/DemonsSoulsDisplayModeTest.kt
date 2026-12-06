@@ -80,6 +80,11 @@ class DemonsSoulsDisplayModeTest {
             0xbfb2f1 to "8b8a9c07000041898e14020000",
             0xa6a3e9 to "80b829090000000f84c3000000",
             0xa0f67f to "4180bd28090000010f850c010000",
+            0xa0b2e9 to "80b8f0000000014c89ad80feffff0f85",
+            0xa0c1ed to "80b8f00000000175aa496387201a0000",
+            0xa10e46 to "80b8f0000000010f85a00300004889bd",
+            0xaafb75 to "80b8f0000000017538c4c17a10873002",
+            0xaafe48 to "80b8f0000000010f85a8000000c4c17a",
         )) bytes(sig).copyInto(image, codeOffset + va - codeVa)
         "SpotShadows\u0000".toByteArray().copyInto(image, dataOffset + 0x24c621b - dataVa)
         "RenderSpecularIBL\u0000".toByteArray().copyInto(image, dataOffset + 0x2483106 - dataVa)
@@ -105,11 +110,11 @@ class DemonsSoulsDisplayModeTest {
             Triple(0x9e005eL, "4180bf9100000001488b80d80a000048", "803dc161ae010190"),
             Triple(0x9e0521L, "4180bf9100000001488b80d80a000048", "803dfe5cae010190"),
             Triple(0x9e3d1bL, "80b891000000017529c5f857c0c5f82e", "803d0425ae0101"),
+            Triple(0x9d5fb6L, "4180be710700000175494c8d7dc0488d", "803d6902af010190"),
             Triple(0xa0b15fL, "80b8cd000000010f857d010000488b85", "803dc0b0ab0101"),
             Triple(0xa0bd6dL, "80b8cd00000001759a488d358b865502", "803db2a4ab0101"),
             Triple(0xa11300L, "80b8cd000000017514488b85d8fdffff", "803d1f4fab0101"),
             Triple(0xab1b1fL, "80b9cd000000010f8544fcffffc5fc10", "803d0047a10101"),
-            Triple(0x9d5fb6L, "4180be710700000175494c8d7dc0488d", "803d6902af010190"),
             )
             for (mask in listOf(1,3,2,0)) {
                 val noSsr = mask and 1 != 0
@@ -140,6 +145,19 @@ class DemonsSoulsDisplayModeTest {
                     assertEquals(replacement + sig.substring(replacement.length), write.getString("on"))
                 }
             }
+            // Both toggles can coexist. Each byte range must have one writer.
+            val both = DemonsSoulsFirstBootPatch.prepare(root, root, firstBoot = false,
+                noSpotShadows = true, noRemainingShadows = true, noSsr = true)
+            assertNotNull(both.error, both.path)
+            val all = org.json.JSONObject(both.path!!.readText()).getJSONArray("mods")
+            val spans = (0 until all.length()).map { i ->
+                val write = all.getJSONObject(i).getJSONArray("memory").getJSONObject(0)
+                val address = write.getString("offset").toLong(16)
+                address to (address + write.getString("off").length / 2)
+            }.sortedBy { it.first }
+            assertTrue(spans.zipWithNext().all { (a, b) -> a.second <= b.first })
+            for (address in listOf(0xa0b15fL, 0xa0bd6dL, 0xa11300L, 0xab1b1fL))
+                assertEquals(1, spans.count { it.first == address })
             // Upgrade the prior managed profile without changing the original backup.
             assertTrue(DemonsSoulsDisplayMode.configureGamePatches(root, false, noRemainingShadows = true).ok)
             config.writeText(config.readText().replace("+r_enableAmbientShadowingLocalLightSource = false\n", "")
