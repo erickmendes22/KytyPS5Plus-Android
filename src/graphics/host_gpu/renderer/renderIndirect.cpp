@@ -161,7 +161,8 @@ uint64_t IndirectDrawFixup::GuestRecordsSize(const IndirectDrawArgs& args) {
 	const uint64_t size =
 	    uint64_t {args.stride} * (args.max_count - 1u) + RecordBytes(args.indexed);
 	// Every record must be readable guest memory: a GPU-written count may cover all of them.
-	return LibKernel::Memory::ClampRangeSize(args.args_addr, size) == size ? size : 0;
+	return args.args_addr != 0 && args.args_addr <= UINT64_MAX-size &&
+	       LibKernel::Memory::IsMappedRange(args.args_addr, size) ? size : 0;
 }
 
 IndirectDrawFixup::Sources IndirectDrawFixup::AcquireSources(const IndirectDrawArgs& args) {

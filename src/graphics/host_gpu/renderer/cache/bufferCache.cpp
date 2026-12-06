@@ -2221,7 +2221,7 @@ bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint6
         [&](uint32_t& word){return verify(&word);});
     // Keep residual wait visible; a native read is not automatically free.
     struct Counts { uint64_t attempts=0,hits=0,total_wait_ns=0; };
-    static thread_local std::array<Counts,7> counts{};
+    static thread_local std::array<Counts,MeasuredIndirectRead::TargetCount> counts{};
     auto& [attempts,hits,total_wait_ns]=counts[target];
     const auto n=++attempts;
     hits+=accepted;total_wait_ns+=wait_ns;

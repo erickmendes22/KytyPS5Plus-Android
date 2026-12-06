@@ -62,6 +62,7 @@ class DemonsSoulsDisplayModeTest {
             0x9d5143 to "448ba0880700004585e40f8433010000",
             0x9d6052 to "83b888070000010f8584000000488d5d",
             0x9d6941 to "0fb683680700008b8b880700000fb6b37207000083f001",
+            0x9d6748 to "84c0755141837f0c00754a488d05ae45",
             0xa07a0d to "488d0df2b6a701",
             0xa07a55 to "e876ecfcff",
             0x9cf314 to "4180bd0c010000010f85d8030000488b",
@@ -103,6 +104,7 @@ class DemonsSoulsDisplayModeTest {
             Triple(0x9d5143L, "448ba0880700004585e40f8433010000", "41bc0000000090"),
             Triple(0x9d6052L, "83b888070000010f8584000000488d5d", "803dcd01af0101"),
             Triple(0x9d6941L, "0fb683680700008b8b880700000fb6b37207000083f001", "b8000000009090b90000000090"),
+            Triple(0x9d6748L, "84c0755141837f0c00754a488d05ae45", "84c0755141837f0c009090"),
             Triple(0x9cf314L, "4180bd0c010000010f85d8030000488b", "803d0b6faf010190"),
             Triple(0x9d15afL, "410fb68d0c0100000fb6d28d0c510fb6", "b900000000909090"),
             Triple(0x9cff26L, "80b80f010000010f853dfdffff488b43", "803df962af0101"),
@@ -135,7 +137,7 @@ class DemonsSoulsDisplayModeTest {
                     noSsr = noSsr, noRemainingShadows = noShadows)
                 assertNotNull(prepared.error, prepared.path)
                 val mods = org.json.JSONObject(prepared.path!!.readText()).getJSONArray("mods")
-                val chosen = expected.filterIndexed { i, _ -> if (i < 3) noSsr else noShadows }
+                val chosen = expected.filterIndexed { i, _ -> if (i < 4) noSsr else noShadows }
                 assertEquals(chosen.size, mods.length())
                 for ((i, entry) in chosen.withIndex()) {
                     val (va, sig, replacement) = entry

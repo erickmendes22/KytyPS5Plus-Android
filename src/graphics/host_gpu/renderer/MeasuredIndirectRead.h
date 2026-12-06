@@ -2,6 +2,7 @@
 #include <cstdint>
 
 namespace Libs::Graphics::MeasuredIndirectRead {
+inline constexpr uint32_t TargetCount = 9;
 // #984: measured ordinary and branch readers. Identity only scopes attempts;
 // actual ownership and exact writer version certify the returned word.
 constexpr uint32_t TargetIndex(uint32_t opcode, uint64_t shader, uint64_t address,
@@ -13,6 +14,7 @@ constexpr uint32_t TargetIndex(uint32_t opcode, uint64_t shader, uint64_t addres
         case 0x873eb8affbd8bf12ull: return 1;
         case 0x8d81d528da05dbb3ull: return 2;
         case 0xc81ea83ba9cf3225ull: return 3;
+        case 0xb213157ad251f2c7ull: return 7;
         }
     }
     if (!ordinary && opcode == 0x15u) {
@@ -20,13 +22,15 @@ constexpr uint32_t TargetIndex(uint32_t opcode, uint64_t shader, uint64_t addres
         if (shader == 0x6b9fe9e6f4494251ull) return 5;
     }
     if (!ordinary && opcode == 0x16u && shader == 0x357f975113c02969ull) return 6;
+    if (!ordinary && opcode == 0x16u && shader == 0x9f9677a03f555ffCull) return 8;
     return UINT32_MAX;
 }
 constexpr bool Target(uint32_t opcode,uint64_t shader,uint64_t address,uint64_t bytes,bool ordinary=true) {
     return TargetIndex(opcode,shader,address,bytes,ordinary)!=UINT32_MAX;
 }
 constexpr bool NativeLeafConsumer(uint32_t opcode,uint64_t shader) {
-    return TargetIndex(opcode,shader,4,4,true)<4;
+    const auto index=TargetIndex(opcode,shader,4,4,true);
+    return index<4 || index==7;
 }
 constexpr bool NativeLeafWriter(bool scoped,uint64_t writer,uint64_t current,bool exact) {
     return scoped && writer!=0 && writer<=current && exact;

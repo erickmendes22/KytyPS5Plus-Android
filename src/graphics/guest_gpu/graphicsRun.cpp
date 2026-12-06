@@ -1719,8 +1719,17 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 	for (uint32_t i = 0; i < draw_count; i++) {
 		const auto args_addr = m_draw_indirect_args_base_addr + data_offset +
 		                       static_cast<uint64_t>(i) * stride_in_bytes;
-		if (split && m_renderer.GetBufferCache().CanPreserveDeferredBuffer(args_addr,20) &&
-		    m_renderer.GetBufferCache().HasGpuDirtyBytes(args_addr+4,4)) {
+		const bool child_preserved = split && m_renderer.GetBufferCache().CanPreserveDeferredBuffer(args_addr,20);
+		const bool child_dirty = child_preserved && m_renderer.GetBufferCache().HasGpuDirtyBytes(args_addr+4,4);
+		const bool child_priority = child_dirty && GetScheduler().HasOutstandingPriorityBackingWrite(args_addr,20);
+		if (split && (!child_preserved || !child_dirty || child_priority)) {
+			static std::atomic<uint64_t> refused{0};
+			const auto n=refused.fetch_add(1,std::memory_order_relaxed)+1;
+			if(n<=16 || (n&255u)==0) Log::WriteToConsoleAndLog(fmt::format(
+			    "[DS_038_CHILD_FALLBACK] n={} submit={} address=0x{:x} preserved={} dirty={} priority={}\n",
+			    n,m_submit_id,args_addr,unsigned(child_preserved),unsigned(child_dirty),unsigned(child_priority)));
+		}
+		if (child_dirty && !child_priority) {
 			// Exactly the same static SGPR write as PatchIndirectDrawOffsets;
 			// the original dynamic destinations have all been proven absent.
 			PatchIndirectDrawOffsets(*this,registers,0,0,0,i);

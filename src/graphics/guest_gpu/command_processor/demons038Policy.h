@@ -22,4 +22,9 @@ constexpr bool LargeIndexEligible(bool scoped, uint32_t index_capacity, uint64_t
     return scoped && index_capacity == HistoricalIndexCapacity && bytes == HistoricalIndexBytes &&
            fully_mapped && already_preserved;
 }
+// A bounded historical index range can also use authoritative CPU backing.
+constexpr bool LargeIndexBackingEligible(bool preserved, bool dirty, bool pending,
+                                         bool priority, bool image) {
+    return !pending && !priority && !image && (preserved || !dirty);
+}
 } // namespace Libs::Graphics::Demons038

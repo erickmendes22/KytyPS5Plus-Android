@@ -6463,7 +6463,7 @@ static const char* IndirectDrawUnsupported(RenderContext& context, const Command
 	}
 	if (IndirectDrawFixup::GuestRecordsSize(args) == 0 ||
 	    (args.count_addr != 0 &&
-	     LibKernel::Memory::ClampRangeSize(args.count_addr, sizeof(uint32_t)) != sizeof(uint32_t))) {
+	     !LibKernel::Memory::IsMappedRange(args.count_addr, sizeof(uint32_t)))) {
 		return "records are not mapped guest memory";
 	}
 	const auto& hw   = buffer.GetRegisters();
@@ -6497,13 +6497,23 @@ static const char* IndirectDrawUnsupported(RenderContext& context, const Command
 	const uint64_t element = type == Prospero::IndexType::kIndex32 ? 4u : 2u;
 	const uint64_t bytes   = uint64_t {args.index_buffer_size} * element;
 	// The historic three-record DS batch uses an 84 MiB index capacity.
-	// Do not allocate an enlarged buffer speculatively: accept only the exact
-	// capacity whose whole mapped range is already preserved by the cache.
-	const bool large_preserved = bytes>MaxIndexBytes && args.ds_split_child &&
-	    args.index_buffer_size==Demons038::HistoricalIndexCapacity && bytes==Demons038::HistoricalIndexBytes &&
-	    Demons038::LargeIndexEligible(true,args.index_buffer_size,bytes,
-	        args.index_base_addr != 0 && LibKernel::Memory::IsMappedRange(args.index_base_addr,bytes),
-	        context.GetBufferCache().CanPreserveDeferredBuffer(args.index_base_addr,bytes));
+	// Admit only this exact extent, fully mapped, with a preserved buffer or
+	// authoritative CPU backing. Never admit a partial GPU-dirty allocation
+	// or a range with pending publication, priority writers or image aliases.
+	const bool large_preserved = [&] {
+	    if (bytes<=MaxIndexBytes || !args.ds_split_child ||
+	        !Demons038::LargeIndexEligible(true,args.index_buffer_size,bytes,
+	            args.index_base_addr != 0 && LibKernel::Memory::IsMappedRange(args.index_base_addr,bytes),true))
+	        return false;
+	    uint64_t folded=0;
+	    if (!Kernel::AddressFold::FoldSpan(args.index_base_addr,bytes,&folded)) return false;
+	    auto& cache=context.GetBufferCache();
+	    return Demons038::LargeIndexBackingEligible(
+	        cache.CanPreserveDeferredBuffer(args.index_base_addr,bytes),
+	        cache.HasGpuDirtyBytes(folded,bytes),cache.HasPendingBackingPublication(folded,bytes),
+	        context.GetCommandScheduler().HasOutstandingPriorityBackingWrite(folded,bytes),
+	        context.GetTextureCache().HasCachedImageOverlap(folded,bytes));
+	}();
 	if (args.index_base_addr == 0 || bytes == 0 || (bytes > MaxIndexBytes && !large_preserved)) {
 		return "index buffer size";
 	}

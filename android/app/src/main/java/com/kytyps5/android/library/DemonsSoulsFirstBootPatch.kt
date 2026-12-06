@@ -52,6 +52,10 @@ object DemonsSoulsFirstBootPatch {
         // One contiguous checked write: the IBL and SSR selectors are adjacent.
         // This is the SPECULAR pass, not the diffuse IBL/GI producer.
         Site("Specular IBL and SSR disabled variant", 0x9d6941L, 23, "0fb683680700008b8b880700000fb6b37207000083f001", 0, hexBytes("b8000000009090b90000000090")),
+        // SSR dispatch returns false in the disabled state. Suppress the
+        // candidate-count JNE, keeping the original no-candidate path with
+        // resource publication and common epilogue, not an early RET.
+        Site("Specular IBL native no-candidate path", 0x9d6748L, 16, "84c0755141837f0c00754a488d05ae45", 0, hexBytes("84c0755141837f0c009090")),
     )
     private val remainingShadowSites = listOf(
         Site("Ambient shadow pass", 0x9cf314L, 16, "4180bd0c010000010f85d8030000488b", 0, hexBytes("803d0b6faf010190")),

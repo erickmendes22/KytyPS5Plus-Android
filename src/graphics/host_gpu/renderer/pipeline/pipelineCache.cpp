@@ -630,8 +630,10 @@ struct PipelineCache::ProgramCache {
 					const char* value = std::getenv("KYTY_DS_SRT_RETAIN_OUTPUT");
 					return value == nullptr || std::strcmp(value, "0") != 0;
 				}();
-				// This one shader's reconciliation mutates the current flattened SRT.
-				const bool retain = retain_output && !runtime.local_exact_memo && runtime.read_clean_memory != nullptr &&
+				// Reuse the existing exact, same-slot output only after the memo
+				// revalidates its key and reads. UFC's serial exact memo has the
+				// same ownership; the DS reconciliation shader mutates the output.
+				const bool retain = retain_output && runtime.read_clean_memory != nullptr &&
 				    resource_plan.shader_hash != DemonsMaterialScalarPolicy::Shader;
 				EXIT_IF(!memo.Materialize(resource_plan, execution, resources, specialization,
 				                          retain ? Output::Retain : Output::Copy));

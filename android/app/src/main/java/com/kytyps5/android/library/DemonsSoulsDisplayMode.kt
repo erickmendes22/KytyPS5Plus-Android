@@ -97,7 +97,8 @@ object DemonsSoulsDisplayMode {
         listOf(witness(0x94cebb, "c745bc00000000c745b802000000"),
             witness(0x9d5143, "448ba0880700004585e40f8433010000"),
             witness(0x9d6052, "83b888070000010f8584000000488d5d"),
-            witness(0x9d6948, "8b8b880700000fb6b37207000083f001")))
+            witness(0x9d6948, "8b8b880700000fb6b37207000083f001"),
+            witness(0x9d6748, "84c0755141837f0c00754a488d05ae45")))
     private val productionWater = listOf(
         Control("r_waterEnableSim", 0x960536, "488d0566bcb801", 0x24ec1a3,
             witnesses = listOf(witness(0xa6a3e9, "80b829090000000f84c3000000"))),

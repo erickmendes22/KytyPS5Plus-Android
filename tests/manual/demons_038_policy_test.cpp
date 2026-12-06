@@ -29,5 +29,11 @@ int main() {
                        (flags == 7 && cap == HistoricalIndexCapacity && bytes == HistoricalIndexBytes));
                 ++cases;
             }
+    for (unsigned flags = 0; flags < 32; ++flags) {
+        const bool expected = !(flags & 28) && ((flags & 1) || !(flags & 2));
+        assert(LargeIndexBackingEligible(flags & 1, flags & 2, flags & 4,
+                                         flags & 8, flags & 16) == expected);
+        ++cases;
+    }
     std::printf("DS 0x38 split and range policy: %u cases\n", cases);
 }
