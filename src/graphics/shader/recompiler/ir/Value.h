@@ -304,7 +304,10 @@ inline size_t Inst::NumPhiBlocks() const {
 	return num_args == PhiArity ? phi_args.size() : 0;
 }
 inline Value Inst::Arg(size_t index) const {
-	EXIT_IF(index >= NumArgs());
+	if (index >= NumArgs()) {
+		EXIT("IR operand index out of range: opcode=%u index=%zu argc=%zu\n",
+		     static_cast<unsigned>(opcode), index, NumArgs());
+	}
 	if (num_args <= InlineArity) {
 		return fixed_args[index];
 	}

@@ -3,6 +3,12 @@
 #include <cstdint>
 
 namespace Libs::Graphics {
+// A page certificate includes all three negative ownership checks. A
+// refusal is not a positive conflict: fall back to exact subrange probes.
+template<class Dirty,class Pending,class Image>
+bool SrtCleanOwnership(bool proven,Dirty&& dirty,Pending&& pending,Image&& image) {
+    return proven || (!dirty() && !pending() && !image());
+}
 // Negative ownership proofs only. No guest contents, mappings or pointers
 // are retained. A refused proof cannot suppress the ordinary reader.
 class SrtCleanPageProof {

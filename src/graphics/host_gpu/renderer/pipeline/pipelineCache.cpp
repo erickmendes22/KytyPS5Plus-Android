@@ -1603,13 +1603,28 @@ struct PipelineCache::ProgramCache {
 		// Installs a compiled permutation for this draw; the GPU thread owns the entry.
 		const auto install = [&](Permutation&& compiled) -> ShaderProgram {
 			if constexpr(std::is_same_v<InputInfo,ShaderVertexInputInfo>) {
-				if(stage==ShaderType::Mesh && !compiled.handle && (input_info.mesh.passes>1u ||
-				    (input_info.indirect.native_mesh && input_info.indirect.enabled && !input_info.mesh.emulated))) {
+				const bool native_indirect = input_info.indirect.native_mesh &&
+				    input_info.indirect.enabled && !input_info.mesh.emulated;
+				const bool measured_astro = AstroIndirect::MeasuredNativeInstall(UfcPerf::AstroEnabled(),
+				    stage==ShaderType::Mesh, native_indirect, params.hash);
+				// CompilePermutation returns a valid VkShaderModule with id=0.
+				// ShaderProgram::operator bool is deliberately for INSTALLED handles.
+				// Fix the measured Astro witness first; leave other mesh modes
+				// on their historical admission policy until validated separately.
+				const bool refuse = AstroIndirect::RefuseBeforeInstall(measured_astro,
+				    compiled.handle.module != nullptr, static_cast<bool>(compiled.handle));
+				if(stage==ShaderType::Mesh && refuse && (input_info.mesh.passes>1u || native_indirect)) {
 					std::unique_lock lock(programs_mutex);
 					mesh_pass_refused.insert(lookup_key);
+					if(measured_astro) Log::WriteToConsoleAndLog(fmt::format(
+					    "[ASTRO_NATIVE_INSTALL] shader={:016x} accepted=0 module_present={} pre_id={}\n",
+					    params.hash, compiled.handle.module != nullptr, compiled.handle.id));
 					input_info.stage={};
 					return {};
 				}
+				if(measured_astro) Log::WriteToConsoleAndLog(fmt::format(
+				    "[ASTRO_NATIVE_INSTALL] shader={:016x} accepted=1 module_present={} pre_id={}\n",
+				    params.hash, compiled.handle.module != nullptr, compiled.handle.id));
 			}
 			compiled.handle.id = ++next_shader_id;
 			for (auto& replay: compiled.handle.material_coverage) {
@@ -2797,23 +2812,6 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 	auto              first_push_data_cursor = push_data_cursor;
 	const auto        request = [&] {
 	    for(;;) {
-		// Reuse the exact static rejection key before rematerializing the
-		// same failed native variant. Preserve the front/back walk order.
-		if (mesh_active && !mesh_emulated && !WalkFan::t_prewalk &&
-		    vertex_info[0].indirect.native_mesh && vertex_info[0].indirect.enabled &&
-		    m_program_cache->MeshPassesRejected(vertex_params[0],vertex_info[0])) {
-			vertex_info[0].stage = {};
-			if (pixel_active && AstroIndirect::SkipRejectedPreparation(UfcPerf::AstroEnabled(), false, true,
-			        true, vertex_params[0].hash, pixel_params.hash)) {
-				// DrawIndirect will retry the original packet on CPU. Do not prepare
-				// the direct programs twice or count this as dropped geometry.
-				pixel_info.stage = {};
-				result = {};
-				result.ready = false;
-				return;
-			}
-			vertex_info[0].indirect = {};
-		}
 		result = {};
 		push_data_cursor = first_push_data_cursor;
 		// Every stage is requested even when an earlier one is still translating, so the workers

@@ -75,7 +75,10 @@ bool AstroEnabled() {
     return on;
 }
 bool UfcStageCostsEnabled() {
-    static const bool on=EnvEnabled("KYTY_UFC6_PERF") && EnvEnabled("KYTY_UFC6_STAGE_COSTS");
+    static const bool on=[] {
+        const char* value=std::getenv("KYTY_UFC6_STAGE_COSTS");
+        return EnvEnabled("KYTY_UFC6_PERF") && (!value || (value[0]=='1' && value[1]=='\0'));
+    }();
     return on;
 }
 bool Enabled() {

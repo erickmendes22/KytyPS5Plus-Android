@@ -2600,9 +2600,7 @@ bool RenderExecutor::PrepareDrawRenderState(CommandBuffer& buffer, const DrawCal
 		TraceDsGraphicsOutcome(false, false, 0, false, state.ps_active);
 		// --async-shaders: a program is still translating on a worker. The draw is dropped for
 		// this frame (its stage pointers are unset) and drawn once the program is installed.
-		if (!AstroIndirect::PendingNeedsCpuFallback(UfcPerf::AstroEnabled(),
-		        state.indirect.native_mesh, state.vertex_info[0].logical_stage == ShaderType::Mesh,
-		        state.programs.ready)) Common::PerfStats::CountSkippedDraw();
+		Common::PerfStats::CountSkippedDraw();
 		return false;
 	}
 	uint32_t mrt_mask = 0;
@@ -6624,9 +6622,9 @@ bool RenderExecutor::DrawIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	    index_source.size == uint64_t{args.index_buffer_size} * index_source.guest_element_size &&
 	    !m_context.GetTextureCache().HasCachedImageOverlap(args.args_addr,20);
 	if (!PrepareDrawRenderState(buffer, draw, 0, state)) {
-		const bool fallback = args.ds_split_child || AstroIndirect::PendingNeedsCpuFallback(
-		    UfcPerf::AstroEnabled(), state.indirect.native_mesh,
-		    state.vertex_info[0].logical_stage == ShaderType::Mesh, state.programs.ready);
+		// Restore #1003 handling for Astro pending programs. DS split-child
+		// fallbacks are independent and still require authoritative CPU args.
+		const bool fallback = args.ds_split_child;
 		ds_cmd.outcome = fallback ? "cpu_fallback" : "prepare_rejected";
 		ResetBindings();
 		if (fallback) {

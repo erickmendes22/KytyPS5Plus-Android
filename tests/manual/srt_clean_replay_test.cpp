@@ -48,7 +48,36 @@ struct Log {
     std::vector<uint8_t> values;
 };
 
+#include "graphics/host_gpu/renderer/srtCleanPageProof.h"
+
 int main() {
+    // Exercise the same ownership dispatch used by the production UFC reader.
+    // Positive certificates are possible only for clean dirty/image/pending
+    // state; a refused page must preserve exact subrange fallback.
+    for(unsigned mask=0;mask<16;++mask) {
+        const bool dirty=mask&1,pending=mask&2,image=mask&4;
+        const bool proven=(mask&8) && !dirty && !pending && !image;
+        unsigned probes=0;
+        const bool got=Libs::Graphics::SrtCleanOwnership(proven,
+            [&]{++probes;return dirty;},[&]{++probes;return pending;},
+            [&]{++probes;return image;});
+        assert(got==(!dirty&&!pending&&!image));
+        assert(probes==(proven?0u:dirty?1u:pending?2u:3u));
+    }
+    {
+        Libs::Graphics::SrtCleanPageProof proof;
+        unsigned cold=0,full=0;
+        for(unsigned i=0;i<100000;++i) {
+            assert(proof.ProveCold(0x207b25000ull,1,1,[&]{++cold;return true;},[&]{++full;return true;}));
+        }
+        assert(cold==1 && full==0);
+        assert(!proof.ProveCold(0x207b25000ull,2,1,[&]{++cold;return false;},[&]{++full;return false;}));
+        assert(!proof.ProveCold(0x207b25000ull,2,1,[&]{++cold;return false;},[&]{++full;return false;}));
+        assert(full==1);
+        assert(!proof.ProveCold(0x207b25000ull,2,2,[&]{++cold;return false;},[&]{++full;return true;}));
+        assert(proof.ProveCold(0x207b25000ull,2,2,[&]{++cold;return false;},[&]{++full;return true;}));
+        assert(full==2);
+    }
 	TestStructuralReplay();
     using Libs::Graphics::ShaderRecompiler::IR::MatchCleanSrtLog;
     using K = Log::Kind;

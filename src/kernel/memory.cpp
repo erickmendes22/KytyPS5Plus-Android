@@ -1234,7 +1234,8 @@ static void ReadGuestForSrt(uint64_t vaddr, void* data, size_t size) {
 // A shared negative proof for both the strict and memo readers. This is
 // classification only: every success still reads the current guest backing
 // under its mapping lock. The regular coherent path handles all refusals.
-static bool ProveSrtCleanPage(Graphics::RenderContext& renderer, uint64_t address,uint64_t size) {
+static bool ProveSrtCleanPage(Graphics::RenderContext& renderer, uint64_t address,uint64_t size,
+                              bool ufc_exact=false) {
     static const bool enabled = [] {
         const char* option = std::getenv("KYTY_DS_SRT_PAGE_PROOF");
         const char* exact = std::getenv("KYTY_DS_SRT_EXACT");
@@ -1246,7 +1247,7 @@ static bool ProveSrtCleanPage(Graphics::RenderContext& renderer, uint64_t addres
             (!matrix || std::strcmp(matrix, "0") == 0);
     }();
     constexpr uint64_t Page = 4096;
-    if (!enabled || size == 0 || size > Page - (address & (Page-1)) ||
+    if ((!enabled && !ufc_exact) || size == 0 || size > Page - (address & (Page-1)) ||
         Graphics::GpuPipeline::BackIfCreated() != nullptr) return false;
     const auto page = address & ~(Page-1);
     auto& buffers = renderer.GetBufferCache();
@@ -1454,6 +1455,7 @@ bool UfcExactSrtSerial() {
 }
 
 bool TryReadUfcExactSrtBacking(uint64_t vaddr, void* data, uint64_t size) {
+    const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::CoherentRead);
     uint64_t address=0;
     if(!UfcExactSrtSerial()||!data||!g_gpu_resources||!size||size>4096||
        !Kernel::AddressFold::FoldSpan(vaddr,size,&address)||
@@ -1466,15 +1468,23 @@ bool TryReadUfcExactSrtBacking(uint64_t vaddr, void* data, uint64_t size) {
     const auto dirty=buffers.GpuDirtyGeneration();
     const auto image=images.ImageRegistrationEpoch();
     uint64_t backing=0,mapping=0,after=0,after_mapping=0;
-    if(!GetShaderResourceMappingStamp(backing,mapping)||
-       buffers.HasGpuDirtyBytes(address,size)||buffers.HasPendingBackingPublication(address,size)||
-       images.HasCachedImageOverlap(address,size)||scheduler.HasOutstandingPriorityBackingWrite(address,size))
-        return false;
+    if(!GetShaderResourceMappingStamp(backing,mapping))return false;
+    const bool page_proven=ProveSrtCleanPage(renderer,address,size,true);
+    // A successful negative page certificate already checked dirty/image
+    // ownership and pending publication. Refused pages use the old exact
+    // subrange checks. Never cache guest bytes, mapping or priority state.
+    if(!Graphics::SrtCleanOwnership(page_proven,
+           [&]{return buffers.HasGpuDirtyBytes(address,size);},
+           [&]{return buffers.HasPendingBackingPublication(address,size);},
+           [&]{return images.HasCachedImageOverlap(address,size);}) ||
+       scheduler.HasOutstandingPriorityBackingWrite(address,size))return false;
     if(!TryReadBacking(address,data,size))return false;
-    return GetShaderResourceMappingStamp(after,after_mapping)&&backing==after&&mapping==after_mapping&&
+    const bool stable=GetShaderResourceMappingStamp(after,after_mapping)&&backing==after&&mapping==after_mapping&&
         dirty==buffers.GpuDirtyGeneration()&&image==images.ImageRegistrationEpoch()&&
         !buffers.HasPendingBackingPublication(address,size)&&
         !scheduler.HasOutstandingPriorityBackingWrite(address,size);
+    if(stable && page_proven)Graphics::UfcPerf::NoteFastPath(Graphics::UfcPerf::FastPath::SrtCleanPageProof);
+    return stable;
 }
 
 bool TryReadExactMatrixRunBacking(uint64_t vaddr, void* data, uint64_t size) {
