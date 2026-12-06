@@ -1,3 +1,5 @@
+#include "graphics/host_gpu/renderer/gpuTimer.h"
+#include "graphics/host_gpu/renderer/ufcPerf.h"
 #include <map>
 #include <set>
 #include "graphics/shader/demonsV4LightTrace.h"
@@ -7465,7 +7467,12 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 	Common::PerfStats::Count(Common::PerfStats::Counter::Dispatches);
 	m_context.GetCommandScheduler().NoteWork();
 
-	buffer.MarkGpu("cs", program.shader_hash);
+	if(UfcPerf::AstroEnabled() && !descriptor_dispatch.buffer)
+		buffer.MarkGpu("cs",program.shader_hash,GpuPassInfo{
+		    .groups_x=thread_group_x/std::max(program.info.group_pack,1u),
+		    .groups_y=thread_group_y,.groups_z=thread_group_z,
+		    .group_pack=std::max(program.info.group_pack,1u)});
+	else buffer.MarkGpu("cs", program.shader_hash);
 	RetagDsRecordedComputeWrites(m_context, bindings, ds_preparation_tick);
 	RememberDsBufferProducers(m_context, bindings, false, submit_id);
     if(m_context.GetBufferCache().CanResolveGpuColorMetadata()) {

@@ -60,7 +60,10 @@ long EnvLong(const char* name, long fallback) {
 
 std::string LabelName(const char* kind, uint64_t hash, const GpuPassInfo& pass) {
 	char buf[128];
-	if (pass.width != 0) {
+	if (pass.groups_x && pass.groups_y && pass.groups_z) {
+		std::snprintf(buf,sizeof(buf),"%s 0x%016" PRIx64 " groups=%ux%ux%u pack=%u",
+		              kind,hash,pass.groups_x,pass.groups_y,pass.groups_z,pass.group_pack);
+	} else if (pass.width != 0) {
 		std::snprintf(buf, sizeof(buf), "%s %ux%u c%u%s 0x%016" PRIx64, kind, pass.width,
 		              pass.height, pass.colors, pass.depth ? "d" : "", hash);
 	} else {

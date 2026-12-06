@@ -61,7 +61,7 @@ class AstroIndependentLightingPresetsTest {
         val mods = patch.getJSONArray("mods")
         assertEquals(1, mods.length())
         val writes = mods.getJSONObject(0).getJSONArray("memory")
-        assertEquals(28, writes.length())
+        assertEquals(36, writes.length())
         val occupied = mutableSetOf<Long>()
         for (i in 0 until writes.length()) {
             val entry = writes.getJSONObject(i)
@@ -73,6 +73,18 @@ class AstroIndependentLightingPresetsTest {
             val start = entry.getString("offset").removePrefix("0x").toLong(16)
             for (byte in 0 until off.length / 2) assertTrue(occupied.add(start + byte))
         }
+        val sceneWrites = (0 until writes.length()).map { writes.getJSONObject(it) }
+            .associateBy { it.getString("offset") }
+        val sceneExpected = mapOf(
+            "0x70d006c" to "c5f96e05549a7101",
+            "0x70cff59" to "c5f96e056b9b7101",
+            "0x70d00b2" to "c5f96e0562fb2701",
+            "0x70d00f5" to "c5f96e051ffb2701",
+            "0x70d0074" to "48b900050000d0020000",
+            "0x70cff61" to "48b980060000a8030000",
+            "0x70d00ba" to "48b98007000038040000",
+            "0x70d00fd" to "48b98007000038040000")
+        for ((offset,on) in sceneExpected) assertEquals(on,sceneWrites.getValue(offset).getString("on"))
         assertTrue((0x73eb993L until 0x73eb993L + 22).none { it in occupied })
         assertTrue((0x711d0b3L until 0x711d0b3L + 13).none { it in occupied })
         for (mask in 0..7) {

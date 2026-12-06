@@ -1,3 +1,4 @@
+#include "common/PerformanceAdmission.h"
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
 #include "graphics/host_gpu/renderer/MeasuredIndirectRead.h"
 #include "graphics/host_gpu/renderer/DsResetFaultHandoff.h"
@@ -348,10 +349,12 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
         // Astro/UFC read-fault attribution: observe the existing authoritative copy
         // list, not just the address of the protected byte. No additional GPU
         // work, wait, readback, page release or ownership transition.
-        if((UfcPerf::AstroEnabled() || UfcColorProofEnabled()) &&
-           Common::PerfStats::CurrentWaitSite()==Common::PerfStats::Wait::SemReadFault) {
-            static std::atomic<uint64_t> events{};
-            const auto n=events.fetch_add(1,std::memory_order_relaxed);
+        const auto site=Common::PerfStats::CurrentWaitSite();
+        const bool read_fault=site==Common::PerfStats::Wait::SemReadFault;
+        const bool ufc_write=UfcColorProofEnabled() && site==Common::PerfStats::Wait::SemWriteFault;
+        if(((UfcPerf::AstroEnabled() || UfcColorProofEnabled()) && read_fault) || ufc_write) {
+            static std::atomic<uint64_t> reads{}, writes{};
+            const auto n=(ufc_write?writes:reads).fetch_add(1,std::memory_order_relaxed);
             if(n<32 || n%128==0) {
                 std::string ranges;
                 uint64_t dirty_bytes=0;
@@ -362,8 +365,8 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
                         copies[i].size,WriterTick(begin,begin+copies[i].size));
                 }
                 Log::WriteToConsoleAndLog(fmt::format(
-                    "[{}_READ_FAULT_WITNESS] event={} reader=0x{:x} fault=0x{:x} requested={} owner=0x{:x} tick={} known={} dirty_bytes={} spans={} truncated={} ranges={}\n",
-                    UfcPerf::AstroEnabled() ? "ASTRO" : "UFC6", n,m_readback_reader,vaddr,size,buffer_address,m_scheduler.CurrentTick(),
+                    "[{}_{}_FAULT_WITNESS] event={} reader=0x{:x} fault=0x{:x} requested={} owner=0x{:x} tick={} known={} dirty_bytes={} spans={} truncated={} ranges={}\n",
+                    ufc_write ? "UFC6" : (UfcPerf::AstroEnabled() ? "ASTRO" : "UFC6"), ufc_write?"WRITE":"READ", n,m_readback_reader,vaddr,size,buffer_address,m_scheduler.CurrentTick(),
                     m_scheduler.GetMasterSemaphore().KnownGpuTick(),dirty_bytes,copies.size(),copies.size()>8,ranges));
             }
         }
@@ -1363,6 +1366,69 @@ bool BufferCache::TryExpandCertifiedColorZero(uint64_t guest,uint64_t bytes,bool
         m_memory_tracker.UnmarkRegionAsGpuModified(address,bytes);
     }
     WalkFan::NoteBackingWrite(address,bytes);
+    return true;
+}
+
+// CPU flip-label writes in NOP 0x10 can fault on a protected buffer page.
+// Avoid copying an obsolete native word only if its complete dirty page
+// contains no other bytes to preserve and the exact producer is finished.
+// Do not advance an in-flight notification or change the guest label value.
+bool BufferCache::TryOverwriteCompletedFlipLabel(uint64_t guest,uint32_t value) {
+    if(!UfcColorProofEnabled() || Common::PerfStats::CurrentPm4Opcode()!=0x10u ||
+       GpuPipeline::Enabled() || !UfcMetadataSerialOwner() ||
+       !m_targeted_readback || !m_scheduler.Active() || m_scheduler.Current().IsInvalid())return false;
+    uint64_t address=0;
+    if(!Kernel::AddressFold::FoldSpan(guest,sizeof(value),&address) || (address&3u) ||
+       !GuestRange{address,sizeof(value)}.Valid())return false;
+    constexpr uint64_t page_size=TRACKER_PAGE_SIZE;
+    const uint64_t page=address-address%page_size;
+    if(!GuestRange{page,page_size}.Valid() || address-page>page_size-sizeof(value) ||
+       !IsRegionGpuModified(address,sizeof(value)))return false;
+    ExactSmallProducer::MappingStamp before{},after{};
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(before.backing,before.virtual_mapping) ||
+       !before.Valid())return false;
+    unsigned spans=0;
+    uint64_t begin=0,end=0,writer=0;
+    {
+        const std::shared_lock lock(m_gpu_modified_mutex);
+        m_gpu_modified_ranges.ForEachInRange(page,page_size,[&](uint64_t a,uint64_t b){
+            ++spans;begin=a;end=b;
+        });
+        if(spans==1)writer=WriterTick(begin,end);
+    }
+    const auto current=m_scheduler.CurrentTick();
+    const auto known=m_scheduler.GetMasterSemaphore().KnownGpuTick();
+    if(!::Common::PerformanceAdmission::CompletedFlipOverwrite(address,page,page_size,
+            spans,begin,end,writer,known,current) ||
+       HasPendingBackingPublication(page,page_size) ||
+       m_scheduler.HasOutstandingPriorityBackingWrite(page,page_size) ||
+       m_texture_cache.HasCachedImageOverlap(page,page_size) ||
+       IsRegionCpuModified(page,page_size) ||
+       !LibKernel::Memory::IsMappedRange(guest,sizeof(value)) ||
+       !LibKernel::Memory::IsMappedRange(page,page_size) ||
+       !HasExactProducerWriter(begin,end-begin,writer))return false;
+    const auto* id=m_page_table.Find(page>>PageTable::kPageBits);
+    if(!id || !*id || IsBufferInvalid(*id) || !m_slot_buffers[*id].IsInBounds(page,page_size))return false;
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) ||
+       !(before==after))return false;
+    if(!LibKernel::Memory::TryWriteBacking(address,&value,sizeof(value)))return false;
+    {
+        const std::unique_lock lock(m_gpu_modified_mutex);
+        m_gpu_modified_ranges.Subtract(page,page_size);
+        if(m_color_metadata_fills.active)m_color_metadata_fills.Invalidate(page,page_size);
+        m_exact_producer_reads.RetireMirrors(page,page_size);
+        m_exact_producer_reads.Invalidate(page,page_size);
+        if(m_native_input_proofs.Active())m_native_input_proofs.InvalidateWords(page,page_size);
+    }
+    if(m_sampler_witness.active)InvalidateHotSamplerWitness(page,page_size,"cpu_flip_label");
+    m_memory_tracker.TakeGpuPagesForCpu(page,page_size);
+    m_memory_tracker.QueueBdaSync(page,page_size);
+    WalkFan::NoteBackingWrite(address,sizeof(value));
+    static thread_local uint64_t accepted=0;
+    const auto n=++accepted;
+    if(n<=16 || (n&255u)==0)Log::WriteToConsoleAndLog(fmt::format(
+        "[UFC6_FLIP_LABEL_OVERWRITE] n={} address=0x{:x} writer={} known={} dirty_bytes={}\n",
+        n,address,writer,known,end-begin));
     return true;
 }
 

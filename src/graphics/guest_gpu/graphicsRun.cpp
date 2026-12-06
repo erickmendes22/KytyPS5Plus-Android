@@ -1,3 +1,4 @@
+#include "common/PerformanceAdmission.h"
 #include "graphics/guest_gpu/graphicsRun.h"
 #include "graphics/guest_gpu/processWatchdog.h"
 #include "graphics/host_gpu/renderer/gpuPipeline.h"
@@ -1728,7 +1729,9 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 		// Most sampled children were already CPU-clean. Check the cheap dirty
 		// count first; a missing exact instance certificate must not trigger
 		// two native ownership probes before the original CPU read.
-		const bool child_dirty = split && m_renderer.GetBufferCache().HasGpuDirtyBytes(args_addr+4,4);
+		static thread_local ::Common::PerformanceAdmission::InstanceProbe ds038_probe;
+		const bool probe = split && (!ds038_instance_shape || ds038_probe.Attempt());
+		const bool child_dirty = probe && m_renderer.GetBufferCache().HasGpuDirtyBytes(args_addr+4,4);
 		uint32_t instance_value=0;
 		const bool instance_proven = ds038_instance_shape && child_dirty &&
 		    LibKernel::Memory::TryReadDs038IndirectBacking(args_addr+16,&instance_value,
@@ -1738,7 +1741,8 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 		const bool child_priority = child_preserved && GetScheduler().HasOutstandingPriorityBackingWrite(args_addr,20);
 		const bool child_admitted = Demons038::ChildMayUseGpu(child_preserved,child_dirty,
 		    child_priority,ds038_instance_shape,instance_proven);
-		if (split && !child_admitted) {
+		if (probe && !child_admitted) {
+			if(ds038_instance_shape)ds038_probe.Result(false);
 			static std::atomic<uint64_t> refused{0};
 			const auto n=refused.fetch_add(1,std::memory_order_relaxed)+1;
 			if(n<=16 || (n&255u)==0) Log::WriteToConsoleAndLog(fmt::format(
@@ -1756,6 +1760,7 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 			child_regs.draw_index=Pm4::SH_NOP;
 			if(TryDrawIndirectOnGpu(data_offset+i*stride_in_bytes,1,nullptr,stride_in_bytes,
 			                         child_regs,true,true,ds038_instance_shape?&instance_value:nullptr)) {
+				if(ds038_instance_shape)ds038_probe.Result(true);
 				Common::PerfStats::Count(Common::PerfStats::Counter::IndirectDrawsGpu);
 				static std::atomic<uint64_t> children{0};
 				const auto n=children.fetch_add(1,std::memory_order_relaxed)+1;
@@ -1764,6 +1769,7 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 				    n,m_submit_id,args_addr,i));
 				continue;
 			}
+			if(ds038_instance_shape)ds038_probe.Result(false);
 		}
 		// A CPU child supersedes an earlier GPU child's pending NUM_INSTANCES.
 		// The original CPU path sets it below from the authoritative record.
@@ -2317,7 +2323,9 @@ void CommandProcessor::Flip(void* dst_gpu_addr, uint32_t value) {
 	}
 
 	EXIT_IF(dst_gpu_addr == nullptr);
-	std::memcpy(dst_gpu_addr, &value, sizeof(value));
+	if(!m_renderer.GetBufferCache().TryOverwriteCompletedFlipLabel(
+	       reinterpret_cast<uint64_t>(dst_gpu_addr),value))
+		std::memcpy(dst_gpu_addr, &value, sizeof(value));
 	auto request = Sync::PrepareVideoOutFlip(command, m_flip.handle, m_flip.index, m_flip.flip_mode,
 	                                         m_flip.flip_arg);
 	(void)command.Handle();
@@ -2343,7 +2351,9 @@ void CommandProcessor::FlipWithInterrupt(uint32_t eop_event_type, uint32_t cache
 		EXIT("unknown event type\n");
 	}
 	EXIT_IF(dst_gpu_addr == nullptr);
-	std::memcpy(dst_gpu_addr, &value, sizeof(value));
+	if(!m_renderer.GetBufferCache().TryOverwriteCompletedFlipLabel(
+	       reinterpret_cast<uint64_t>(dst_gpu_addr),value))
+		std::memcpy(dst_gpu_addr, &value, sizeof(value));
 	auto request = Sync::PrepareVideoOutFlip(command, m_flip.handle, m_flip.index, m_flip.flip_mode,
 	                                         m_flip.flip_arg);
 	(void)command.Handle();

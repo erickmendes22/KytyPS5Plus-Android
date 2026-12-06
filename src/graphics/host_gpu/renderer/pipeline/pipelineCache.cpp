@@ -1,3 +1,4 @@
+#include "common/PerformanceAdmission.h"
 #include "graphics/shader/meshBoundsCheck.h"
 #include "graphics/host_gpu/renderer/gpuPipeline.h"
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
@@ -1554,8 +1555,10 @@ struct PipelineCache::ProgramCache {
 		}
 		static const bool astro_arithmetic = ::Common::SrtArithmeticPolicy::AstroSerial(
 		    std::getenv("KYTY_ASTRO_PERF"), std::getenv("KYTY_ASTRO_SRT_ARITHMETIC"));
-		runtime.serial_arithmetic = astro_arithmetic && GuestGpu::IsGpuThread() &&
-		    !GpuPipeline::Enabled() && GpuPipeline::BackIfCreated() == nullptr &&
+		const auto* astro_back = astro_arithmetic ? GpuPipeline::BackIfCreated() : nullptr;
+		runtime.serial_arithmetic = astro_arithmetic &&
+		    ::Common::PerformanceAdmission::IdleFront(GuestGpu::IsGpuThread(),GpuPipeline::OnBack(),
+		        GpuPipeline::Enabled(),astro_back!=nullptr,!astro_back||astro_back->Idle()) &&
 		    !WalkFan::t_prewalk && DemonsCausalMatrix::Mode() == DemonsCausalMatrix::Control &&
 		    !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled();
 		if (!runtime.read_clean_memory && Libs::LibKernel::Memory::UfcExactSrtSerial() &&

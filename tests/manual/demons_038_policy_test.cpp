@@ -1,9 +1,54 @@
+#include "common/PerformanceAdmission.h"
 #include "graphics/guest_gpu/command_processor/demons038Policy.h"
 #include <cassert>
 #include <cstdio>
 #include <array>
 using namespace Libs::Graphics::Demons038;
+static void TestPerformanceAdmission() {
+    using namespace Common::PerformanceAdmission;
+    unsigned cases=0, admitted=0;
+    for(unsigned m=0;m<32;++m) {
+        assert(IdleFront(m&1,m&2,m&4,m&8,m&16)==bool((m&1)&&!(m&6)&&(!(m&8)||(m&16))));
+        assert(CleanPageOwner(m&1,m&8,m&16)==bool(!(m&8)||((m&1)&&(m&16))));
+        ++cases;
+    }
+    for(uint64_t page_size:{4096ull,16384ull})
+    for(uint64_t offset:std::array<uint64_t,6>{0,1,4,page_size-4,page_size-3,page_size})
+    for(int begin=-5;begin<=5;++begin) for(int end=-4;end<=8;++end)
+    for(unsigned spans=0;spans<=2;++spans)
+    for(uint64_t writer=0;writer<=4;++writer) for(uint64_t known=0;known<=4;++known) {
+        constexpr uint64_t page=0x100000;
+        const auto address=page+offset;
+        const auto lo=uint64_t(int64_t(address)+begin),hi=uint64_t(int64_t(address)+end);
+        bool expected=offset+4<=page_size && offset%4==0 && spans==1 &&
+            end>begin && begin>=0 && end<=4 && writer!=0 && writer<4 && writer<=known;
+        const auto got=CompletedFlipOverwrite(address,page,page_size,spans,lo,hi,writer,known,4);
+        assert(got==expected);
+        if(got) {
+            // The old publication copies exactly the dirty bytes before the CPU store.
+            // The new one leaves those obsolete bytes uncopied, then stores the same word.
+            std::array<unsigned char,24> old{}, candidate{};
+            for(unsigned i=0;i<old.size();++i) old[i]=candidate[i]=static_cast<unsigned char>(i*13+17);
+            for(int i=begin;i<end;++i) old[8+i]=0xff;
+            for(unsigned i=0;i<4;++i) old[8+i]=candidate[8+i]=static_cast<unsigned char>(i*31);
+            assert(old==candidate);++admitted;
+        }
+        ++cases;
+    }
+    assert(!CompletedFlipOverwrite(UINT64_MAX-3,UINT64_MAX-4095,4096,1,UINT64_MAX-3,UINT64_MAX,1,1,2));
+    InstanceProbe p;
+    unsigned attempts=0, skipped=0;
+    for(unsigned i=0;i<288*100;++i) {
+        if(p.Attempt()){++attempts;p.Result(false);}else ++skipped;
+    }
+    assert(attempts==3200&&skipped==25600);
+    assert(p.Attempt());p.Result(true);
+    for(unsigned i=0;i<31;++i){assert(p.Attempt());p.Result(false);}
+    assert(p.Attempt());p.Result(true);assert(p.Attempt());
+    std::printf("admission cases=%u safe overwrites=%u, DS failed probes=%u skipped=%u\n",cases,admitted,attempts,skipped);
+}
 int main() {
+    TestPerformanceAdmission();
     unsigned cases = 0;
     for (unsigned flags = 0; flags < 64; ++flags)
         for (uint32_t count = 0; count <= 12; ++count)

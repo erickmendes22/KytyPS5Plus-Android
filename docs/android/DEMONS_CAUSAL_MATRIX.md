@@ -919,3 +919,8 @@ Production: extend existing selective native-leaf commit to the five measured or
 ### #1005 no-build performance follow-up
 
 No change to the active visual V4 contract. Observed false admission at 0x38 and stripped scoped run callback at 0x16 corrected in the local performance path; exact CPU record, GPU-only leaves and strict host operands retain their distinct ownership and semantics. No new causal visual cut or gameplay gain claimed. See elimination ledger for evidence, remaining producer/operand gap, and validation requirements.
+
+
+### #1008/#1009 matched-work performance follow-up
+
+Active visual V4 contract unchanged; no new visual causal cut. #1008's 910 sampled 0x38 GPU admission refusals all lacked first-instance proof. Bounded retry avoids repeatedly testing the measured unsuccessful instance-only shape while retaining the authoritative CPU record and original register updates. Exact 0x16 and 0x38 host operands remain unchanged; their residual producer evidence remains INCOMPLETE. See elimination ledger for normalized metrics, Astro and UFC changes, local policy tests and next-capture requirements.

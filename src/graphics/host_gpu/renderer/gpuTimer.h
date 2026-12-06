@@ -26,6 +26,8 @@ struct GpuPassInfo {
 	uint64_t indices = 0;
 	// A second shader hash shown after the label's (per-draw marks: the vertex shader).
 	uint64_t aux = 0;
+	// Known direct compute geometry; zero means not captured (e.g. indirect).
+	uint32_t groups_x=0, groups_y=0, groups_z=0, group_pack=0;
 };
 
 // GPU execution time from Vulkan timestamps (--perf-stats only; inert otherwise). Every command

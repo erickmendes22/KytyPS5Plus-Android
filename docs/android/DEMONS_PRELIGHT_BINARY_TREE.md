@@ -807,3 +807,8 @@ Active visual V4 contract unchanged. Exact serial 0x16 completed runs and select
 ### #1005 no-build performance follow-up
 
 No change to the active visual V4 contract. Observed false admission at 0x38 and stripped scoped run callback at 0x16 corrected in the local performance path; exact CPU record, GPU-only leaves and strict host operands retain their distinct ownership and semantics. No new causal visual cut or gameplay gain claimed. See elimination ledger for evidence, remaining producer/operand gap, and validation requirements.
+
+
+### #1008/#1009 matched-work performance follow-up
+
+No visual branch eliminated, active V4 witness and contract unchanged. Measured 0x38 instance-only admission refused on all 910 sampled children; rate-limit failed optional probes, then retry, without changing the original CPU consumer. Residual 0x16 and 0x38 producer/host-operand edges remain INCOMPLETE. See elimination ledger for performance comparisons and cross-title corrections.

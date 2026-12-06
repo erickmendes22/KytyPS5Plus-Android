@@ -1,3 +1,4 @@
+#include "common/PerformanceAdmission.h"
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/host_gpu/renderer/MeasuredIndirectRead.h"
 #include "graphics/guest_gpu/command_processor/astroIndirectReadPolicy.h"
@@ -1247,8 +1248,12 @@ static bool ProveSrtCleanPage(Graphics::RenderContext& renderer, uint64_t addres
             (!matrix || std::strcmp(matrix, "0") == 0);
     }();
     constexpr uint64_t Page = 4096;
+    const auto* back=Graphics::GpuPipeline::BackIfCreated();
+    // UFC's exact caller has already established idle serial ownership. The
+    // auto pipeline may leave an allocated but drained record worker behind.
+    // DS retains its original no-back-worker restriction.
     if ((!enabled && !ufc_exact) || size == 0 || size > Page - (address & (Page-1)) ||
-        Graphics::GpuPipeline::BackIfCreated() != nullptr) return false;
+        !::Common::PerformanceAdmission::CleanPageOwner(ufc_exact,back!=nullptr,!back||back->Idle())) return false;
     const auto page = address & ~(Page-1);
     auto& buffers = renderer.GetBufferCache();
     auto& images = renderer.GetTextureCache();

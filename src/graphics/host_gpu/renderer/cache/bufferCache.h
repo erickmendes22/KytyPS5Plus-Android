@@ -227,6 +227,7 @@ public:
     void RecordComputeColorZero(uint64_t address,uint64_t bytes,vk::Buffer bound,uint64_t offset,
                                uint64_t recorded_tick,uint64_t shader,uint32_t value=0);
     [[nodiscard]] bool TryExpandCertifiedColorZero(uint64_t address,uint64_t bytes,bool expand=true);
+    [[nodiscard]] bool TryOverwriteCompletedFlipLabel(uint64_t guest,uint32_t value);
     [[nodiscard]] bool TryReadCleanColorMetadataByte(uint64_t address, uint8_t& code);
     [[nodiscard]] bool TryReadCleanColorMetadataWord(uint64_t address,uint32_t& word);
     [[nodiscard]] bool TryReadCompletedColorMetadataWord(uint64_t address,uint32_t& word);
