@@ -48,6 +48,67 @@ jobs:
           submodules: false
           fetch-depth: 1
 
+      - name: Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # Fail fast on a lost or incompatible signing identity, before native cache restoration,
+      # submodules, toolchain installs or compilation. Preserve the existing certificate and secrets policy.
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KYTY_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "KYTY_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          fi
+
+      - name: Preserve fallback signing identity
+        id: fallback_signing_cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: kytyps5-plus-signing-v1
+
+      - name: Select the cached fallback signing key explicitly
+        if: env.KYTY_KEYSTORE_FILE == ''
+        run: |
+          fallback="$HOME/.android/debug.keystore"
+          # Never generate a new signing identity. GitHub caches are scoped to
+          # branches; a new feature branch can miss the stable signing cache.
+          if [ ! -f "$fallback" ]; then
+            echo "::error::Stable KytyPS5 Plus signing keystore is unavailable. Refusing to create an incompatible APK."
+            exit 1
+          fi
+          keytool -list -keystore "$fallback" -storepass android -alias androiddebugkey
+          echo "KYTY_KEYSTORE_FILE=$fallback" >> "$GITHUB_ENV"
+          echo "KYTY_USE_FALLBACK_SIGNING=1" >> "$GITHUB_ENV"
+
+      - name: Verify update-compatible signing certificate
+        env:
+          KYTY_KEYSTORE_PASSWORD: ${{ secrets.KYTY_KEYSTORE_PASSWORD }}
+          KYTY_KEY_ALIAS: ${{ secrets.KYTY_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          : "${KYTY_KEYSTORE_FILE:?Missing stable release keystore}"
+          if [ "${KYTY_USE_FALLBACK_SIGNING:-0}" = "1" ]; then
+            cert_password=android
+            cert_alias=androiddebugkey
+          else
+            cert_password="${KYTY_KEYSTORE_PASSWORD:?Missing signing password}"
+            cert_alias="${KYTY_KEY_ALIAS:?Missing signing alias}"
+          fi
+          # SHA-256 of DER certificate = Android's APK signing certificate fingerprint.
+          actual=$(keytool -exportcert -keystore "$KYTY_KEYSTORE_FILE" -storepass "$cert_password" -alias "$cert_alias" | sha256sum | awk '{print $1}')
+          expected=8f5f176fc9fc9654de485ac73a8d1873ceb2b61122fd93f9da95717aa1309ee0
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::APK update would change its signing certificate: $actual (expected $expected)"
+            exit 1
+          fi
+          echo "Stable APK update certificate verified: $actual"
+
       - name: Compute native compatibility key
         id: native_key
         run: python3 android/ci/native_cache.py key
@@ -87,12 +148,6 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y ninja-build glslang-tools ccache
-
-      - name: Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
 
       - name: Verify the Gradle wrapper used by this APK
         run: |
@@ -220,59 +275,6 @@ jobs:
           name="0.1.0"
           echo "name=$name" >> "$GITHUB_OUTPUT"
           echo "code=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
-
-      - name: Signing key
-        env:
-          KEYSTORE_B64: ${{ secrets.KYTY_KEYSTORE_B64 }}
-        run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            echo "KYTY_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-          fi
-
-      - name: Preserve fallback signing identity
-        id: fallback_signing_cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: kytyps5-plus-signing-v1
-
-      - name: Select the cached fallback signing key explicitly
-        if: env.KYTY_KEYSTORE_FILE == ''
-        run: |
-          fallback="$HOME/.android/debug.keystore"
-          # Never generate a new signing identity. GitHub caches are scoped to
-          # branches; a new feature branch can miss the stable signing cache.
-          if [ ! -f "$fallback" ]; then
-            echo "::error::Stable KytyPS5 Plus signing keystore is unavailable. Refusing to create an incompatible APK."
-            exit 1
-          fi
-          keytool -list -keystore "$fallback" -storepass android -alias androiddebugkey
-          echo "KYTY_KEYSTORE_FILE=$fallback" >> "$GITHUB_ENV"
-          echo "KYTY_USE_FALLBACK_SIGNING=1" >> "$GITHUB_ENV"
-
-      - name: Verify update-compatible signing certificate
-        env:
-          KYTY_KEYSTORE_PASSWORD: ${{ secrets.KYTY_KEYSTORE_PASSWORD }}
-          KYTY_KEY_ALIAS: ${{ secrets.KYTY_KEY_ALIAS }}
-        run: |
-          set -euo pipefail
-          : "${KYTY_KEYSTORE_FILE:?Missing stable release keystore}"
-          if [ "${KYTY_USE_FALLBACK_SIGNING:-0}" = "1" ]; then
-            cert_password=android
-            cert_alias=androiddebugkey
-          else
-            cert_password="${KYTY_KEYSTORE_PASSWORD:?Missing signing password}"
-            cert_alias="${KYTY_KEY_ALIAS:?Missing signing alias}"
-          fi
-          # SHA-256 of DER certificate = Android's APK signing certificate fingerprint.
-          actual=$(keytool -exportcert -keystore "$KYTY_KEYSTORE_FILE" -storepass "$cert_password" -alias "$cert_alias" | sha256sum | awk '{print $1}')
-          expected=8f5f176fc9fc9654de485ac73a8d1873ceb2b61122fd93f9da95717aa1309ee0
-          if [ "$actual" != "$expected" ]; then
-            echo "::error::APK update would change its signing certificate: $actual (expected $expected)"
-            exit 1
-          fi
-          echo "Stable APK update certificate verified: $actual"
 
       - name: Unit tests and APK
         working-directory: android
