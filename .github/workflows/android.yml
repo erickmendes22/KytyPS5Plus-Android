@@ -157,6 +157,26 @@ jobs:
           rm -f "$RUNNER_TEMP/signing-probe.jar" "$RUNNER_TEMP/signing-probe.txt"
           echo "Stable APK update certificate verified: $actual"
 
+      - name: Verify the Gradle wrapper used by this APK
+        run: |
+          # This checksum was accepted by Gradle's official wrapper validator.
+          # SDL3's vendored Android example is not an executed build entrypoint.
+          echo "3b8a25775a69158b5ad2b1d17a80a88dc7b40a352a73eb27d06c612a7ce68e98  android/gradle/wrapper/gradle-wrapper.jar" | sha256sum --check --strict
+
+      - name: Reuse Gradle dependencies and compiled scripts
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+          # The active wrapper is pinned and checked immediately above.
+          validate-wrappers: false
+
+      - name: Resolve Gradle buildscript before native compilation
+        working-directory: android
+        timeout-minutes: 10
+        run: |
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+          bash ci/gradle-network-retry.sh --no-daemon help
+
       - name: Compute native compatibility key
         id: native_key
         run: python3 android/ci/native_cache.py key
@@ -196,19 +216,6 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y ninja-build glslang-tools ccache
-
-      - name: Verify the Gradle wrapper used by this APK
-        run: |
-          # This checksum was accepted by Gradle's official wrapper validator.
-          # SDL3's vendored Android example is not an executed build entrypoint.
-          echo "3b8a25775a69158b5ad2b1d17a80a88dc7b40a352a73eb27d06c612a7ce68e98  android/gradle/wrapper/gradle-wrapper.jar" | sha256sum --check --strict
-
-      - name: Reuse Gradle dependencies and compiled scripts
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-read-only: false
-          # The active wrapper is pinned and checked immediately above.
-          validate-wrappers: false
 
       - name: Android NDK
         run: |
@@ -358,7 +365,7 @@ jobs:
             P8_CAPTURE_LAYER_ARG="-PkytyP8CaptureLayer=$RUNNER_TEMP/p8-layer/libVkLayer_gfxreconstruct.so"
           fi
           echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
-          ./gradlew --no-daemon testDebugUnitTest assembleRelease \
+          bash ci/gradle-network-retry.sh --no-daemon testDebugUnitTest assembleRelease \
             -PkytyNativeDir="$RUNNER_TEMP/native" \
             ${P8_CAPTURE_LAYER_ARG:-} \
             -PkytyVersionCode=${{ steps.version.outputs.code }} \
@@ -532,6 +539,10 @@ jobs:
         with:
           submodules: false
           fetch-depth: 1
+      - name: Test bounded Gradle transport retry
+        run: python3 android/ci/test_gradle_network_retry.py
+
+
       - name: Validate P8 replay and original CP publication comparators
         run: |
           python3 docs/android/tools/p8_native_replay.py selftest
