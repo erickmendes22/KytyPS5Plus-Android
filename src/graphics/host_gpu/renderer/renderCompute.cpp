@@ -7,6 +7,7 @@
 #include "graphics/host_gpu/renderer/demonsP8Reference.h"
 #include "graphics/host_gpu/renderer/demonsIndirectWitness.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
+#include "graphics/host_gpu/renderer/MeasuredIndirectRead.h"
 #include "graphics/host_gpu/renderer/demonsHotVolumePolicy.h"
 #include "graphics/host_gpu/renderer/demonsNativeBufferClear.h"
 #include "graphics/shader/shaderCompiler.h"
@@ -2058,8 +2059,16 @@ void RetagDsRecordedComputeWrites(RenderContext& context, const PreparedBindings
 	for (const auto& write : bindings.runtime->program->info.buffers) {
 		if (!write.written || write.descriptor_index >= bindings.buffer_sources.size()) continue;
 		const auto& source = bindings.buffer_sources[write.descriptor_index];
-		if (source.address && source.size)
+		if (source.address && source.size) {
 			cache.RetagShaderWrite(source.address, source.size, preparation_tick);
+			if(DemonsSrtHot::Enabled() && GuestGpu::IsGpuThread() &&
+			    !GpuPipeline::Enabled() && GpuPipeline::BackIfCreated()==nullptr) {
+				uint64_t folded=0;
+				if(Kernel::AddressFold::FoldSpan(source.address,source.size,&folded))
+					MeasuredIndirectRead::candidates.Remember(folded,source.size,
+					    context.GetCommandScheduler().CurrentTick(),bindings.runtime->program->shader_hash);
+			}
+		}
 	}
 }
 

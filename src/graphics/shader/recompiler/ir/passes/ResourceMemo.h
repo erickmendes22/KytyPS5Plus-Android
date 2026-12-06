@@ -123,6 +123,7 @@ private:
 	bool                   m_exact      = false;
 	uint32_t m_exact_attempts = 0, m_exact_hits = 0, m_exact_cooldown = 0;
 	ExactMemoAdmission m_exact_admission;
+	NativeMemoBackoff m_native_backoff;
 	bool m_has_observed_keys = false;
 	uint32_t m_observed_last_slot = NoSlot;
 	ExactBufferBaseReplay m_exact_buffer_bases;

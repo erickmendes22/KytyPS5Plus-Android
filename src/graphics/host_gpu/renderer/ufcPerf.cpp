@@ -49,6 +49,8 @@ std::atomic<uint64_t> g_bind_issued{0}, g_bind_skipped{0};
 std::array<std::atomic<uint64_t>, 256> g_pm4_opcode_ns {};
 std::array<std::atomic<uint64_t>, 256> g_pm4_opcode_samples {};
 std::array<AtomicWaitValue, 256> g_cpu_by_opcode {};
+AtomicWaitValue g_ds76_cpu{};
+std::atomic<uint64_t> g_ds76_wall{};
 thread_local int g_download_reader = -1;
 std::array<AtomicWaitValue, 259> g_downloads_by_opcode {};
 std::array<AtomicWaitValue,259> g_read_faults_by_reader {},g_write_faults_by_reader {};
@@ -165,6 +167,13 @@ PacketSample::~PacketSample() {
     const auto cpu = ThreadCpuNs();
     if (sample.cpu_start && cpu >= sample.cpu_start) {
         sampled_cpu.fetch_add(cpu - sample.cpu_start, std::memory_order_relaxed);
+        if(opcode==0x76u && DsCostsEnabled()) {
+            uint64_t wall=0;
+            for(auto ns:sample.elapsed)wall+=ns;
+            g_ds76_cpu.ns.fetch_add(cpu-sample.cpu_start,std::memory_order_relaxed);
+            g_ds76_wall.fetch_add(wall,std::memory_order_relaxed);
+            g_ds76_cpu.count.fetch_add(1,std::memory_order_relaxed);
+        }
         if (DetailedAttributionEnabled()) {
             g_cpu_by_opcode[opcode].ns.fetch_add(cpu - sample.cpu_start, std::memory_order_relaxed);
             g_cpu_by_opcode[opcode].count.fetch_add(1, std::memory_order_relaxed);
@@ -234,6 +243,14 @@ static void ReportDsCosts(int64_t now) {
         AstroEnabled()?"ASTRO_COST":UfcStageCostsEnabled()?"UFC6_COST":"DS_COST",
         (now-prior)*1e-9, completed_flips, sampled_packets.exchange(0), sampled_cpu.exchange(0)*1e-6,
         gpu_count, gpu_ms, stages, fast_paths));
+    if(DsCostsEnabled()) {
+        const auto samples=g_ds76_cpu.count.exchange(0,std::memory_order_relaxed);
+        const auto cpu=g_ds76_cpu.ns.exchange(0,std::memory_order_relaxed);
+        const auto wall=g_ds76_wall.exchange(0,std::memory_order_relaxed);
+        if(samples)Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_76_COST] dt_s={:.3f} samples={} cpu_ns={} wall_ns={} flips={}\n",
+            (now-prior)*1e-9,samples,cpu,wall,completed_flips));
+    }
     if (DetailedAttributionEnabled()) {
         std::string cpu_stages, cpu_opcodes;
         for (size_t i = 0; i < StageCount; ++i)

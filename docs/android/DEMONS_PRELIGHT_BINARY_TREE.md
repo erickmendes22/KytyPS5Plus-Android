@@ -802,3 +802,8 @@ Scope: performance and optional effect patches, independent of the active visual
 ### #1003 performance-only follow-up
 
 Active visual V4 contract unchanged. Exact serial 0x16 completed runs and selective GPU-only leaf repair retain the original host operands and the current native owner/version proof. Existing evidence cannot certify all remaining 0x16 producer/consumer operands; no new visual causal closure. See the elimination ledger for the current measured costs, scope and next decision.
+
+
+### #1005 no-build performance follow-up
+
+No change to the active visual V4 contract. Observed false admission at 0x38 and stripped scoped run callback at 0x16 corrected in the local performance path; exact CPU record, GPU-only leaves and strict host operands retain their distinct ownership and semantics. No new causal visual cut or gameplay gain claimed. See elimination ledger for evidence, remaining producer/operand gap, and validation requirements.

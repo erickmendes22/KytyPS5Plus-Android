@@ -2156,12 +2156,15 @@ uint64_t BufferCache::GetProducerWritableCandidate(uint64_t address, std::array<
     return live->BufferDeviceAddress() + live->Offset(live_address);
 }
 
-bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint64_t bytes, bool ordinary_scalar, bool completed_run) {
+bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint64_t bytes, bool ordinary_scalar, bool completed_run, bool indirect_record) {
     const auto shader = Common::PerfStats::CurrentTraceShader();
     const auto opcode=Common::PerfStats::CurrentPm4Opcode();
-    const auto target=completed_run
-        ? (ordinary_scalar ? MeasuredIndirectRead::CompletedRunTarget(opcode,shader,address,bytes) : UINT32_MAX)
-        : MeasuredIndirectRead::TargetIndex(opcode,shader,address,bytes,ordinary_scalar);
+    const auto target=indirect_record
+        ? (MeasuredIndirectRead::RecordSpan(opcode,address,bytes) && !completed_run
+            ? MeasuredIndirectRead::IndirectRecordTarget : UINT32_MAX)
+        : completed_run
+            ? (ordinary_scalar ? MeasuredIndirectRead::CompletedRunTarget(opcode,shader,address,bytes) : UINT32_MAX)
+            : MeasuredIndirectRead::TargetIndex(opcode,shader,address,bytes,ordinary_scalar);
     if (!data || target==UINT32_MAX ||
         !DemonsSrtHot::Enabled() || !m_targeted_readback || !ShaderWriteRetickEnabled() ||
         !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr ||
@@ -2228,29 +2231,42 @@ bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint6
             n,count.hits,count.words,shader,address,writer,current));
         return accepted;
     }
-    uint32_t value=0;
+    std::array<uint32_t,5> values{};
     uint64_t wait_ns=0;
-    const bool accepted=MeasuredIndirectRead::ClosedWord(writer,m_scheduler.GetMasterSemaphore().KnownGpuTick(),current,value,
-        [&]{return verify(nullptr);},
-        [&](uint64_t tick){
-            const Common::PerfStats::ScopedWaitSite site(Common::PerfStats::Wait::SemDownload);
-            const auto begin=std::chrono::steady_clock::now();
-            m_scheduler.Wait(tick);
-            wait_ns=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now()-begin).count());
-        },
-        [&](uint32_t& word){return verify(&word);});
+    const auto wait=[&](uint64_t tick){
+        const Common::PerfStats::ScopedWaitSite site(indirect_record
+            ? Common::PerfStats::Wait::SemReadFault : Common::PerfStats::Wait::SemDownload);
+        const auto begin=std::chrono::steady_clock::now();
+        m_scheduler.Wait(tick);
+        wait_ns=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now()-begin).count());
+    };
+    const auto known=m_scheduler.GetMasterSemaphore().KnownGpuTick();
+    const bool accepted=indirect_record
+        ? MeasuredIndirectRead::ClosedRecord(writer,known,current,std::span<uint32_t,5>(values),
+            [&]{return verify(nullptr);},wait,[&](uint32_t* words){return verify(words);})
+        : MeasuredIndirectRead::ClosedWord(writer,known,current,values[0],
+            [&]{return verify(nullptr);},wait,[&](uint32_t& word){return verify(&word);});
     // Keep residual wait visible; a native read is not automatically free.
     struct Counts { uint64_t attempts=0,hits=0,total_wait_ns=0; };
-    static thread_local std::array<Counts,MeasuredIndirectRead::TargetCount> counts{};
+    static thread_local std::array<Counts,MeasuredIndirectRead::TargetCount+1> counts{};
     auto& [attempts,hits,total_wait_ns]=counts[target];
     const auto n=++attempts;
     hits+=accepted;total_wait_ns+=wait_ns;
     if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
         "[DS_{}_CLOSED_READ] attempts={} hits={} wait_ns={} shader={:016x} address=0x{:x} writer={} current={}\n",
-        opcode==0x15u?"15":"16",n,hits,total_wait_ns,shader,address,writer,current));
+        indirect_record?"038":opcode==0x15u?"15":"16",n,hits,total_wait_ns,shader,address,writer,current));
     if(!accepted)return false;
-    std::memcpy(data,&value,sizeof(value));
+    if(wait_ns>=1000000 && (opcode==0x16u || indirect_record)) {
+        const auto candidate=MeasuredIndirectRead::candidates.Find(address,bytes,writer);
+        MeasuredIndirectRead::candidates.Watch(candidate.shader);
+        static thread_local std::array<uint64_t,MeasuredIndirectRead::TargetCount+1> slow{};
+        const auto event=++slow[target];
+        if(event<=16 || (event&(event-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_INDIRECT_WRITER_CANDIDATE] op=0x{:x} reader={:016x} address=0x{:x} bytes={} tick={} wait_ns={} word0={:08x} candidate={:016x} begin=0x{:x} size={} evidence=bound_write_not_actual_store\n",
+            opcode,shader,address,bytes,writer,wait_ns,values[0],candidate.shader,candidate.address,candidate.bytes));
+    }
+    std::memcpy(data,values.data(),bytes);
     return true;
 }
 

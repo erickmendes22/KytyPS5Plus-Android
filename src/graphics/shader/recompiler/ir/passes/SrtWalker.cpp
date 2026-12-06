@@ -3,6 +3,7 @@
 #include "graphics/shader/recompiler/ir/passes/srtInvariantGuards.h"
 #include "graphics/host_gpu/renderer/demonsMixedSrtCopy.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
+#include "graphics/host_gpu/renderer/MeasuredIndirectRead.h"
 #include "graphics/shader/recompiler/ir/passes/SrtCleanReplay.h"
 
 #include "common/abi.h"
@@ -356,7 +357,8 @@ void SetSrtHostRead(SrtHostRead read) {
 SrtRuntime SrtReadCapture::ObservedRuntime() {
 	auto runtime = m_source;
 	runtime.userdata = this;
-	const bool extended = ExtendedScalarRunsEnabled() || m_source.exact_matrix_runs || m_source.local_exact_memo;
+	const bool extended = ExtendedScalarRunsEnabled() || m_source.exact_matrix_runs ||
+	    m_source.local_exact_memo || m_source.measured_indirect_runs;
 	runtime.read_scalar_run = extended && m_source.read_scalar_run != nullptr ? ReadScalarRun : nullptr;
 	runtime.read_clean_run = extended && m_source.read_clean_run != nullptr ? ReadCleanRun : nullptr;
 	runtime.read_specialization_memory = m_source.read_specialization_memory != nullptr
@@ -1123,7 +1125,8 @@ void CompileSrtWalker(ResourcePlan& program) {
 		}
 	}
 	const bool extended = ExtendedScalarRunsEnabled() ||
-        (DemonsSrtHot::Enabled() && program.shader_hash==DemonsSrtHot::MatrixReaderShader);
+        (DemonsSrtHot::Enabled() && (program.shader_hash==DemonsSrtHot::MatrixReaderShader ||
+            MeasuredIndirectRead::NativeLeafConsumer(0x16u,program.shader_hash)));
 	const auto same_base = [extended](const auto& first, const auto& next) {
 		if (first.inst == nullptr || next.inst == nullptr) return false;
 		if (first.user_pair != UINT32_MAX && first.user_pair == next.user_pair) return true;

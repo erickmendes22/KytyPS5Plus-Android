@@ -46,6 +46,35 @@ int main(){
             for(unsigned j=0;j<output.size();++j)assert(output[j]==(got&&j<n?0x34567890u+j:0xdeadbeefu));
             ++run_cases;
         }
+    uint64_t records=0;
+    for(uint64_t w=0;w<16;++w)for(uint64_t k=0;k<16;++k)for(uint64_t c=1;c<16;++c)
+        for(bool probe:{false,true})for(bool read:{false,true}){
+            std::array<uint32_t,5> out{};out.fill(0xdeadbeefu);unsigned waits=0;
+            const bool got=MeasuredIndirectRead::ClosedRecord(w,k,c,std::span<uint32_t,5>(out),
+                [&]{return probe;},[&](uint64_t tick){assert(tick==w);++waits;},
+                [&](uint32_t* data){for(unsigned j=0;j<5;++j)data[j]=0x10203040u+j;return read;});
+            const bool expected=w&&w<c&&(w<=k||probe)&&read;
+            assert(got==expected&&waits==unsigned(w&&w<c&&w>k&&probe));
+            for(unsigned j=0;j<5;++j)assert(out[j]==(expected?0x10203040u+j:0xdeadbeefu));
+            ++records;
+        }
+    for(uint64_t a=0;a<4096;++a)for(unsigned bytes=0;bytes<24;++bytes) {
+        assert(MeasuredIndirectRead::RecordSpan(0x38u,0x21de00000ull+a,bytes)==
+            (a%4==0&&bytes==20&&a+bytes<=4096));
+        ++records;
+    }
+    assert(!MeasuredIndirectRead::RecordSpan(0x16u,0x21de00000ull,20));
+    MeasuredIndirectRead::CandidateLedger ledger;
+    ledger.Remember(0x207b10000ull,128,4,7);
+    assert(ledger.Find(0x207b10004ull,4,4).shader==7);
+    assert(!ledger.Find(0x207b10004ull,4,5).shader);
+    assert(!ledger.Find(0x207b1007cull,8,4).shader);
+    ledger.Watch(7);assert(ledger.Watched(7));assert(!ledger.Watched(8));
+    ledger.Remember(0x207b10004ull,4,4,8);
+    assert(!ledger.Find(0x207b10004ull,4,4).shader);
+    for(unsigned i=0;i<128;++i)ledger.Remember(0x207b20000ull,64,5+i,10);
+    assert(!ledger.Find(0x207b10004ull,4,4).shader);
+    std::printf("closed 0x38 record and writer candidate policy: %llu cases\n",(unsigned long long)records);
     std::printf("exact read=%llu native_leaf=%u completed_run=%llu failures=0\n",
         (unsigned long long)reads,native_cases,(unsigned long long)run_cases);
 }

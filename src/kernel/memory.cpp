@@ -1737,7 +1737,27 @@ bool TryReadAstroIndirectBacking(uint64_t address, void* data, uint64_t size, co
     return TryReadExactIndirectBacking(address,data,size,consumer,false);
 }
 bool TryReadDs038IndirectBacking(uint64_t address, void* data, uint64_t size, const char* consumer) {
-    return (size==4 || size==20) && TryReadExactIndirectBacking(address,data,size,consumer,true);
+    uint64_t folded=0;
+    if(!data || (size!=4 && size!=20) || !Graphics::DemonsSrtHot::Enabled() ||
+       Common::PerfStats::CurrentPm4Opcode()!=0x38u || !g_gpu_resources ||
+       !Graphics::GuestGpu::IsGpuThread() || Graphics::GpuPipeline::Enabled() ||
+       Graphics::GpuPipeline::BackIfCreated()!=nullptr ||
+       !Kernel::AddressFold::FoldSpan(address,size,&folded) || !IsGpuAddressRange(folded,size) ||
+       (folded&3u) || size>4096u-(folded&4095u))return false;
+    auto& buffers=GetGpuResources().GetBufferCache();
+    if(!buffers.IsRegionGpuModified(folded,size))return false;
+    if(buffers.HasGpuDirtyBytes(folded,size)) {
+        if(!IsMappedRange(address,size))return false;
+        // A real GPU-written first-instance is not a clean-subrange read.
+        // Only the existing exact producer certificate can make it available
+        // without waiting. A CPU record consumer may instead read its exact
+        // closed writer; no other dirty bytes of the page are published.
+        if(const auto* exact=buffers.ExactProducerMirrorBytes(folded,size)) {
+            std::memcpy(data,exact,size);return true;
+        }
+        return size==20 && buffers.TryReadMeasuredIndirectSrt(folded,data,size,true,false,true);
+    }
+    return TryReadExactIndirectBacking(address,data,size,consumer,true);
 }
 
 uint32_t ReadAstroIndirectWord(const volatile uint32_t* address, const char* consumer) {

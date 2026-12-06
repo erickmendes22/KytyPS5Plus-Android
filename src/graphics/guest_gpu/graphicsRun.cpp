@@ -1725,24 +1725,27 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 	for (uint32_t i = 0; i < draw_count; i++) {
 		const auto args_addr = m_draw_indirect_args_base_addr + data_offset +
 		                       static_cast<uint64_t>(i) * stride_in_bytes;
-		const bool child_preserved = split && m_renderer.GetBufferCache().CanPreserveDeferredBuffer(args_addr,20);
-		const bool child_dirty = child_preserved && m_renderer.GetBufferCache().HasGpuDirtyBytes(args_addr+4,4);
-		const bool child_priority = child_dirty && GetScheduler().HasOutstandingPriorityBackingWrite(args_addr,20);
+		// Most sampled children were already CPU-clean. Check the cheap dirty
+		// count first; a missing exact instance certificate must not trigger
+		// two native ownership probes before the original CPU read.
+		const bool child_dirty = split && m_renderer.GetBufferCache().HasGpuDirtyBytes(args_addr+4,4);
 		uint32_t instance_value=0;
-		const bool instance_proven = ds038_instance_shape && child_dirty && !child_priority &&
+		const bool instance_proven = ds038_instance_shape && child_dirty &&
 		    LibKernel::Memory::TryReadDs038IndirectBacking(args_addr+16,&instance_value,
-		        sizeof(instance_value),"first_instance") &&
-		    m_renderer.GetBufferCache().CanPreserveDeferredBuffer(args_addr,20) &&
-		    !GetScheduler().HasOutstandingPriorityBackingWrite(args_addr,20);
+		        sizeof(instance_value),"first_instance");
+		const bool child_preserved = child_dirty && (!ds038_instance_shape || instance_proven) &&
+		    m_renderer.GetBufferCache().CanPreserveDeferredBuffer(args_addr,20);
+		const bool child_priority = child_preserved && GetScheduler().HasOutstandingPriorityBackingWrite(args_addr,20);
 		const bool child_admitted = Demons038::ChildMayUseGpu(child_preserved,child_dirty,
 		    child_priority,ds038_instance_shape,instance_proven);
 		if (split && !child_admitted) {
 			static std::atomic<uint64_t> refused{0};
 			const auto n=refused.fetch_add(1,std::memory_order_relaxed)+1;
 			if(n<=16 || (n&255u)==0) Log::WriteToConsoleAndLog(fmt::format(
-			    "[DS_038_CHILD_FALLBACK] n={} submit={} address=0x{:x} preserved={} dirty={} priority={} instance_required={} instance_proven={}\n",
+			    "[DS_038_CHILD_FALLBACK] n={} submit={} address=0x{:x} preserved={} dirty={} priority={} instance_required={} instance_proven={} ownership_checked={}\n",
 			    n,m_submit_id,args_addr,unsigned(child_preserved),unsigned(child_dirty),unsigned(child_priority),
-			    unsigned(ds038_instance_shape),unsigned(instance_proven)));
+			    unsigned(ds038_instance_shape),unsigned(instance_proven),
+			    unsigned(child_dirty && (!ds038_instance_shape || instance_proven))));
 		}
 		if (child_admitted) {
 			// Preserve the exact CPU-visible first-instance SGPR in the measured

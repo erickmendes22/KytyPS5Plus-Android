@@ -28,5 +28,17 @@ int main() {
     a.FinishWindow(false, 0); assert(!a.RequireRepeat(true, false));
     a.FinishWindow(true, 0); a.ResetPolicy();
     assert(!a.RequireRepeat(true, false)); assert(!a.Observe(0x100));
+    Libs::Graphics::ShaderRecompiler::IR::NativeMemoBackoff native;
+    for(unsigned round=0;round<1000;++round) {
+        for(unsigned i=0;i<4;++i){assert(!native.Skip(true,true));native.Observe(true,true,true);}
+        for(unsigned i=0;i<128;++i)assert(native.Skip(true,true));
+        assert(!native.Skip(true,true));
+        native.Observe(true,true,false);
+        assert(!native.Skip(true,true));
+    }
+    for(unsigned i=0;i<4;++i)native.Observe(true,true,true);
+    assert(!native.Skip(true,false));assert(!native.Skip(true,true));
+    for(unsigned i=0;i<4;++i)native.Observe(true,true,true);
+    assert(!native.Skip(false,true));assert(!native.Skip(true,true));
     std::puts("exact memo admission: original filter, 100000 cold unique keys, repeat, recovery, title isolation passed");
 }

@@ -598,8 +598,9 @@ struct PipelineCache::ProgramCache {
 		            std::unique_ptr<ShaderRecompiler::ShaderSource> call_source)
 		    : call_source(std::move(call_source)), resource_plan(std::move(plan)) {
 			if(DemonsSrtHot::Enabled()&&(DemonsSrtHot::Consumer(resource_plan.shader_hash) ||
-                DemonsSrtHot::HotMatrixSnapshotConsumer(resource_plan.shader_hash,0x15u))){
-				static thread_local std::array<uint64_t,16> dumped{};
+                DemonsSrtHot::HotMatrixSnapshotConsumer(resource_plan.shader_hash,0x15u) ||
+                MeasuredIndirectRead::MeasuredShader(resource_plan.shader_hash))){
+				static thread_local std::array<uint64_t,25> dumped{};
 				if(std::ranges::find(dumped,resource_plan.shader_hash)==dumped.end())
 				if(auto it=std::ranges::find(dumped,uint64_t{0});it!=dumped.end()){
 					*it=resource_plan.shader_hash;
@@ -607,6 +608,16 @@ struct PipelineCache::ProgramCache {
 					    resource_plan.shader_hash,resource_plan.control_flow.size(),resource_plan.control_phi_predecessors.size(),
 					    resource_plan.descriptor_sources.size(),resource_plan.srt_reads.size(),resource_plan.srt_native_snapshot,
 					    std::ranges::count(resource_plan.srt_native_leaf_slots,uint8_t{1}),resource_plan.ds_counter_gate));
+					if(MeasuredIndirectRead::MeasuredShader(resource_plan.shader_hash)) {
+						for(size_t i=0;i<resource_plan.srt_direct_reads.size()&&i<256;++i){
+							const auto& direct=resource_plan.srt_direct_reads[i];
+							const bool native=i<resource_plan.srt_native_leaf_slots.size() &&
+							    resource_plan.srt_native_leaf_slots[i];
+							Log::WriteToConsoleAndLog(fmt::format(
+							    "[DS_16_PLAN_SLOT] shader={:016x} slot={} direct={} pair={} relative={} run={} native_leaf={}\n",
+							    resource_plan.shader_hash,i,direct.inst!=nullptr,direct.user_pair,direct.relative,direct.run_length,native));
+						}
+					}
 					for(size_t i=0;i<resource_plan.control_flow.size()&&i<256;++i){
 						const auto& b=resource_plan.control_flow[i];std::string edges,sources,slots;
 						for(auto x:b.successors)if(edges.size()<512)edges+=fmt::format("{},",x);
@@ -1374,10 +1385,14 @@ struct PipelineCache::ProgramCache {
 		// its actual guest source before the cache-hit return, including all
 		// graphics hashes in F instead of the old sample-only allowlist.
 		const auto [label, stage_name] = StageLabels(stage);
-		if(DemonsSrtHot::Enabled()&&DemonsSrtHot::WantCode(params.hash)){
-			static thread_local std::array<uint64_t,17> dumped{};
+		if(DemonsSrtHot::Enabled()&&(DemonsSrtHot::WantCode(params.hash) ||
+		    MeasuredIndirectRead::MeasuredShader(params.hash) || MeasuredIndirectRead::candidates.Watched(params.hash))){
+			static thread_local std::array<uint64_t,34> dumped{};
 			const auto quota = params.hash == DemonsSrtHot::DispatchReadShader
-			    ? std::span(dumped).first(1) : std::span(dumped).subspan(1);
+			    ? std::span(dumped).first(1)
+			    : MeasuredIndirectRead::MeasuredShader(params.hash) ? std::span(dumped).subspan(1,9)
+			    : MeasuredIndirectRead::candidates.Watched(params.hash) ? std::span(dumped).subspan(10,8)
+			    : std::span(dumped).subspan(18);
 			if(std::ranges::find(quota,params.hash)==quota.end())
 			if(auto it=std::ranges::find(quota,uint64_t{0});it!=quota.end()){
 				*it=params.hash;
@@ -1504,14 +1519,26 @@ struct PipelineCache::ProgramCache {
 				       ReadShaderCleanReplay(ctx, addr, words);
 			};
             if (!diagnostic && MeasuredIndirectRead::NativeLeafConsumer(opcode,params.hash)) {
+                runtime.measured_indirect_runs=true;
                 runtime.read_scalar_run=+[](void* ctx,uint64_t addr,std::span<uint32_t> words) {
-                    if(!Libs::LibKernel::Memory::IsMappedRange(addr,words.size_bytes()))return false;
-                    if(ReadShaderCleanReplay(ctx,addr,words))return true;
-                    // Pending words still enter the original walker, which can
-                    // defer GPU-only leaves. Never wait inside this batch proof.
-                    const bool ok=Libs::LibKernel::Memory::TryReadCompletedMeasuredIndirectSrtRunBacking(
-                        addr,words.data(),words.size_bytes());
-                    if(ok)DemonsSrtHot::NoteDispatchOperand(addr,words,true);
+                    const auto target=MeasuredIndirectRead::TargetIndex(0x16u,
+                        Common::PerfStats::CurrentTraceShader(),4,4,true);
+                    if(target==UINT32_MAX)return false;
+                    struct Counts {uint64_t attempts=0,clean=0,completed=0,words=0;};
+                    static thread_local std::array<Counts,MeasuredIndirectRead::TargetCount> counters{};
+                    auto& c=counters[target]; const auto n=++c.attempts;
+                    bool ok=false;
+                    if(Libs::LibKernel::Memory::IsMappedRange(addr,words.size_bytes())) {
+                        if(ReadShaderCleanReplay(ctx,addr,words)){++c.clean;ok=true;}
+                        else if(Libs::LibKernel::Memory::TryReadCompletedMeasuredIndirectSrtRunBacking(
+                            addr,words.data(),words.size_bytes())){
+                            ++c.completed;ok=true;DemonsSrtHot::NoteDispatchOperand(addr,words,true);
+                        }
+                    }
+                    if(ok)c.words+=words.size();
+                    if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+                        "[DS_16_RUN_CALLBACK] shader={:016x} attempts={} clean={} completed={} words={}\n",
+                        Common::PerfStats::CurrentTraceShader(),n,c.clean,c.completed,c.words));
                     return ok;
                 };
             }

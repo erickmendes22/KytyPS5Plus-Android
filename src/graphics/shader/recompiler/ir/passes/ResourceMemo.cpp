@@ -454,11 +454,18 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		m_exact      = exact;
 		m_exact_attempts = m_exact_hits = m_exact_cooldown = 0;
 		m_exact_admission.ResetPolicy();
+		m_native_backoff.Reset();
 		m_has_observed_keys = false;
 		m_observed_last_slot = NoSlot;
 		m_entries.clear();
 		m_index.clear();
 		m_hand = 0;
+	}
+	const bool native_backoff=exact && runtime.measured_indirect_runs && runtime.capture_mixed_srt;
+	if(m_native_backoff.Skip(native_backoff,m_index.empty())) {
+		Bump(g_cooldown_skips);
+		Bump(g_uncached);
+		return MaterializeResources(plan,runtime,snapshot,specialization);
 	}
 	// Recover the serial 789 path: full user-data key and bounded eight slots.
 	// During backoff retain any useful entries; don't log or insert new misses.
@@ -665,6 +672,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		ok = MaterializeResources(plan, scope.Runtime(), snapshot, specialization);
 	}
 	if (!ok) return false;
+	m_native_backoff.Observe(native_backoff,m_index.empty(),bool(snapshot.native_srt));
 	if (snapshot.native_srt || !m_log.complete || (root_rebase && !m_exact_root.LogEligible(m_log, snapshot, root_base))) {
 		if (slot != NoSlot) Forget(slot);
 		return true;

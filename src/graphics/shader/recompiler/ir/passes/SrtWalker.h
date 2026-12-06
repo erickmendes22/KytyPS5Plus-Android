@@ -111,6 +111,9 @@ struct SrtRuntime {
         std::span<const uint32_t>,std::span<const NativeSrtWord>) = nullptr;
     // Only the measured matrix reader's ordinary, pure run callback.
     bool exact_matrix_runs = false;
+    // Scoped 0x16 callback survives the ordinary-read capture wrapper.
+    // No global extended-batch or fan-out switch is enabled.
+    bool measured_indirect_runs = false;
 };
 
 // Every input one resource materialization took from outside its plan, in order: guest memory
