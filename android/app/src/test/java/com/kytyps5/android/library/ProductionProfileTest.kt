@@ -151,16 +151,28 @@ class ProductionProfileTest {
         } finally { root.deleteRecursively() }
     }
 
-    @Test fun guestResolutionNeverStacksWithHostScaleAndOtherTitlesKeepSettings() {
-        val saved = GameSettings(resolution = Resolution.FULL_HD_1080, renderScale = RenderScale.HALF)
-        for (title in listOf("PPSA01341","PPSA23566")) {
-            val actual = LaunchOptions.resolve(Resolution.HD_720,true,true,saved,
-                globalRenderScale=RenderScale.THIRD,titleId=title)
-            assertEquals(if(title=="PPSA01341") Resolution.HD_720 else Resolution.FULL_HD_1080,actual.resolution)
-            assertEquals(RenderScale.NATIVE,actual.renderScale)
-        }
-        val other=LaunchOptions.resolve(Resolution.HD_720,true,true,saved,titleId="PPSA10112")
-        assertEquals(Resolution.FULL_HD_1080,other.resolution)
-        assertEquals(RenderScale.HALF,other.renderScale)
+    @Test fun guestResolutionPolicyPreservesDsAndRequiresExplicitUfcScale() {
+        val titles = listOf("PPSA01341", "ppsa01341", "PPSA23566", "ppsa23566",
+            "PPSA10112", "PPSA21564", null)
+        for (title in titles)
+            for (globalResolution in Resolution.entries)
+                for (savedResolution in listOf<Resolution?>(null) + Resolution.entries)
+                    for (globalScale in RenderScale.entries)
+                        for (savedScale in listOf<RenderScale?>(null) + RenderScale.entries) {
+                            val saved = GameSettings(resolution = savedResolution, renderScale = savedScale)
+                            val actual = LaunchOptions.resolve(globalResolution, true, true, saved,
+                                globalRenderScale = globalScale, titleId = title)
+                            val ds = title.equals("PPSA01341", ignoreCase = true)
+                            val ufc = title.equals("PPSA23566", ignoreCase = true)
+                            val expectedResolution = if (ds) Resolution.HD_720 else savedResolution ?: globalResolution
+                            val expectedScale = when {
+                                ds -> RenderScale.NATIVE
+                                ufc -> savedScale ?: RenderScale.NATIVE
+                                else -> savedScale ?: globalScale
+                            }
+                            val context = "title=$title global=$globalResolution/$globalScale saved=$savedResolution/$savedScale"
+                            assertEquals(context, expectedResolution, actual.resolution)
+                            assertEquals(context, expectedScale, actual.renderScale)
+                        }
     }
 }
