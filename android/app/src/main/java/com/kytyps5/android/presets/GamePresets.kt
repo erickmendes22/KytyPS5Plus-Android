@@ -35,6 +35,8 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
         // LaunchArgs, not user-selected game patches. Retain manifests only
         // as historical evidence; never expose or reconcile them as enabled.
         private val fixedDsPresets = setOf("exterior64", "srtordered")
+        // Never migrate the rejected combined setting into either new switch.
+        private val retiredAstroPresets = setOf("nonrt", "particle_screen_cull", "dof_optional")
 
         /** One CSM size at a time; prefer the newly selected choice. */
         internal fun normalizedShadowChoice(
@@ -62,6 +64,7 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
         /** The extended file already contains the four original sites. */
         internal fun effectivePresetIds(titleId: String, ids: Set<String>): Set<String> {
             if (titleId.equals("PPSA01341", ignoreCase = true)) return ids - fixedDsPresets
+            if (titleId.equals("PPSA21564", ignoreCase = true)) return ids - retiredAstroPresets
             if (!titleId.equals("PPSA23566", ignoreCase = true)) return normalizedShadowChoice(titleId, ids)
             val selected = selectedUfcCrowd(ids)
             return if ("nocrowdprep" in selected) selected - "nocrowd" else selected
@@ -71,6 +74,7 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
             shipped.asSequence()
                 .filterNot { it.id.startsWith("res") ||
                     (titleId.equals("PPSA01341", ignoreCase = true) && it.id in fixedDsPresets) ||
+                    (titleId.equals("PPSA21564", ignoreCase = true) && it.id in retiredAstroPresets) ||
                     (titleId.equals("PPSA24156", ignoreCase = true) && it.id == "native720") ||
                     (titleId.equals("PPSA23566", ignoreCase = true) &&
                         it.id in setOf("nocrowdanim", "nofgflare", "timeline")) }
@@ -96,7 +100,8 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
     fun setEnabled(titleId: String, enabledIds: Set<String>) {
         val previous = settings.enabledPresets(titleId)
         val stored = if (titleId.equals("PPSA23566", ignoreCase = true))
-            selectedUfcCrowd(enabledIds) else if (titleId.equals("PPSA01341", ignoreCase = true))
+            selectedUfcCrowd(enabledIds) else if (titleId.equals("PPSA01341", ignoreCase = true) ||
+            titleId.equals("PPSA21564", ignoreCase = true))
             effectivePresetIds(titleId, enabledIds) else normalizedShadowChoice(titleId, enabledIds, previous)
         settings.setEnabledPresets(titleId, stored)
         reconcile(titleId)

@@ -2404,65 +2404,6 @@ std::shared_ptr<const NativeSrtSnapshot> BufferCache::CaptureNativeShaderWords(
     return {};
 }
 
-// A write fault supplies only the faulting byte, NOT the store extent.
-// Preserve every GPU-dirty interval on that tracking page before releasing
-// ownership; a single unproved byte retains the original download path.
-bool BufferCache::TryPublishExactGuestWriteFault(uint64_t address,uint64_t bytes) {
-    if(bytes!=1 || !DemonsSrtHot::Enabled() || !GuestGpu::IsGpuThread() ||
-       GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr ||
-       !m_scheduler.Active() || m_scheduler.Current().IsInvalid() ||
-       DemonsIndirectWitness::Enabled() || DemonsPrelightTrace::Enabled() || m_sampler_witness.active)return false;
-    const auto page=Common::AlignDown(address,TRACKER_PAGE_SIZE);
-    if(!m_exact_producer_reads.MayTouchMirror(page,TRACKER_PAGE_SIZE) ||
-       !LibKernel::Memory::IsMappedRange(page,TRACKER_PAGE_SIZE) ||
-       m_texture_cache.HasCachedImageOverlap(page,TRACKER_PAGE_SIZE) ||
-       HasPendingBackingPublication(page,TRACKER_PAGE_SIZE) ||
-       m_scheduler.HasOutstandingPriorityOperations() || IsRegionCpuModified(page,TRACKER_PAGE_SIZE))return false;
-    ProvenPublication::PageBatch<8> batch{{},page,TRACKER_PAGE_SIZE};
-    {
-        const std::shared_lock lock(m_gpu_modified_mutex);
-        m_gpu_modified_ranges.ForEachInRange(page,TRACKER_PAGE_SIZE,
-            [&](uint64_t begin,uint64_t end){batch.Add(begin,end);});
-    }
-    if(!batch.Complete())return false;
-    std::array<uint8_t,TRACKER_PAGE_SIZE> data{};
-    ExactSmallProducer::MappingStamp before{},after{};
-    if(!LibKernel::Memory::GetShaderResourceMappingStamp(before.backing,before.virtual_mapping) ||
-       !before.Valid())return false;
-    for(size_t i=0;i<batch.count;++i) {
-        const auto& s=batch.spans[i];
-        ExactSmallProducer::MappingStamp stamp{};
-        const auto* src=ExactProducerMirrorBytes(s.address,s.bytes,&stamp);
-        if(!src || stamp!=before)return false;
-        std::memcpy(data.data()+s.offset,src,s.bytes);
-    }
-    if(!LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) ||
-       before!=after || HasPendingBackingPublication(page,TRACKER_PAGE_SIZE) ||
-       m_scheduler.HasOutstandingPriorityOperations())return false;
-    // Refusal retains the ledger. Any successful partial publication already
-    // contains the exact same bytes, so the original download remains valid.
-    for(size_t i=0;i<batch.count;++i) {
-        const auto& s=batch.spans[i];
-        if(!LibKernel::Memory::TryWriteBacking(s.address,data.data()+s.offset,s.bytes))return false;
-        WalkFan::NoteBackingWrite(s.address,s.bytes);
-    }
-    {
-        const std::unique_lock lock(m_gpu_modified_mutex);
-        m_gpu_modified_ranges.Subtract(page,TRACKER_PAGE_SIZE);
-        m_exact_producer_reads.RetireMirrors(page,TRACKER_PAGE_SIZE);
-        m_exact_producer_reads.Invalidate(page,TRACKER_PAGE_SIZE);
-        if(m_color_metadata_fills.active)m_color_metadata_fills.Invalidate(page,TRACKER_PAGE_SIZE);
-        if(m_native_input_proofs.Active())m_native_input_proofs.InvalidateWords(page,TRACKER_PAGE_SIZE);
-    }
-    m_memory_tracker.TakeGpuPagesForCpu(address,bytes);
-    static thread_local uint64_t hits=0;
-    const auto n=++hits;
-    if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
-        "[DS_WRITE_FAULT_EXACT] count={} page=0x{:x} bytes={} spans={}\n",
-        n,page,batch.used,batch.count));
-    return true;
-}
-
 void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 	GpuPipeline::DrainForFront(); // a readback waits for what queued record jobs write
 	vaddr = Kernel::AddressFold::Fold(vaddr); // guest -> host (kernel/addressFold.h)
@@ -2513,8 +2454,6 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 		if (is_write && !IsRegionRegistered(vaddr, size)) {
 			return;
 		}
-        if(is_write && reader==Common::PerfStats::kReaderGuestWrite &&
-           TryPublishExactGuestWriteFault(vaddr,size))return;
         if(is_write && m_color_metadata_fills.active)m_color_metadata_fills.Invalidate(vaddr,size);
 		if(is_write && m_sampler_witness.active)InvalidateHotSamplerWitness(vaddr,size,"cpu_write");
         if(is_write && m_native_input_proofs.Active())m_native_input_proofs.InvalidateWords(vaddr,size);
@@ -3076,6 +3015,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 		{
 			const std::unique_lock lock(m_gpu_modified_mutex);
 			if (m_gpu_modified_ranges.AddIfChanged(vaddr, size)) {
+                if(UntouchedSrtRegions::Enabled())m_untouched_srt.Mark(vaddr,size);
 				const auto epoch = s_dirty_gap_epoch.fetch_add(1, std::memory_order_relaxed);
 				if (LocalDirtyProofEnabled()) m_local_dirty_epoch.Expand(vaddr, size, epoch);
 				m_dirty_gap_epoch = epoch;

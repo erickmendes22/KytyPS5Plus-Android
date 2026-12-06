@@ -7,6 +7,9 @@
 #include <algorithm>
 #include <array>
 #include <random>
+#include "graphics/host_gpu/renderer/UntouchedSrtRegions.h"
+#include "graphics/host_gpu/renderer/srtCleanPageProof.h"
+#include <vector>
 using namespace Libs::Graphics;
 static void TestMeasuredReadbackPolicies() {
     namespace D=MeasuredIndirectRead;
@@ -126,7 +129,62 @@ static void TestProvenPublication() {
     std::printf("%llu page geometry cases, 100000 dirty interval sets, %u admitted, zero mismatches\n",
                 (unsigned long long)cases,accepted);
 }
+static void TestUntouchedSrtRegions() {
+    std::mt19937_64 rng(984);
+    UntouchedSrtRegions a;
+    std::vector<bool> ref(UntouchedSrtRegions::Bits);
+    unsigned comparisons=0;
+    for(unsigned i=0;i<100000;i++) {
+        const uint64_t address=rng()&((1ull<<43)-1);
+        const uint64_t bytes=i<10000?1+rng()%262144:1+rng()%1024;
+        if(i%3==0) {
+            a.Mark(address,bytes);
+            for(auto k=address>>16;k<=(address+bytes-1)>>16;++k)
+                ref[k&(UntouchedSrtRegions::Bits-1)]=true;
+        }
+        for(unsigned j=0;j<4;j++){
+            uint64_t p=j==0?address:(rng()&((1ull<<43)-1));p&=~4095ull;
+            assert(a.NeverTouched(p,4096)==!ref[(p>>16)&(UntouchedSrtRegions::Bits-1)]);
+            ++comparisons;
+        }
+    }
+    UntouchedSrtRegions wrap;
+    constexpr auto edge=UntouchedSrtRegions::Bits<<16;
+    wrap.Mark(edge-4,8);
+    assert(!wrap.NeverTouched(edge-4096,4096));
+    assert(!wrap.NeverTouched(0,4096));
+    assert(wrap.NeverTouched(65536,4096));
+    assert(!wrap.NeverTouched(65535,2));assert(!wrap.NeverTouched(0,0));
+    wrap.Mark(UINT64_MAX-1,3);assert(!wrap.NeverTouched(65536,4096));
+    UntouchedSrtRegions wide;wide.Mark(0,edge);
+    assert(!wide.NeverTouched(17ull<<20,4096));
+    std::printf("%u randomized negative ownership checks passed\n",comparisons);
+    UntouchedSrtRegions buffers,images;
+    SrtCleanPageProof current,legacy;
+    constexpr uint64_t base=0x200000000ull;
+    uint64_t oldProbes=0,newProbes=0,checks=0;
+    for(uint64_t epoch=1;epoch<=10000;++epoch){
+        buffers.Mark(base+0x1000000+epoch*65536,4);
+        if(epoch%100==0)images.Mark(base+(epoch/100-1)*65536,4096);
+        for(uint64_t region=0;region<128;++region){
+            auto page=base+region*65536;
+            const bool clean=region>=epoch/100;
+            for(unsigned repeat=0;repeat<2;++repeat){
+                const auto o=legacy.Prove(page,epoch,epoch,[&]{++oldProbes;return clean;});
+                const auto n=current.ProveCold(page,epoch,epoch,[&]{
+                    return buffers.NeverTouched(page,4096)&&images.NeverTouched(page,4096);
+                },[&]{++newProbes;return clean;});
+                assert(!o||clean);assert(!n||clean);assert(!o||n);++checks;
+            }
+        }
+    }
+    assert(newProbes<oldProbes);
+    std::printf("%llu ownership proof checks; legacy probes %llu, new %llu; no false clean\n",
+        (unsigned long long)checks,(unsigned long long)oldProbes,(unsigned long long)newProbes);
+}
+
 int main() {
+    TestUntouchedSrtRegions();
     TestProvenPublication();
     TestMeasuredReadbackPolicies();
     using G=GpuColorMetadataPolicy::SliceDecision;

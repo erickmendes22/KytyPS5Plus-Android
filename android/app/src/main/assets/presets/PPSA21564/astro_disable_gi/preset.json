@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "astro_disable_gi",
+  "name": "Desativar GI (comparação visual)",
+  "description": "Controle independente equivalente ao segundo mod do Jetksu. Pode causar o chão amarelo; mantenha desligado para preservar a iluminação. Não altera a seleção tiled nem a resolução.",
+  "launch": {
+    "gamePatch": "astro_disable_gi.json"
+  }
+}

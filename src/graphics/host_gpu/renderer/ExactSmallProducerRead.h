@@ -277,13 +277,6 @@ public:
     }
     // Scalar Find deliberately accepts only a DWORD. Mirror lookups must
     // validate the entire contiguous span, including the last DWORD.
-    [[nodiscard]] bool MayTouchMirror(uint64_t address,uint64_t bytes) const {
-        if(!m_active || !bytes || bytes>UINT64_MAX-address)return false;
-        for(const auto& r:m_entries)if(r.writer && r.mirror.Available() &&
-            address<r.destination.address+r.destination.bytes &&
-            r.destination.address<address+bytes)return true;
-        return false;
-    }
     [[nodiscard]] ReadRecord* FindMirrorSpan(uint64_t address,uint64_t bytes) {
         if(!Active() || !bytes || ((address|bytes)&3u))return nullptr;
         for(auto& r:m_entries)if(r.writer && r.mirror.Available() &&

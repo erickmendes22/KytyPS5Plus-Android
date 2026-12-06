@@ -24,6 +24,7 @@
 #include "graphics/host_gpu/renderer/NativeProducerInputProof.h"
 #include "graphics/host_gpu/renderer/demonsSamplerWitness.h"
 #include "graphics/host_gpu/renderer/LocalDirtyProofEpoch.h"
+#include "graphics/host_gpu/renderer/UntouchedSrtRegions.h"
 
 #include <atomic>
 #include <map>
@@ -206,6 +207,9 @@ public:
 	// Globally unique proof epoch, invalidated by every dirty-range expansion.
 	[[nodiscard]] uint64_t DirtyTopologyEpoch() const { return m_dirty_gap_epoch.load(std::memory_order_acquire); }
 	[[nodiscard]] static bool LocalDirtyProofEnabled();
+    [[nodiscard]] bool NeverTouchedForSrt(uint64_t address,uint64_t bytes) const {
+        return UntouchedSrtRegions::Enabled() && m_untouched_srt.NeverTouched(address,bytes);
+    }
 	[[nodiscard]] uint64_t DirtyProofEpoch(uint64_t page) const { return m_local_dirty_epoch.ForPage(page); }
 	[[nodiscard]] uint64_t GpuDirtyGeneration() const {
 		return m_gpu_dirty_generation.load(std::memory_order_acquire);
@@ -221,7 +225,6 @@ public:
                                                   bool legacy_buffer_only=false);
     void RecordComputeColorZero(uint64_t address,uint64_t bytes,vk::Buffer bound,uint64_t offset);
     [[nodiscard]] bool TryExpandCertifiedColorZero(uint64_t address,uint64_t bytes);
-    [[nodiscard]] bool TryPublishExactGuestWriteFault(uint64_t address,uint64_t bytes);
     [[nodiscard]] bool TryReadCleanColorMetadataByte(uint64_t address, uint8_t& code);
     [[nodiscard]] bool TryReadCleanColorMetadataWord(uint64_t address,uint32_t& word);
     [[nodiscard]] bool TryReadMeasuredIndirectSrt(uint64_t address,void* data,uint64_t bytes);
@@ -383,6 +386,7 @@ private:
 	// KYTY_GPU_PIPELINE: the front's SRT walk queries these while the record thread adds to them;
 	// changes take the lock exclusively, the front's queries shared (record-thread reads need none).
 	RangeSet                                          m_gpu_modified_ranges;
+    UntouchedSrtRegions m_untouched_srt;
     ExactSmallProducer::ReadTable m_exact_producer_reads;
     bool m_exact_mirror_bda_open=false;
     ColorMetadataFillProof::Table m_color_metadata_fills;

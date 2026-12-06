@@ -8,6 +8,7 @@
 #include "graphics/host_gpu/pageManager.h"
 #include "graphics/host_gpu/regionManager.h"
 #include "graphics/host_gpu/renderer/cache/emptyImageRangeCache.h"
+#include "graphics/host_gpu/renderer/UntouchedSrtRegions.h"
 #include "graphics/host_gpu/renderer/cache/multiLevelPageTable.h"
 #include "graphics/host_gpu/renderer/image/blitHelper.h"
 #include "graphics/host_gpu/renderer/image/image.h"
@@ -86,6 +87,9 @@ public:
 	// image: UFC6 aliases a live storage image with a stencil plane.
 	[[nodiscard]] bool HasCachedImageOverlap(uint64_t address, uint64_t size);
 	[[nodiscard]] const char* DeferredImageRefusal(const ImageDesc& desc,bool exact_format);
+    [[nodiscard]] bool NeverTouchedForSrt(uint64_t address,uint64_t bytes) const {
+        return UntouchedSrtRegions::Enabled() && m_untouched_srt.NeverTouched(address,bytes);
+    }
 	[[nodiscard]] uint64_t ImageRegistrationEpoch() const {
 		return m_image_registration_epoch.load(std::memory_order_acquire);
 	}
@@ -274,6 +278,7 @@ private:
 	BufferCache&                                      m_buffer_cache;
 	Common::SlotVector<Image>                         m_slot_images;
 	ImagePageTable                                    m_image_page_table;
+    UntouchedSrtRegions m_untouched_srt;
 	// Per-thread negative geometry proofs; cache misses and topology edits take m_lock.
 	struct EmptyImagePage { uint64_t page = 0, epoch = 0; };
 	static EmptyImagePage& EmptyPageHint(uint64_t page) {

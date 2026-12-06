@@ -1,5 +1,17 @@
 # PPSA01341 01.007.000 — causal matrix
 
+
+## 2026-12-05 — #984 candidate: rollback ineffective #983 paths, sticky negative SRT ownership
+
+Evidence: #982 and #983 matched on work/flip and submits/flip (21 independent five-second windows within 4%); mean 72.157 -> 73.813 ms/flip, PM4 CPU 53.223 -> 54.931, timeline waits 16.679 -> 16.042, write faults 11.486 -> 11.414. This indicates extra host work rather than an increase in overall GPU wait; scene matching is approximate, not per-function attribution. In full gameplay windows, #983 SRT walk 16.665 and coherent reads 10.142 ms/flip are essentially unchanged; opcode 0x15 0.455 and 0x16 2.367 retain reductions. The exact guest write publication probe recorded one startup hit only; no evidence of useful gameplay coverage. Dynamic 0x16 path reports cumulative milestones of 18,059 accepted out of 18,432 attempts across two consumers; these are sampled counters, not final totals.
+
+Actions: restore ShaderIR.h and SrtWalker.cpp exactly from #982 (0085daa); remove the one-hit exact guest write publication path and its mirror scan. Preserve #983 dynamically scoped 0x16 exact reader/writer proof and #981 0x15, preserve UFC real-zero clear. Do not restore speculative CPU fan-out. Adapt Jetsku's KYTY_CLEAN_UNTOUCHED principle: conservative sticky 64 KiB region membership for buffer GPU writes and image registration, negative proofs only on the existing serial coherent path, existing ownership epochs, pending-publication check and backing mapping lock retained. Hash collisions/large/ambiguous ranges only refuse the shortcut. No cached guest contents or speculative reads. Full ownership proof and all fallbacks unchanged for touched ranges.
+
+Tests: GCC and Clang ASan/UBSan pass 400,000 randomized sticky ownership checks plus 2,560,000 cold/hot proof checks. Synthetic workload full ownership probes 1,280,000 -> 495,100 (61.3% fewer); not a device timing or FPS projection. Add same assertions to native policy suite. Gameplay gain remains unproven. Guest write waits remain unresolved: current captured data lacks the exact writer/store span, so do not bypass publication based on guessed overwritten bytes.
+
+Astro Bot PPSA21564 01.007.000: two independent opt-in mods matching Jetsku/KytyPS5 dd9f990 tests/GamePatchFilterTests.cpp, with original bytes verified in supplied eboot ELF. Non-tiled site 0x73eb993 only changes the renderer branch, GI-off site 0x711d0b3 only forces GI flag zero. Four combinations checked locally. Retire old nonrt/particle/DOF options from active list; old selections do not enable new patches. Recommended non-tiled on, GI-off off; no change to resolution. No claim of actual gameplay visual or performance equivalence until measured.
+
+
 ## 2026-12-05 — performance follow-up to #981 (f94b5be) and UFC #978 (004f7e2)
 
 - Input: diagnostics 20261205-175357(1), logs/session.log and logs/previous-session.log. DS: 0x16 SRT 503037057cade3df / 0x20fa6b890 has 310 attributed events / 3190.781 ms, 873eb8affbd8bf12 / 0x207b22960 has 376 events / 3164.636 ms. All 28 and 128 representative window records respectively have writer == required tick < reader tick. These aggregate records do not identify every individual producer. Other 0x16 readers remain.

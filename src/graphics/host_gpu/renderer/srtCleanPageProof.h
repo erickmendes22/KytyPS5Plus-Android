@@ -9,10 +9,17 @@ class SrtCleanPageProof {
 public:
     template<class Probe>
     bool Prove(uint64_t page, uint64_t buffer_epoch, uint64_t image_epoch, Probe&& probe) {
+        return ProveCold(page,buffer_epoch,image_epoch,[]{return false;},probe);
+    }
+    template<class Cold,class Probe>
+    bool ProveCold(uint64_t page,uint64_t buffer_epoch,uint64_t image_epoch,Cold&& cold,Probe&& probe) {
         auto& e = entries[((page >> 12) ^ (page >> 24)) & (entries.size() - 1)];
         if (!e.state || e.page != page || e.buffer_epoch != buffer_epoch || e.image_epoch != image_epoch) {
-            e = {page, buffer_epoch, image_epoch, 1};
-            return false; // no additional full-page query on cold accesses
+            // Never-touched ownership is a proof on the first read, not a
+            // speculative full-page search. A touched region keeps old policy.
+            const bool clean=cold();
+            e = {page, buffer_epoch, image_epoch, static_cast<uint8_t>(clean?3:1)};
+            return clean;
         }
         if (e.state == 1) e.state = probe() ? 3 : 2;
         return e.state == 3;

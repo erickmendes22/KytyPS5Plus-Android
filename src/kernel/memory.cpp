@@ -1254,7 +1254,12 @@ static bool ProveSrtCleanPage(Graphics::RenderContext& renderer, uint64_t addres
     const auto be = buffer_epoch();
     const auto ie = images.ImageRegistrationEpoch();
     static thread_local Graphics::SrtCleanPageProof proof;
-    if (!proof.Prove(page, be, ie, [&] {
+    if (!proof.ProveCold(page, be, ie, [&] {
+        // Scope the no-history certificate to the serial path; both sticky
+        // filters are conservative, never return a cached guest value.
+        return !Graphics::GpuPipeline::Enabled() && IsGpuAddressRange(page,Page) &&
+            buffers.NeverTouchedForSrt(page,Page) && images.NeverTouchedForSrt(page,Page);
+    }, [&] {
         return IsGpuAddressRange(page, Page) && !buffers.HasGpuDirtyBytes(page, Page) &&
             !images.HasCachedImageOverlap(page, Page) &&
             be == buffer_epoch() && ie == images.ImageRegistrationEpoch();

@@ -514,6 +514,7 @@ void TextureCache::RegisterImage(ImageId id) {
 	if (!ImagePageTable::TryGetPageRange(image.info.data.address, image.info.data.size, pages)) {
 		EXIT("TextureCache: image registration is outside the guest address space\n");
 	}
+    if(UntouchedSrtRegions::Enabled())m_untouched_srt.Mark(image.info.data.address,image.info.data.size);
 	ForEachPage(image.info.data.address, image.info.data.size, [this, id](uint64_t page) {
 		m_image_page_table[page].push_back(id);
 	});
@@ -2408,6 +2409,7 @@ ImageId TextureCache::AssociateStencil(ImageId depth_id, GuestRange stencil) {
 			}
 			depth.stencil_ids.push_back(association);
 		}
+        if(UntouchedSrtRegions::Enabled())m_untouched_srt.Mark(plane.data.address,plane.data.size);
 		InvalidateEmptyPages(); // a registered stencil record can change geometry
 		record.info                 = plane;
 		record.depth_id             = depth_id;
