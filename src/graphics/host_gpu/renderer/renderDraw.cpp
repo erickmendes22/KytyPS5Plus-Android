@@ -13,6 +13,7 @@
 #include "graphics/host_gpu/renderer/demonsDepthFullCoveragePolicy.h"
 #include "graphics/host_gpu/renderer/rpStats.h"
 #include "graphics/host_gpu/renderer/ufcPerf.h"
+#include "graphics/guest_gpu/command_processor/demons038Policy.h"
 
 #include "common/assert.h"
 #include "common/common.h"
@@ -6455,7 +6456,7 @@ void RenderExecutor::DrawAuto(uint64_t submit_id, CommandBuffer& buffer, const D
 
 // --gpu-indirect: why a packet keeps the CPU path (nullptr if it does not). Decided from registers
 // alone: nothing is recorded and no guest memory is read before it.
-static const char* IndirectDrawUnsupported(const CommandBuffer& buffer, const IndirectDrawArgs& args) {
+static const char* IndirectDrawUnsupported(RenderContext& context, const CommandBuffer& buffer, const IndirectDrawArgs& args) {
 	constexpr uint64_t MaxIndexBytes = 64ull * 1024 * 1024;
 	if (!buffer.GetGraphics().optional_features.gpu_indirect_draws) {
 		return "device lacks shaderDrawParameters or drawIndirectFirstInstance";
@@ -6495,7 +6496,15 @@ static const char* IndirectDrawUnsupported(const CommandBuffer& buffer, const In
 	}
 	const uint64_t element = type == Prospero::IndexType::kIndex32 ? 4u : 2u;
 	const uint64_t bytes   = uint64_t {args.index_buffer_size} * element;
-	if (args.index_base_addr == 0 || bytes == 0 || bytes > MaxIndexBytes) {
+	// The historic three-record DS batch uses an 84 MiB index capacity.
+	// Do not allocate an enlarged buffer speculatively: accept only the exact
+	// capacity whose whole mapped range is already preserved by the cache.
+	const bool large_preserved = bytes>MaxIndexBytes && args.ds_split_child &&
+	    args.index_buffer_size==Demons038::HistoricalIndexCapacity && bytes==Demons038::HistoricalIndexBytes &&
+	    Demons038::LargeIndexEligible(true,args.index_buffer_size,bytes,
+	        LibKernel::Memory::ClampRangeSize(args.index_base_addr,bytes)==bytes,
+	        context.GetBufferCache().CanPreserveDeferredBuffer(args.index_base_addr,bytes));
+	if (args.index_base_addr == 0 || bytes == 0 || (bytes > MaxIndexBytes && !large_preserved)) {
 		return "index buffer size";
 	}
 	// ResolvePrimitiveRestart scans the indices for a custom reset value.
@@ -6514,6 +6523,12 @@ static const char* IndirectDrawUnsupported(const CommandBuffer& buffer, const In
 
 static void LogIndirectFallback(const char* reason,const IndirectDrawArgs& args,
                                 uint64_t submit,uint64_t tick) {
+    if(args.ds_split_child) {
+        static std::atomic<uint64_t> ds_events{};
+        const auto n=ds_events.fetch_add(1,std::memory_order_relaxed);
+        if(n<32 || n%128==0) std::printf("[DS_038_GPU_REFUSAL] event=%llu reason=\"%s\" address=0x%llx\n",
+            static_cast<unsigned long long>(n),reason,static_cast<unsigned long long>(args.args_addr));
+    }
     if(UfcPerf::AstroEnabled()) {
         static std::atomic<uint64_t> events{};
         const auto n=events.fetch_add(1,std::memory_order_relaxed);
@@ -6539,7 +6554,7 @@ bool RenderExecutor::DrawIndirect(uint64_t submit_id, CommandBuffer& buffer,
     DemonsPrelightTrace::CommandScope ds_cmd(DsGuestCommand(m_context,buffer,submit_id,
         args.indexed?"indirect_indexed":"indirect_auto",args.index_base_addr,args.max_count,1,
         args.args_addr,args.count_addr,args.stride,args.index_buffer_size));
-	if (const char* reason = IndirectDrawUnsupported(buffer, args); reason != nullptr) {
+	if (const char* reason = IndirectDrawUnsupported(m_context, buffer, args); reason != nullptr) {
         ds_cmd.outcome="cpu_fallback";
         DemonsIndirectWitness::NoteFallback(args.args_addr, reason,
             DemonsPrelightTrace::command_seq, submit_id,
@@ -6590,7 +6605,7 @@ bool RenderExecutor::DrawIndirect(uint64_t submit_id, CommandBuffer& buffer,
 		const char* v = std::getenv("KYTY_ASTRO_NATIVE_INDIRECT");
 		return !v || v[0] != '0';
 	}();
-	state.indirect.native_mesh = UfcPerf::AstroEnabled() && native_mesh_enabled &&
+	state.indirect.native_mesh = ((UfcPerf::AstroEnabled() && native_mesh_enabled) || args.ds_split_child) &&
 	    args.indexed && args.max_count == 1 && args.count_addr == 0 && args.stride == 20 &&
 	    !primitive_restart && index_source.size != 0 &&
 	    index_source.size == uint64_t{args.index_buffer_size} * index_source.guest_element_size &&
@@ -6602,7 +6617,9 @@ bool RenderExecutor::DrawIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	}
 	const auto& vertex = state.vertex_info[0];
 	const char* stage_reason = nullptr;
-	if (state.programs.VertexStageCount() != 1 || !vertex.indirect.enabled) {
+	if (args.ds_split_child && vertex.fetch_embedded) {
+		stage_reason = "DS split child requires native fetch semantics";
+	} else if (state.programs.VertexStageCount() != 1 || !vertex.indirect.enabled) {
 		stage_reason = vertex.logical_stage == ShaderType::Mesh ? "native or fast-launch mesh stage"
 		                                                         : "tessellation";
 	} else if (vertex.stage.program->stage == ShaderType::Mesh &&

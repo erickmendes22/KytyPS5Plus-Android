@@ -4,6 +4,7 @@
 #include "common/abi.h"
 #include "common/common.h"
 #include "graphics/guest_gpu/gpu_defs.h"
+#include "graphics/guest_gpu/userSgprBulk.h"
 
 namespace Libs::Graphics::HW {
 
@@ -1074,11 +1075,17 @@ public:
 	void SetCsShader(const CsStageRegisters& cs_regs) { m_cs.cs_regs = cs_regs; }
 	void SetCsWaveSize(uint8_t wave_size) { m_cs.cs_regs.wave_size = wave_size; }
 
+	void SetPsUserSgprs(uint32_t slot, uint32_t count, const uint32_t* values, UserSgprType type) {
+		WriteUserSgprRun(m_ps.ps_user_sgpr, slot, count, values, type);
+	}
 	void SetPsUserSgpr(uint32_t id, uint32_t value, UserSgprType type) {
 		m_ps.ps_user_sgpr.value[id] = value;
 		m_ps.ps_user_sgpr.type[id]  = type;
 		m_ps.ps_user_sgpr.count =
 		    ((id + 1) > m_ps.ps_user_sgpr.count ? (id + 1) : m_ps.ps_user_sgpr.count);
+	}
+	void SetCsUserSgprs(uint32_t slot, uint32_t count, const uint32_t* values, UserSgprType type) {
+		WriteUserSgprRun(m_cs.cs_user_sgpr, slot, count, values, type);
 	}
 	void SetCsUserSgpr(uint32_t id, uint32_t value, UserSgprType type) {
 		m_cs.cs_user_sgpr.value[id] = value;
@@ -1086,11 +1093,17 @@ public:
 		m_cs.cs_user_sgpr.count =
 		    ((id + 1) > m_cs.cs_user_sgpr.count ? (id + 1) : m_cs.cs_user_sgpr.count);
 	}
+	void SetHsUserSgprs(uint32_t slot, uint32_t count, const uint32_t* values, UserSgprType type) {
+		WriteUserSgprRun(m_vs.hs_user_sgpr, slot, count, values, type);
+	}
 	void SetHsUserSgpr(uint32_t id, uint32_t value, UserSgprType type) {
 		m_vs.hs_user_sgpr.value[id] = value;
 		m_vs.hs_user_sgpr.type[id]  = type;
 		m_vs.hs_user_sgpr.count =
 		    ((id + 1) > m_vs.hs_user_sgpr.count ? (id + 1) : m_vs.hs_user_sgpr.count);
+	}
+	void SetGsUserSgprs(uint32_t slot, uint32_t count, const uint32_t* values, UserSgprType type) {
+		WriteUserSgprRun(m_vs.gs_user_sgpr, slot, count, values, type);
 	}
 	void SetGsUserSgpr(uint32_t id, uint32_t value, UserSgprType type) {
 		m_vs.gs_user_sgpr.value[id] = value;

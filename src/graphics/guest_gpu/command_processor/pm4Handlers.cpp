@@ -1073,9 +1073,7 @@ KYTY_HW_SH_PARSER(HwShSetCsUserSgpr) {
 	auto reg_num   = (cmd_id >> 16u) & 0x3fffu;
 	auto write_num = UserSgprWriteNum(slot, reg_num, 16u, "cs");
 
-	for (uint32_t i = 0; i < write_num; i++) {
-		cp.GetShCtx().SetCsUserSgpr(slot + i, buffer[i], cp.GetUserDataMarker());
-	}
+	cp.GetShCtx().SetCsUserSgprs(slot, write_num, buffer, cp.GetUserDataMarker());
 	cp.SetUserDataMarker(HW::UserSgprType::Unknown);
 
 	return reg_num;
@@ -1090,9 +1088,7 @@ KYTY_HW_SH_PARSER(HwShSetPsUserSgpr) {
 	auto reg_num   = (cmd_id >> 16u) & 0x3fffu;
 	auto write_num = UserSgprWriteNum(slot, reg_num, 32u, "ps");
 
-	for (uint32_t i = 0; i < write_num; i++) {
-		cp.GetShCtx().SetPsUserSgpr(slot + i, buffer[i], cp.GetUserDataMarker());
-	}
+	cp.GetShCtx().SetPsUserSgprs(slot, write_num, buffer, cp.GetUserDataMarker());
 	cp.SetUserDataMarker(HW::UserSgprType::Unknown);
 
 	return reg_num;
@@ -1107,9 +1103,7 @@ KYTY_HW_SH_PARSER(HwShSetGsUserSgpr) {
 	auto reg_num   = (cmd_id >> 16u) & 0x3fffu;
 	auto write_num = UserSgprWriteNum(slot, reg_num, 32u, "gs");
 
-	for (uint32_t i = 0; i < write_num; i++) {
-		cp.GetShCtx().SetGsUserSgpr(slot + i, buffer[i], cp.GetUserDataMarker());
-	}
+	cp.GetShCtx().SetGsUserSgprs(slot, write_num, buffer, cp.GetUserDataMarker());
 	cp.SetUserDataMarker(HW::UserSgprType::Unknown);
 
 	return reg_num;
@@ -1124,9 +1118,7 @@ KYTY_HW_SH_PARSER(HwShSetHsUserSgpr) {
 	auto reg_num   = (cmd_id >> 16u) & 0x3fffu;
 	auto write_num = UserSgprWriteNum(slot, reg_num, 32u, "hs");
 
-	for (uint32_t i = 0; i < write_num; i++) {
-		cp.GetShCtx().SetHsUserSgpr(slot + i, buffer[i], cp.GetUserDataMarker());
-	}
+	cp.GetShCtx().SetHsUserSgprs(slot, write_num, buffer, cp.GetUserDataMarker());
 	cp.SetUserDataMarker(HW::UserSgprType::Unknown);
 
 	return reg_num;

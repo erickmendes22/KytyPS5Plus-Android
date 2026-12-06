@@ -110,6 +110,7 @@ struct IndirectDrawArgs {
 	uint64_t               index_base_addr     = 0;
 	uint32_t               index_buffer_size   = 0; // INDEX_BUFFER_SIZE, in indices
 	ShaderIndirectDrawInfo sgprs;
+	bool                   ds_split_child = false; // scoped fixed-count 0x38 child
 };
 
 struct SubmitInfo {

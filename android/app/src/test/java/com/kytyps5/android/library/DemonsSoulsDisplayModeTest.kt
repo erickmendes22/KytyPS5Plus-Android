@@ -41,6 +41,8 @@ class DemonsSoulsDisplayModeTest {
             Triple(0x945f64, "488d050c8aab01", "r_enableAmbientShadowingReflectionOcclusion"),
             Triple(0x94d2fe, "488d0506abab01", "r_ssrMaxIterations"),
             Triple(0x94ce97, "488d05271bab01", "r_ssrMethod"),
+            Triple(0x94cc9c, "488d055132a801", "r_enableIBL"),
+            Triple(0x94d5d7, "488d053029a801", "r_enableIBLOcclusion"),
             Triple(0x95d971, "488d051ebfa701", "showParticle"),
             Triple(0x95d9f2, "488d05f8b4b701", "showParticleModels"),
             Triple(0x960536, "488d0566bcb801", "r_waterEnableSim"),
@@ -59,7 +61,9 @@ class DemonsSoulsDisplayModeTest {
             0x94cebb to "c745bc00000000c745b802000000",
             0x9d5143 to "448ba0880700004585e40f8433010000",
             0x9d6052 to "83b888070000010f8584000000488d5d",
-            0x9d6948 to "8b8b880700000fb6b37207000083f001",
+            0x9d6941 to "0fb683680700008b8b880700000fb6b37207000083f001",
+            0xa07a0d to "488d0df2b6a701",
+            0xa07a55 to "e876ecfcff",
             0x9cf314 to "4180bd0c010000010f85d8030000488b",
             0x9d15af to "410fb68d0c0100000fb6d28d0c510fb6",
             0x9cff26 to "80b80f010000010f853dfdffff488b43",
@@ -67,12 +71,18 @@ class DemonsSoulsDisplayModeTest {
             0x9e005e to "4180bf9100000001488b80d80a000048",
             0x9e0521 to "4180bf9100000001488b80d80a000048",
             0x9e3d1b to "80b891000000017529c5f857c0c5f82e",
+            0xa0b15f to "80b8cd000000010f857d010000488b85",
+            0xa0bd6d to "80b8cd00000001759a488d358b865502",
+            0xa11300 to "80b8cd000000017514488b85d8fdffff",
+            0xab1b1f to "80b9cd000000010f8544fcffffc5fc10",
+            0x9d5fb6 to "4180be710700000175494c8d7dc0488d",
             0x94d314 to "c78550ffffff01000000c745bc00010000",
             0xbfb2f1 to "8b8a9c07000041898e14020000",
             0xa6a3e9 to "80b829090000000f84c3000000",
             0xa0f67f to "4180bd28090000010f850c010000",
         )) bytes(sig).copyInto(image, codeOffset + va - codeVa)
         "SpotShadows\u0000".toByteArray().copyInto(image, dataOffset + 0x24c621b - dataVa)
+        "RenderSpecularIBL\u0000".toByteArray().copyInto(image, dataOffset + 0x2483106 - dataVa)
         return File(root, "eboot.bin").apply { writeBytes(image) }
     }
 
@@ -87,7 +97,7 @@ class DemonsSoulsDisplayModeTest {
             val expected = listOf(
             Triple(0x9d5143L, "448ba0880700004585e40f8433010000", "41bc0000000090"),
             Triple(0x9d6052L, "83b888070000010f8584000000488d5d", "803dcd01af0101"),
-            Triple(0x9d6948L, "8b8b880700000fb6b37207000083f001", "b90000000090"),
+            Triple(0x9d6941L, "0fb683680700008b8b880700000fb6b37207000083f001", "b8000000009090b90000000090"),
             Triple(0x9cf314L, "4180bd0c010000010f85d8030000488b", "803d0b6faf010190"),
             Triple(0x9d15afL, "410fb68d0c0100000fb6d28d0c510fb6", "b900000000909090"),
             Triple(0x9cff26L, "80b80f010000010f853dfdffff488b43", "803df962af0101"),
@@ -95,6 +105,11 @@ class DemonsSoulsDisplayModeTest {
             Triple(0x9e005eL, "4180bf9100000001488b80d80a000048", "803dc161ae010190"),
             Triple(0x9e0521L, "4180bf9100000001488b80d80a000048", "803dfe5cae010190"),
             Triple(0x9e3d1bL, "80b891000000017529c5f857c0c5f82e", "803d0425ae0101"),
+            Triple(0xa0b15fL, "80b8cd000000010f857d010000488b85", "803dc0b0ab0101"),
+            Triple(0xa0bd6dL, "80b8cd00000001759a488d358b865502", "803db2a4ab0101"),
+            Triple(0xa11300L, "80b8cd000000017514488b85d8fdffff", "803d1f4fab0101"),
+            Triple(0xab1b1fL, "80b9cd000000010f8544fcffffc5fc10", "803d0047a10101"),
+            Triple(0x9d5fb6L, "4180be710700000175494c8d7dc0488d", "803d6902af010190"),
             )
             for (mask in listOf(1,3,2,0)) {
                 val noSsr = mask and 1 != 0

@@ -167,7 +167,8 @@ private:
 	[[nodiscard]] bool TryDrawIndirectOnGpu(uint32_t data_offset, uint32_t max_count,
 	                                        const volatile uint32_t* count_addr,
 	                                        uint32_t stride_in_bytes,
-	                                        IndirectDrawRegisters registers, bool indexed);
+	                                        IndirectDrawRegisters registers, bool indexed,
+	                                        bool ds_split_child = false);
 	// NUM_INSTANCES after a GPU-executed indirect draw: its last record's instance count, read
 	// only when a later draw relies on it.
 	[[nodiscard]] uint32_t NumInstances();

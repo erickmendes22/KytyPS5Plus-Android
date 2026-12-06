@@ -59,7 +59,8 @@ void LogUnsupportedPacket(const char* reason,const IndirectDrawArgs& args,
 bool CommandProcessor::TryDrawIndirectOnGpu(uint32_t data_offset, uint32_t max_count,
                                             const volatile uint32_t* count_addr,
                                             uint32_t stride_in_bytes,
-                                            IndirectDrawRegisters registers, bool indexed) {
+                                            IndirectDrawRegisters registers, bool indexed,
+                                            bool ds_split_child) {
 	if (max_count == 0) {
 		return false; // Nothing to draw and nothing to read either way.
 	}
@@ -69,6 +70,7 @@ bool CommandProcessor::TryDrawIndirectOnGpu(uint32_t data_offset, uint32_t max_c
 	args.max_count  = max_count;
 	args.count_addr = reinterpret_cast<uint64_t>(count_addr);
 	args.indexed    = indexed;
+	args.ds_split_child = ds_split_child;
 	if ((args.args_addr & 3u) != 0 || (stride_in_bytes & 3u) != 0 || (args.count_addr & 3u) != 0) {
 		LogUnsupportedPacket("unaligned records",args,m_submit_id,GetScheduler().CurrentTick());
 		return false;

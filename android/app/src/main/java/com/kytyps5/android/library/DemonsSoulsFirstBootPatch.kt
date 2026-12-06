@@ -44,12 +44,14 @@ object DemonsSoulsFirstBootPatch {
              "c5fb100d48c6be01c5fb100560e0be01", 12, hexBytes("a099be01")),
     )
     // #988, exact PPSA01341 1.07 SELF. Use the game's normal disabled-state
-    // branches and variant bits; never remove IBL, GI, the depth target or lighting.
+    // branches and variant bits; keep diffuse IBL, GI, and the native depth targets.
     // RIP-relative compares target the immutable NUL of SpotShadows at 0x24c6226.
     private val ssrOffSites = listOf(
         Site("SSR dispatch", 0x9d5143L, 16, "448ba0880700004585e40f8433010000", 0, hexBytes("41bc0000000090")),
         Site("SSR preparation", 0x9d6052L, 16, "83b888070000010f8584000000488d5d", 0, hexBytes("803dcd01af0101")),
-        Site("IBL variant without SSR", 0x9d6948L, 16, "8b8b880700000fb6b37207000083f001", 0, hexBytes("b90000000090")),
+        // One contiguous checked write: the IBL and SSR selectors are adjacent.
+        // This is the SPECULAR pass, not the diffuse IBL/GI producer.
+        Site("Specular IBL and SSR disabled variant", 0x9d6941L, 23, "0fb683680700008b8b880700000fb6b37207000083f001", 0, hexBytes("b8000000009090b90000000090")),
     )
     private val remainingShadowSites = listOf(
         Site("Ambient shadow pass", 0x9cf314L, 16, "4180bd0c010000010f85d8030000488b", 0, hexBytes("803d0b6faf010190")),
@@ -59,6 +61,11 @@ object DemonsSoulsFirstBootPatch {
         Site("Contact shadow variant 1", 0x9e005eL, 16, "4180bf9100000001488b80d80a000048", 0, hexBytes("803dc161ae010190")),
         Site("Contact shadow variant 2", 0x9e0521L, 16, "4180bf9100000001488b80d80a000048", 0, hexBytes("803dfe5cae010190")),
         Site("Contact shadow predicate", 0x9e3d1bL, 16, "80b891000000017529c5f857c0c5f82e", 0, hexBytes("803d0425ae0101")),
+        Site("Cascade shadow list producer", 0xa0b15fL, 16, "80b8cd000000010f857d010000488b85", 0, hexBytes("803dc0b0ab0101")),
+        Site("Cascade shadow preparation", 0xa0bd6dL, 16, "80b8cd00000001759a488d358b865502", 0, hexBytes("803db2a4ab0101")),
+        Site("Resolve cascade shadow consumer", 0xa11300L, 16, "80b8cd000000017514488b85d8fdffff", 0, hexBytes("803d1f4fab0101")),
+        Site("Cascade shadow material consumer", 0xab1b1fL, 16, "80b9cd000000010f8544fcffffc5fc10", 0, hexBytes("803d0047a10101")),
+        Site("IBL occlusion optional preparation", 0x9d5fb6L, 16, "4180be710700000175494c8d7dc0488d", 0, hexBytes("803d6902af010190")),
     )
     private val sombrasSites = listOf(
         Site("Desativar sombras de luzes locais 1", 0xa0b2e9L, 16, "80b8f0000000014c89ad80feffff0f85", 0, hexBytes("803d36afab0101")),
@@ -170,23 +177,34 @@ object DemonsSoulsFirstBootPatch {
                             if (noSsr) {
                                 add(Ps5ExecutableMapping.Probe(0x94ce97L, hexBytes("488d05271bab01")))
                                 add(Ps5ExecutableMapping.Probe(0x94cebbL, hexBytes("c745bc00000000c745b802000000")))
+                                add(Ps5ExecutableMapping.Probe(0x94cc9cL, hexBytes("488d055132a801")))
+                                add(Ps5ExecutableMapping.Probe(0xa07a0dL, hexBytes("488d0df2b6a701")))
+                                add(Ps5ExecutableMapping.Probe(0xa07a55L, hexBytes("e876ecfcff")))
                             }
                             if (noRemainingShadows) {
                                 add(Ps5ExecutableMapping.Probe(0x945e62L, hexBytes("488d05c0b2af01")))
                                 add(Ps5ExecutableMapping.Probe(0x945fe5L, hexBytes("488d057b35b601")))
                                 add(Ps5ExecutableMapping.Probe(0x945f64L, hexBytes("488d050c8aab01")))
                                 add(Ps5ExecutableMapping.Probe(0x947101L, hexBytes("488d05a124b601")))
+                                add(Ps5ExecutableMapping.Probe(0x9476ebL, hexBytes("488d05d842aa01")))
+                                add(Ps5ExecutableMapping.Probe(0x94d5d7L, hexBytes("488d053029a801")))
                             }
                         }
                     )
                     val constants = buildList {
                         if (noSpotShadows || noSsr || noRemainingShadows) add(Ps5ExecutableMapping.Probe(0x24c621bL, "SpotShadows\u0000".toByteArray()))
-                        if (noSsr) add(Ps5ExecutableMapping.Probe(0x23fe9c5L, "r_ssrMethod\u0000".toByteArray()))
+                        if (noSsr) {
+                            add(Ps5ExecutableMapping.Probe(0x23fe9c5L, "r_ssrMethod\u0000".toByteArray()))
+                            add(Ps5ExecutableMapping.Probe(0x23cfef4L, "r_enableIBL\u0000".toByteArray()))
+                            add(Ps5ExecutableMapping.Probe(0x2483106L, "RenderSpecularIBL\u0000".toByteArray()))
+                        }
                         if (noRemainingShadows) {
                             add(Ps5ExecutableMapping.Probe(0x2441129L, "r_enableAmbientShadowing\u0000".toByteArray()))
                             add(Ps5ExecutableMapping.Probe(0x24a9567L, "r_enableAmbientShadowingLocalLightSource\u0000".toByteArray()))
                             add(Ps5ExecutableMapping.Probe(0x23fe977L, "r_enableAmbientShadowingReflectionOcclusion\u0000".toByteArray()))
                             add(Ps5ExecutableMapping.Probe(0x24a95a9L, "r_contactShadowsEnabled\u0000".toByteArray()))
+                            add(Ps5ExecutableMapping.Probe(0x23eb9caL, "r_enableCascadeShadows\u0000".toByteArray()))
+                            add(Ps5ExecutableMapping.Probe(0x23cff0eL, "r_enableIBLOcclusion\u0000".toByteArray()))
                         }
                         if (noParticles) add(Ps5ExecutableMapping.Probe(0x242e3c0L, "ParticleLighting\u0000".toByteArray()))
                     }

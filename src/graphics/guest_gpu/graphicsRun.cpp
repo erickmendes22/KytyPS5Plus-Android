@@ -35,6 +35,7 @@
 #include "graphics/shader/shader.h"
 #include "kernel/memory.h"
 #include "graphics/guest_gpu/command_processor/demonsMatrixCpRead.h"
+#include "graphics/guest_gpu/command_processor/demons038Policy.h"
 #include "kernel/threadPlacement.h"
 #include "graphics/host_gpu/renderer/liveKnobs.h"
 #include "graphics/host_gpu/renderer/submitStats.h"
@@ -1686,9 +1687,59 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 		}
 	}
 
+	// Do not split a batch with a GPU-written count or dynamic CPU-visible
+	// SGPR results. A static subdraw number is known without reading the GPU.
+	static const bool ds038_perf = [] {
+		const char* v = std::getenv("KYTY_DS_PERF");
+		return v && v[0]=='1' && v[1]=='\0';
+	}();
+	const bool ds038 = ds038_perf && Common::PerfStats::CurrentPm4Opcode()==0x38u &&
+	    !ds_capture && DemonsCausalMatrix::Mode()==DemonsCausalMatrix::Control;
+	const bool split = ds038 && Config::GpuIndirectEnabled() && !Config::GpuIndirectPredictsEmpty() &&
+	    Demons038::SplitEligible(!m_pipe_on && !m_fan_on && !GpuPipeline::Enabled() &&
+	        GpuPipeline::BackIfCreated()==nullptr, indexed, count_addr==nullptr, draw_count,
+	        stride_in_bytes, data_offset, registers.vertex_offset==Pm4::SH_NOP &&
+	        registers.instance_offset==Pm4::SH_NOP && registers.index_offset==Pm4::SH_NOP,
+	        registers.draw_index==Pm4::SH_NOP ||
+	        (registers.draw_index>=Pm4::SPI_SHADER_USER_DATA_GS_0 &&
+	         registers.draw_index<=Pm4::SPI_SHADER_USER_DATA_GS_31),
+	        GetUserDataMarker()==HW::UserSgprType::Unknown) &&
+	    record>=m_draw_indirect_args_base_addr &&
+	    uint64_t{draw_count}*stride_in_bytes<=UINT64_MAX-record;
+	if (ds038) {
+		static uint64_t packets=0;
+		const auto n=++packets;
+		if(n<=16 || (n&255u)==0) std::printf(
+		    "[DS_038_PACKET] n=%llu submit=%llu address=0x%llx count=%u stride=%u count_from_gpu=%u capacity=%u vertex_reg=0x%x instance_reg=0x%x first_reg=0x%x subdraw_reg=0x%x split=%u\n",
+		    static_cast<unsigned long long>(n),static_cast<unsigned long long>(m_submit_id),
+		    static_cast<unsigned long long>(record),draw_count,stride_in_bytes,
+		    unsigned(count_addr!=nullptr),m_index_buffer_size,registers.vertex_offset,registers.instance_offset,
+		    registers.index_offset,registers.draw_index,unsigned(split));
+	}
 	for (uint32_t i = 0; i < draw_count; i++) {
 		const auto args_addr = m_draw_indirect_args_base_addr + data_offset +
 		                       static_cast<uint64_t>(i) * stride_in_bytes;
+		if (split && m_renderer.GetBufferCache().CanPreserveDeferredBuffer(args_addr,20) &&
+		    m_renderer.GetBufferCache().HasGpuDirtyBytes(args_addr+4,4)) {
+			// Exactly the same static SGPR write as PatchIndirectDrawOffsets;
+			// the original dynamic destinations have all been proven absent.
+			PatchIndirectDrawOffsets(*this,registers,0,0,0,i);
+			auto child_regs=registers;
+			child_regs.draw_index=Pm4::SH_NOP;
+			if(TryDrawIndirectOnGpu(data_offset+i*stride_in_bytes,1,nullptr,stride_in_bytes,
+			                         child_regs,true,true)) {
+				Common::PerfStats::Count(Common::PerfStats::Counter::IndirectDrawsGpu);
+				static uint64_t children=0;
+				const auto n=++children;
+				if(n<=16 || (n&255u)==0) std::printf("[DS_038_GPU_CHILD] n=%llu submit=%llu address=0x%llx subdraw=%u\n",
+				    static_cast<unsigned long long>(n),static_cast<unsigned long long>(m_submit_id),
+				    static_cast<unsigned long long>(args_addr),i);
+				continue;
+			}
+		}
+		// A CPU child supersedes an earlier GPU child's pending NUM_INSTANCES.
+		// The original CPU path sets it below from the authoritative record.
+		m_pending_instances={};
 
 		if (!indexed) {
 			DrawIndirectArgs coherent{};
