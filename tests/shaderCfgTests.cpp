@@ -11941,8 +11941,12 @@ void TestMeshPassesAcrossBarrier() {
   for (const uint32_t wave : {32u, 64u}) {
     mesh.wave_size = wave;
     options.wave_size = wave;
-    const auto result = RecompileForTest(code, options, nullptr, nullptr,
-                                         PushData::MeshDrawDwordCount);
+    auto result = RecompileForTest(code, options, nullptr, nullptr,
+                                   PushData::MeshDrawDwordCount);
+    Check(result.program.info.uses_dma && !result.program.info.bda_writes,
+          "mesh input assembly must exercise read-only BDA");
+    if (const char* reason = ShaderRecompiler::Spirv::Emitter::MeshPassesUnsupported(result.program))
+      std::fprintf(stderr, "mesh wave %u: %s\n", wave, reason);
     Check(!result.spirv.empty(), "uniform mesh barrier unexpectedly refused");
     CheckSpirvBinaryValidates(result.spirv);
     const auto source = DisassembleSpirvBinary(result.spirv);
@@ -11952,6 +11956,10 @@ void TestMeshPassesAcrossBarrier() {
     for (size_t pos = 0; (pos = source.find("OpFunctionCall %void", pos)) !=
                              std::string::npos; ++pos) ++calls;
     Check(calls == 4, "all passes must execute each barrier segment");
+    // The same IR must still refuse multipass when its BDA is writable.
+    result.program.info.bda_writes = true;
+    Check(ShaderRecompiler::Spirv::Emitter::MeshPassesUnsupported(result.program) != nullptr,
+          "writable BDA must refuse multipass");
   }
   const uint32_t nested[] = {
       EncodeSMovB32(12, 255), 0x1003u,

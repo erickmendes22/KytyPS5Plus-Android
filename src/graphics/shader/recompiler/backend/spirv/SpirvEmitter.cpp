@@ -406,7 +406,8 @@ std::vector<uint32_t> EmitProgram(IR::Program& program, ShaderStageInputInfo inp
 	}
 	if(state.mesh_passes>1u) {
 		if(const auto* reason=MeshPassesUnsupported(program)) {
-			LOGF("Mesh multipass refused: hash=0x%016" PRIx64 " reason=%s\n",program.shader_hash,reason);
+			Log::WriteToConsoleAndLog(fmt::format(
+			    "Mesh multipass refused: hash=0x{:016x} reason={}\n", program.shader_hash, reason));
 			return {};
 		}
 		if(program.info.uses_lds && state.lds_storage_class!=spv::StorageClassWorkgroup) {

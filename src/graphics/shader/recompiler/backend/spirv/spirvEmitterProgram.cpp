@@ -414,7 +414,10 @@ const char* FindMeshSplits(const IR::Program& program, std::vector<MeshSplit>& s
 	splits.clear();
 	if (program.dispatcher_fallback || program.blocks.empty())
 		return "dispatcher or empty program";
-	if (program.info.function_lds || program.info.function_scratch || program.info.uses_dma ||
+	// Ordinary mesh input assembly itself uses read-only BDA for the indexed
+	// draw path. Its per-lane values can be retained across uniform barriers.
+	// Writable BDA, function-local LDS/scratch and packed groups remain refused.
+	if (program.info.function_lds || program.info.function_scratch ||
 	    program.info.bda_writes || program.info.group_pack>1)
 		return "function storage or unsupported memory mode";
 	const auto count=program.blocks.size();
