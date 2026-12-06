@@ -1,4 +1,5 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
+#include "graphics/guest_gpu/command_processor/astroIndirectReadPolicy.h"
 #include "graphics/shader/recompiler/ir/ResourceSnapshot.h"
 #include "graphics/host_gpu/renderer/srtCleanPageProof.h"
 #include "graphics/host_gpu/renderer/gpuPipeline.h"
@@ -1598,6 +1599,61 @@ std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureProfiledShaderWords(
              !GetGpuResources().GetBufferCache().CanCaptureCurrentMatrixLeaf(word.address));
     })) return {};
     return CaptureNativeShaderWords(flat, words);
+}
+
+bool TryReadAstroIndirectBacking(uint64_t address, void* data, uint64_t size, const char* consumer) {
+    using namespace Graphics::AstroIndirectReadPolicy;
+    uint64_t folded=0;
+    if(!Graphics::UfcPerf::AstroEnabled() || !data || !g_gpu_resources ||
+       !Graphics::GuestGpu::IsGpuThread() || Graphics::GpuPipeline::Enabled() ||
+       Graphics::GpuPipeline::BackIfCreated()!=nullptr || !Range(address,size) ||
+       !Kernel::AddressFold::FoldSpan(address,size,&folded) || !Range(folded,size) ||
+       !IsGpuAddressRange(folded,size)) return false;
+    auto& renderer=GetGpuResources();
+    auto& buffers=renderer.GetBufferCache();
+    // Ordinary clean pages retain the original zero-copy CPU path.
+    if(!buffers.IsRegionGpuModified(folded,size)) return false;
+    auto& images=renderer.GetTextureCache();
+    auto& scheduler=renderer.GetCommandScheduler();
+    const auto report=[&](bool hit,const char* reason) {
+        static thread_local uint64_t hits=0,refusals=0;
+        const auto n=hit?++hits:++refusals;
+        if(n<=16 || (n & (n-1))==0) Log::WriteToConsoleAndLog(fmt::format(
+            "[ASTRO_INDIRECT_CLEAN] hit={} count={} consumer={} reason={} opcode=0x{:x} addr=0x{:x} bytes={} tick={}\n",
+            hit,n,consumer,reason,Common::PerfStats::CurrentPm4Opcode(),folded,size,scheduler.CurrentTick()));
+        return hit;
+    };
+    const auto dirty=buffers.GpuDirtyGeneration();
+    const auto image=images.ImageRegistrationEpoch();
+    uint64_t backing=0,virt=0;
+    if(!GetShaderResourceMappingStamp(backing,virt) || !IsMappedRange(address,size))
+        return report(false,"mapping");
+    // Pending callbacks can publish outside the buffer ledger. Refuse all
+    // outstanding priority backing work, including unknown address ranges.
+    const bool exact=buffers.HasGpuDirtyBytes(folded,size);
+    const bool pending=buffers.HasPendingBackingPublication(folded,size);
+    const bool alias=images.HasCachedImageOverlap(folded,size);
+    const bool priority=scheduler.HasOutstandingPriorityOperations();
+    if(!CanCopy(true,exact,pending,alias,priority))
+        return report(false,exact?"exact_gpu_dirty":pending?"pending":alias?"image_alias":"priority");
+    if(!TryReadBacking(folded,data,size))return report(false,"backing_read");
+    uint64_t backing_after=0,virt_after=0;
+    if(!GetShaderResourceMappingStamp(backing_after,virt_after) ||
+       !Stable(dirty,buffers.GpuDirtyGeneration(),image,images.ImageRegistrationEpoch(),
+               backing,backing_after,virt,virt_after) ||
+       scheduler.HasOutstandingPriorityOperations() ||
+       buffers.HasPendingBackingPublication(folded,size))
+        return report(false,"version_changed");
+    // Keep dirty ranges and page protection unchanged. True dependencies
+    // still go through the original readback.
+    return report(true,"disjoint");
+}
+
+uint32_t ReadAstroIndirectWord(const volatile uint32_t* address, const char* consumer) {
+    uint32_t value=0;
+    if(TryReadAstroIndirectBacking(reinterpret_cast<uint64_t>(address),&value,sizeof(value),consumer))
+        return value;
+    return *address;
 }
 
 bool TryReadCleanBufferBacking(uint64_t vaddr, void* data, uint64_t size) {

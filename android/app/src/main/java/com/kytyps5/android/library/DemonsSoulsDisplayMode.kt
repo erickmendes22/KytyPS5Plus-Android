@@ -86,6 +86,13 @@ object DemonsSoulsDisplayMode {
             listOf(witness(0x94d314, "c78550ffffff01000000c745bc00010000"),
                 witness(0xbfb2f1, "8b8a9c07000041898e14020000"))),
     )
+    // Keep occlusion culling: disabling culling can increase work.
+    private val remainingAmbient = listOf(
+        Control("r_enableAmbientShadowingLocalLightSource", 0x945fe5, "488d057b35b601", 0x24a9567,
+            witnesses = listOf(witness(0x9cff26, "80b80f010000010f853dfdffff488b43"))),
+        Control("r_enableAmbientShadowingReflectionOcclusion", 0x945f64, "488d050c8aab01", 0x23fe977,
+            witnesses = listOf(witness(0x9d1579, "410fb6b50e010000410fb6bd34010000"))),
+    )
     private val ssrOff = Control("r_ssrMethod", 0x94ce97, "488d05271bab01", 0x23fe9c5, 0.0,
         listOf(witness(0x94cebb, "c745bc00000000c745b802000000"),
             witness(0x9d5143, "448ba0880700004585e40f8433010000"),
@@ -100,7 +107,8 @@ object DemonsSoulsDisplayMode {
     private fun gamePatchControls(shadows: Boolean, particles: Boolean, water: Boolean,
                                   staticWater: Boolean = false, ssr16: Boolean = false,
                                   tessellationDistance: Boolean = false,
-                                  noSsr: Boolean = false, noRemainingShadows: Boolean = false): List<Control> =
+                                  noSsr: Boolean = false, noRemainingShadows: Boolean = false,
+                                  includeResidualAmbient: Boolean = true): List<Control> =
         (if (shadows) productionShadows.map {
             if (ssr16 && it.key == "r_ssrMaxIterations") it.copy(cap = 16.0) else it
         } else if (ssr16) listOf(productionShadows.last().copy(cap = 16.0)) else emptyList()) +
@@ -108,7 +116,8 @@ object DemonsSoulsDisplayMode {
         (if (water) productionWater else if (staticWater) productionWater.take(1) else emptyList()) +
         (if (tessellationDistance) geometry else emptyList()) +
         (if (noSsr) listOf(ssrOff) else emptyList()) +
-        (if (noRemainingShadows && !shadows) listOf(shadowCuts.last(), productionShadows[3]) else emptyList())
+        (if (noRemainingShadows && !shadows) listOf(shadowCuts.last(), productionShadows[3]) else emptyList()) +
+        (if (noRemainingShadows && includeResidualAmbient) remainingAmbient else emptyList())
 
     // Legacy profiles are recognized for reversible migration, not presented in the launcher.
     private fun selectedControls(post: Boolean, light: Boolean, geo: Boolean, shadows: Boolean, particles: Boolean): List<Control> =
@@ -173,6 +182,14 @@ object DemonsSoulsDisplayMode {
                 mask and 16 != 0, mask and 32 != 0, mask and 64 != 0, mask and 128 != 0, mask and 256 != 0)
             if (runCatching { profileConfig(original, mask and 1 != 0, selected) }.getOrNull() == actual)
                 return true
+            // Accept the exact earlier profile without the two residual AO keys.
+            if (mask and 256 != 0) {
+                val previous = gamePatchControls(mask and 2 != 0, mask and 4 != 0, mask and 8 != 0,
+                    mask and 16 != 0, mask and 32 != 0, mask and 64 != 0, mask and 128 != 0, true,
+                    includeResidualAmbient = false)
+                if (runCatching { profileConfig(original, mask and 1 != 0, previous) }.getOrNull() == actual)
+                    return true
+            }
         }
         // Recognize all deterministic old and new managed profiles, including the
         // removed atmospheric fog and fog-particle cuts. Never overwrite unknown edits.

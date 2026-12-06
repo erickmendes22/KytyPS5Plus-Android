@@ -54,6 +54,8 @@ object DemonsSoulsFirstBootPatch {
     private val remainingShadowSites = listOf(
         Site("Ambient shadow pass", 0x9cf314L, 16, "4180bd0c010000010f85d8030000488b", 0, hexBytes("803d0b6faf010190")),
         Site("Ambient shadow consumer", 0x9d15afL, 16, "410fb68d0c0100000fb6d28d0c510fb6", 0, hexBytes("b900000000909090")),
+        Site("Ambient local light source list", 0x9cff26L, 16, "80b80f010000010f853dfdffff488b43", 0, hexBytes("803df962af0101")),
+        Site("Ambient reflection occlusion variant", 0x9d1579L, 16, "410fb6b50e010000410fb6bd34010000", 0, hexBytes("be00000000909090")),
         Site("Contact shadow variant 1", 0x9e005eL, 16, "4180bf9100000001488b80d80a000048", 0, hexBytes("803dc161ae010190")),
         Site("Contact shadow variant 2", 0x9e0521L, 16, "4180bf9100000001488b80d80a000048", 0, hexBytes("803dfe5cae010190")),
         Site("Contact shadow predicate", 0x9e3d1bL, 16, "80b891000000017529c5f857c0c5f82e", 0, hexBytes("803d0425ae0101")),
@@ -171,6 +173,8 @@ object DemonsSoulsFirstBootPatch {
                             }
                             if (noRemainingShadows) {
                                 add(Ps5ExecutableMapping.Probe(0x945e62L, hexBytes("488d05c0b2af01")))
+                                add(Ps5ExecutableMapping.Probe(0x945fe5L, hexBytes("488d057b35b601")))
+                                add(Ps5ExecutableMapping.Probe(0x945f64L, hexBytes("488d050c8aab01")))
                                 add(Ps5ExecutableMapping.Probe(0x947101L, hexBytes("488d05a124b601")))
                             }
                         }
@@ -180,6 +184,8 @@ object DemonsSoulsFirstBootPatch {
                         if (noSsr) add(Ps5ExecutableMapping.Probe(0x23fe9c5L, "r_ssrMethod\u0000".toByteArray()))
                         if (noRemainingShadows) {
                             add(Ps5ExecutableMapping.Probe(0x2441129L, "r_enableAmbientShadowing\u0000".toByteArray()))
+                            add(Ps5ExecutableMapping.Probe(0x24a9567L, "r_enableAmbientShadowingLocalLightSource\u0000".toByteArray()))
+                            add(Ps5ExecutableMapping.Probe(0x23fe977L, "r_enableAmbientShadowingReflectionOcclusion\u0000".toByteArray()))
                             add(Ps5ExecutableMapping.Probe(0x24a95a9L, "r_contactShadowsEnabled\u0000".toByteArray()))
                         }
                         if (noParticles) add(Ps5ExecutableMapping.Probe(0x242e3c0L, "ParticleLighting\u0000".toByteArray()))

@@ -14,6 +14,7 @@
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/renderer/ufcPerf.h"
+#include "kernel/memory.h"
 #include <fmt/format.h>
 
 #include <algorithm>
@@ -131,14 +132,15 @@ uint32_t CommandProcessor::NumInstances() {
 		if (pending.count_addr != nullptr) {
 			count = std::min(DemonsCausalMatrix::Mode()==DemonsCausalMatrix::CpCoherent ?
                 DemonsMatrixCpRead::Read<uint32_t>(m_renderer,reinterpret_cast<uint64_t>(pending.count_addr)) :
-                static_cast<uint32_t>(*pending.count_addr), pending.max_count);
+                LibKernel::Memory::ReadAstroIndirectWord(pending.count_addr,"num_instances_count"), pending.max_count);
 		}
 		if (count != 0) {
 			// instanceCount is the second word of both record layouts.
 			const auto* last = reinterpret_cast<const volatile uint32_t*>(
 			    pending.records + uint64_t {count - 1u} * pending.stride);
 			m_num_instances = DemonsCausalMatrix::Mode()==DemonsCausalMatrix::CpCoherent ?
-                DemonsMatrixCpRead::Read<uint32_t>(m_renderer,reinterpret_cast<uint64_t>(last+1)) : last[1]; // As the CPU path leaves it.
+                DemonsMatrixCpRead::Read<uint32_t>(m_renderer,reinterpret_cast<uint64_t>(last+1)) :
+                LibKernel::Memory::ReadAstroIndirectWord(last+1,"num_instances_value"); // As the CPU path leaves it.
 			static std::atomic<uint32_t> log_count {0};
 			if (log_count.fetch_add(1, std::memory_order_relaxed) < 8) {
 				LOGF("GPU indirect draw: a later draw reads NUM_INSTANCES (%u) back\n",

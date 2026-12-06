@@ -1555,7 +1555,8 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 	uint32_t draw_count = max_count_or_count;
 	if (count_addr != nullptr) {
 		draw_count = DemonsCausalMatrix::Mode()==DemonsCausalMatrix::CpCoherent ?
-		    DemonsMatrixCpRead::Read<uint32_t>(m_renderer,reinterpret_cast<uint64_t>(count_addr)) : *count_addr;
+		    DemonsMatrixCpRead::Read<uint32_t>(m_renderer,reinterpret_cast<uint64_t>(count_addr)) :
+            LibKernel::Memory::ReadAstroIndirectWord(count_addr,"draw_count");
 		if (draw_count > max_count_or_count) {
 			draw_count = max_count_or_count;
 		}
@@ -1694,6 +1695,8 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 			auto* args = reinterpret_cast<const DrawIndirectArgs*>(args_addr);
 			if (DemonsCausalMatrix::Mode()==DemonsCausalMatrix::CpCoherent) {
 			    coherent=DemonsMatrixCpRead::Read<DrawIndirectArgs>(m_renderer,args_addr); args=&coherent;
+			} else if(LibKernel::Memory::TryReadAstroIndirectBacking(args_addr,&coherent,sizeof(coherent),"draw_args")) {
+			    args=&coherent;
 			}
 			PatchIndirectDrawOffsets(*this, registers, args->start_vertex_location,
 			                         args->start_instance_location, 0, i);
@@ -1712,6 +1715,8 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 		auto* args = reinterpret_cast<const DrawIndexedIndirectArgs*>(args_addr);
 		if (DemonsCausalMatrix::Mode()==DemonsCausalMatrix::CpCoherent) {
 		    coherent=DemonsMatrixCpRead::Read<DrawIndexedIndirectArgs>(m_renderer,args_addr); args=&coherent;
+		} else if(LibKernel::Memory::TryReadAstroIndirectBacking(args_addr,&coherent,sizeof(coherent),"indexed_args")) {
+		    args=&coherent;
 		}
 		DemonsIndirectWitnessPolicy::Uses ds_uses;
 		nlohmann::json ds_record;

@@ -37,6 +37,8 @@ class DemonsSoulsDisplayModeTest {
             Triple(0x9476eb, "488d05d842aa01", "r_enableCascadeShadows"),
             Triple(0x947101, "488d05a124b601", "r_contactShadowsEnabled"),
             Triple(0x945e62, "488d05c0b2af01", "r_enableAmbientShadowing"),
+            Triple(0x945fe5, "488d057b35b601", "r_enableAmbientShadowingLocalLightSource"),
+            Triple(0x945f64, "488d050c8aab01", "r_enableAmbientShadowingReflectionOcclusion"),
             Triple(0x94d2fe, "488d0506abab01", "r_ssrMaxIterations"),
             Triple(0x94ce97, "488d05271bab01", "r_ssrMethod"),
             Triple(0x95d971, "488d051ebfa701", "showParticle"),
@@ -60,6 +62,8 @@ class DemonsSoulsDisplayModeTest {
             0x9d6948 to "8b8b880700000fb6b37207000083f001",
             0x9cf314 to "4180bd0c010000010f85d8030000488b",
             0x9d15af to "410fb68d0c0100000fb6d28d0c510fb6",
+            0x9cff26 to "80b80f010000010f853dfdffff488b43",
+            0x9d1579 to "410fb6b50e010000410fb6bd34010000",
             0x9e005e to "4180bf9100000001488b80d80a000048",
             0x9e0521 to "4180bf9100000001488b80d80a000048",
             0x9e3d1b to "80b891000000017529c5f857c0c5f82e",
@@ -86,6 +90,8 @@ class DemonsSoulsDisplayModeTest {
             Triple(0x9d6948L, "8b8b880700000fb6b37207000083f001", "b90000000090"),
             Triple(0x9cf314L, "4180bd0c010000010f85d8030000488b", "803d0b6faf010190"),
             Triple(0x9d15afL, "410fb68d0c0100000fb6d28d0c510fb6", "b900000000909090"),
+            Triple(0x9cff26L, "80b80f010000010f853dfdffff488b43", "803df962af0101"),
+            Triple(0x9d1579L, "410fb6b50e010000410fb6bd34010000", "be00000000909090"),
             Triple(0x9e005eL, "4180bf9100000001488b80d80a000048", "803dc161ae010190"),
             Triple(0x9e0521L, "4180bf9100000001488b80d80a000048", "803dfe5cae010190"),
             Triple(0x9e3d1bL, "80b891000000017529c5f857c0c5f82e", "803d0425ae0101"),
@@ -100,6 +106,9 @@ class DemonsSoulsDisplayModeTest {
                 assertEquals(noSsr, text.contains("+r_ssrMethod = 0"))
                 assertEquals(noShadows, text.contains("+r_contactShadowsEnabled = false"))
                 assertEquals(noShadows, text.contains("+r_enableAmbientShadowing = false"))
+                assertEquals(noShadows, text.contains("+r_enableAmbientShadowingLocalLightSource = false"))
+                assertEquals(noShadows, text.contains("+r_enableAmbientShadowingReflectionOcclusion = false"))
+                assertFalse(text.contains("r_enableAmbientShadowingOcclusionCull"))
                 assertTrue(text.contains("+GIEnableSky = true") && text.contains("+r_ssrMaxIterations = 128"))
                 if (mask == 0) { assertEquals(original, text); continue }
                 val prepared = DemonsSoulsFirstBootPatch.prepare(root, root, firstBoot = false,
@@ -116,6 +125,14 @@ class DemonsSoulsDisplayModeTest {
                     assertEquals(replacement + sig.substring(replacement.length), write.getString("on"))
                 }
             }
+            // Upgrade the prior managed profile without changing the original backup.
+            assertTrue(DemonsSoulsDisplayMode.configureGamePatches(root, false, noRemainingShadows = true).ok)
+            config.writeText(config.readText().replace("+r_enableAmbientShadowingLocalLightSource = false\n", "")
+                .replace("+r_enableAmbientShadowingReflectionOcclusion = false\n", ""))
+            assertTrue(DemonsSoulsDisplayMode.configureGamePatches(root, false, noRemainingShadows = true).ok)
+            assertTrue(config.readText().contains("+r_enableAmbientShadowingLocalLightSource = false"))
+            assertTrue(DemonsSoulsDisplayMode.configureGamePatches(root, false).ok)
+            assertEquals(original, config.readText())
             java.io.RandomAccessFile(eboot, "rw").use {
                 it.seek(0x1000L + 0x9d6948L - 0x920000L); it.writeByte(0)
             }
