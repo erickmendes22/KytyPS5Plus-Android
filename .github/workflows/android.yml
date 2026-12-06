@@ -239,7 +239,8 @@ jobs:
 
       - name: ccache
         if: steps.native.outputs.reused != 'true'
-        uses: actions/cache@v4
+        id: compiler_cache
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/ccache
           key: ccache-android-${{ github.sha }}
@@ -309,6 +310,34 @@ jobs:
           ls -la $ST $ST/3rdparty/SDL3 $ST/3rdparty/libadrenotools/src/hook
           python3 android/ci/native_cache.py seal
 
+      - name: Audit sealed native core before Android packaging
+        run: python3 android/ci/audit_native_stage.py "${{ steps.native_key.outputs.key }}"
+
+      - name: Save audited native core for matching future builds
+        if: steps.native.outputs.reused != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/native
+          key: kyty-native-arm64-v1-${{ runner.os }}-${{ steps.native_key.outputs.key }}
+
+      - name: Preserve newly compiled objects before packaging
+        if: steps.native.outputs.reused != 'true' && steps.compiler_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ~/.cache/ccache
+          key: ccache-android-${{ github.sha }}
+
+      - name: Retain verified native checkpoint independently of APK delivery
+        if: steps.native.outputs.reused != 'true'
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: native-core-checkpoint-${{ steps.native_key.outputs.key }}
+          path: ${{ runner.temp }}/native/
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Restore P8 replay capture layer
         if: github.ref_name == 'investigate/ds-htile-origin-apk-20261125'
         id: p8_layer_cache
@@ -332,6 +361,7 @@ jobs:
           echo "code=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
 
       - name: Unit tests and APK
+        id: packaged_apk
         working-directory: android
         env:
           KYTY_KEYSTORE_PASSWORD: ${{ secrets.KYTY_KEYSTORE_PASSWORD }}
@@ -385,24 +415,26 @@ jobs:
           signer_report=$("$ANDROID_SDK_ROOT/build-tools/$(ls "$ANDROID_SDK_ROOT/build-tools" | sort -V | tail -1)/apksigner" verify --print-certs KytyPS5-Plus-*.apk)
           printf '%s\n' "$signer_report"
           expected="${KYTY_MIGRATION_SIGNER_SHA256:-8f5f176fc9fc9654de485ac73a8d1873ceb2b61122fd93f9da95717aa1309ee0}"
-          actual=$(printf '%s\n' "$signer_report" | awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}')
-          count=$(printf '%s\n' "$signer_report" | grep -c '^Signer #[0-9][0-9]* certificate SHA-256 digest:')
-          [ "$count" = 1 ] && [ "$actual" = "$expected" ] || { echo "::error::Packaged APK certificate mismatch"; exit 1; }
+          printf '%s\n' "$signer_report" | node android/ci/verify-apk-signer.cjs "$expected"
           sha256sum KytyPS5-Plus-*.apk
           python3 android/ci/check_guest_pointer_abi.py KytyPS5-Plus-*.apk
-
-      - name: Save audited native core for matching future builds
-        if: steps.native.outputs.reused != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/native
-          key: kyty-native-arm64-v1-${{ runner.os }}-${{ steps.native_key.outputs.key }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: KytyPS5-Plus-${{ steps.version.outputs.name }}
           path: KytyPS5-Plus-*.apk
+
+      # This is a recovery checkpoint, never the release artifact. Preserve only
+      # a successfully packaged file if a later verification/upload step fails.
+      - name: Retain packaged candidate if final audit fails
+        if: failure() && steps.packaged_apk.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-candidate-UNVERIFIED-${{ github.run_id }}
+          path: KytyPS5-Plus-*.apk
+          if-no-files-found: error
+          retention-days: 7
 
 
   signing-preflight:
@@ -541,6 +573,11 @@ jobs:
           fetch-depth: 1
       - name: Test bounded Gradle transport retry
         run: python3 android/ci/test_gradle_network_retry.py
+
+      - name: Test APK certificate parser and native checkpoint
+        run: |
+          node android/ci/verify-apk-signer.cjs --self-test
+          python3 android/ci/test_audit_native_stage.py
 
 
       - name: Validate P8 replay and original CP publication comparators
