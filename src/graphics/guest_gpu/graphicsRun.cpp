@@ -1688,19 +1688,24 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 		}
 	}
 
-	// Do not split a batch with a GPU-written count or dynamic CPU-visible
-	// SGPR results. A static subdraw number is known without reading the GPU.
+	// Do not split a batch with a GPU-written count or unknown dynamic CPU-visible
+	// SGPR results. The measured instance-only case requires an exact per-child read.
 	static const bool ds038_perf = [] {
 		const char* v = std::getenv("KYTY_DS_PERF");
 		return v && v[0]=='1' && v[1]=='\0';
 	}();
 	const bool ds038 = ds038_perf && Common::PerfStats::CurrentPm4Opcode()==0x38u &&
 	    !ds_capture && DemonsCausalMatrix::Mode()==DemonsCausalMatrix::Control;
+	const bool ds038_instance_shape = ds038 && !m_pipe_on && !m_fan_on &&
+	    Demons038::ObservedInstanceShape(indexed,count_addr==nullptr,draw_count,stride_in_bytes,
+	        m_index_buffer_size,m_index_type_and_size,registers.vertex_offset,
+	        registers.instance_offset,registers.index_offset,registers.draw_index);
 	const bool split = ds038 && Config::GpuIndirectEnabled() && !Config::GpuIndirectPredictsEmpty() &&
 	    Demons038::SplitEligible(!m_pipe_on && !m_fan_on && !GpuPipeline::Enabled() &&
 	        GpuPipeline::BackIfCreated()==nullptr, indexed, count_addr==nullptr, draw_count,
-	        stride_in_bytes, data_offset, registers.vertex_offset==Pm4::SH_NOP &&
-	        registers.instance_offset==Pm4::SH_NOP && registers.index_offset==Pm4::SH_NOP,
+	        stride_in_bytes, data_offset, (registers.vertex_offset==Pm4::SH_NOP &&
+	        registers.instance_offset==Pm4::SH_NOP && registers.index_offset==Pm4::SH_NOP) ||
+	        ds038_instance_shape,
 	        registers.draw_index==Pm4::SH_NOP ||
 	        (registers.draw_index>=Pm4::SPI_SHADER_USER_DATA_GS_0 &&
 	         registers.draw_index<=Pm4::SPI_SHADER_USER_DATA_GS_31),
@@ -1711,10 +1716,11 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 		static std::atomic<uint64_t> packets{0};
 		const auto n=packets.fetch_add(1,std::memory_order_relaxed)+1;
 		if(n<=16 || (n&255u)==0) Log::WriteToConsoleAndLog(fmt::format(
-		    "[DS_038_PACKET] n={} submit={} address=0x{:x} count={} stride={} count_from_gpu={} capacity={} vertex_reg=0x{:x} instance_reg=0x{:x} first_reg=0x{:x} subdraw_reg=0x{:x} split={}\n",
+		    "[DS_038_PACKET] n={} submit={} address=0x{:x} count={} stride={} count_from_gpu={} capacity={} vertex_reg=0x{:x} instance_reg=0x{:x} first_reg=0x{:x} subdraw_reg=0x{:x} split={} index_type={} instance_shape={}\n",
 		    n,m_submit_id,record,draw_count,stride_in_bytes,
 		    unsigned(count_addr!=nullptr),m_index_buffer_size,registers.vertex_offset,registers.instance_offset,
-		    registers.index_offset,registers.draw_index,unsigned(split)));
+		    registers.index_offset,registers.draw_index,unsigned(split),
+		    m_index_type_and_size,unsigned(ds038_instance_shape)));
 	}
 	for (uint32_t i = 0; i < draw_count; i++) {
 		const auto args_addr = m_draw_indirect_args_base_addr + data_offset +
@@ -1722,21 +1728,31 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 		const bool child_preserved = split && m_renderer.GetBufferCache().CanPreserveDeferredBuffer(args_addr,20);
 		const bool child_dirty = child_preserved && m_renderer.GetBufferCache().HasGpuDirtyBytes(args_addr+4,4);
 		const bool child_priority = child_dirty && GetScheduler().HasOutstandingPriorityBackingWrite(args_addr,20);
-		if (split && (!child_preserved || !child_dirty || child_priority)) {
+		uint32_t instance_value=0;
+		const bool instance_proven = ds038_instance_shape && child_dirty && !child_priority &&
+		    LibKernel::Memory::TryReadDs038IndirectBacking(args_addr+16,&instance_value,
+		        sizeof(instance_value),"first_instance") &&
+		    m_renderer.GetBufferCache().CanPreserveDeferredBuffer(args_addr,20) &&
+		    !GetScheduler().HasOutstandingPriorityBackingWrite(args_addr,20);
+		const bool child_admitted = Demons038::ChildMayUseGpu(child_preserved,child_dirty,
+		    child_priority,ds038_instance_shape,instance_proven);
+		if (split && !child_admitted) {
 			static std::atomic<uint64_t> refused{0};
 			const auto n=refused.fetch_add(1,std::memory_order_relaxed)+1;
 			if(n<=16 || (n&255u)==0) Log::WriteToConsoleAndLog(fmt::format(
-			    "[DS_038_CHILD_FALLBACK] n={} submit={} address=0x{:x} preserved={} dirty={} priority={}\n",
-			    n,m_submit_id,args_addr,unsigned(child_preserved),unsigned(child_dirty),unsigned(child_priority)));
+			    "[DS_038_CHILD_FALLBACK] n={} submit={} address=0x{:x} preserved={} dirty={} priority={} instance_required={} instance_proven={}\n",
+			    n,m_submit_id,args_addr,unsigned(child_preserved),unsigned(child_dirty),unsigned(child_priority),
+			    unsigned(ds038_instance_shape),unsigned(instance_proven)));
 		}
-		if (child_dirty && !child_priority) {
-			// Exactly the same static SGPR write as PatchIndirectDrawOffsets;
-			// the original dynamic destinations have all been proven absent.
-			PatchIndirectDrawOffsets(*this,registers,0,0,0,i);
+		if (child_admitted) {
+			// Preserve the exact CPU-visible first-instance SGPR in the measured
+			// case; otherwise only the static subdraw register can be written.
+			if (!ds038_instance_shape)
+				PatchIndirectDrawOffsets(*this,registers,0,0,0,i);
 			auto child_regs=registers;
 			child_regs.draw_index=Pm4::SH_NOP;
 			if(TryDrawIndirectOnGpu(data_offset+i*stride_in_bytes,1,nullptr,stride_in_bytes,
-			                         child_regs,true,true)) {
+			                         child_regs,true,true,ds038_instance_shape?&instance_value:nullptr)) {
 				Common::PerfStats::Count(Common::PerfStats::Counter::IndirectDrawsGpu);
 				static std::atomic<uint64_t> children{0};
 				const auto n=children.fetch_add(1,std::memory_order_relaxed)+1;
@@ -1775,7 +1791,9 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 		auto* args = reinterpret_cast<const DrawIndexedIndirectArgs*>(args_addr);
 		if (DemonsCausalMatrix::Mode()==DemonsCausalMatrix::CpCoherent) {
 		    coherent=DemonsMatrixCpRead::Read<DrawIndexedIndirectArgs>(m_renderer,args_addr); args=&coherent;
-		} else if(LibKernel::Memory::TryReadAstroIndirectBacking(args_addr,&coherent,sizeof(coherent),"indexed_args")) {
+		} else if((ds038_instance_shape &&
+		    LibKernel::Memory::TryReadDs038IndirectBacking(args_addr,&coherent,sizeof(coherent),"indexed_args")) ||
+		    LibKernel::Memory::TryReadAstroIndirectBacking(args_addr,&coherent,sizeof(coherent),"indexed_args")) {
 		    args=&coherent;
 		}
 		DemonsIndirectWitnessPolicy::Uses ds_uses;

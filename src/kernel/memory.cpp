@@ -1660,10 +1660,12 @@ std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureProfiledShaderWords(
     return CaptureNativeShaderWords(flat, words);
 }
 
-bool TryReadAstroIndirectBacking(uint64_t address, void* data, uint64_t size, const char* consumer) {
+static bool TryReadExactIndirectBacking(uint64_t address, void* data, uint64_t size,
+                                        const char* consumer, bool demons038) {
     using namespace Graphics::AstroIndirectReadPolicy;
     uint64_t folded=0;
-    if(!Graphics::UfcPerf::AstroEnabled() || !data || !g_gpu_resources ||
+    if((demons038 ? Common::PerfStats::CurrentPm4Opcode()!=0x38u : !Graphics::UfcPerf::AstroEnabled()) ||
+       !data || !g_gpu_resources ||
        !Graphics::GuestGpu::IsGpuThread() || Graphics::GpuPipeline::Enabled() ||
        Graphics::GpuPipeline::BackIfCreated()!=nullptr || !Range(address,size) ||
        !Kernel::AddressFold::FoldSpan(address,size,&folded) || !Range(folded,size) ||
@@ -1678,8 +1680,9 @@ bool TryReadAstroIndirectBacking(uint64_t address, void* data, uint64_t size, co
         static thread_local uint64_t hits=0,refusals=0;
         const auto n=hit?++hits:++refusals;
         if(n<=16 || (n & (n-1))==0) Log::WriteToConsoleAndLog(fmt::format(
-            "[ASTRO_INDIRECT_CLEAN] hit={} count={} consumer={} reason={} opcode=0x{:x} addr=0x{:x} bytes={} tick={}\n",
-            hit,n,consumer,reason,Common::PerfStats::CurrentPm4Opcode(),folded,size,scheduler.CurrentTick()));
+            "[{}] hit={} count={} consumer={} reason={} opcode=0x{:x} addr=0x{:x} bytes={} tick={}\n",
+            demons038?"DS_038_EXACT_CLEAN":"ASTRO_INDIRECT_CLEAN",hit,n,consumer,reason,
+            Common::PerfStats::CurrentPm4Opcode(),folded,size,scheduler.CurrentTick()));
         return hit;
     };
     const auto dirty=buffers.GpuDirtyGeneration();
@@ -1706,6 +1709,13 @@ bool TryReadAstroIndirectBacking(uint64_t address, void* data, uint64_t size, co
     // Keep dirty ranges and page protection unchanged. True dependencies
     // still go through the original readback.
     return report(true,"disjoint");
+}
+
+bool TryReadAstroIndirectBacking(uint64_t address, void* data, uint64_t size, const char* consumer) {
+    return TryReadExactIndirectBacking(address,data,size,consumer,false);
+}
+bool TryReadDs038IndirectBacking(uint64_t address, void* data, uint64_t size, const char* consumer) {
+    return (size==4 || size==20) && TryReadExactIndirectBacking(address,data,size,consumer,true);
 }
 
 uint32_t ReadAstroIndirectWord(const volatile uint32_t* address, const char* consumer) {

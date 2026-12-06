@@ -128,6 +128,8 @@ bool                   TryWriteBacking(uint64_t vaddr, const void* data, uint64_
 bool                   TryReadBacking(uint64_t vaddr, void* data, uint64_t size);
 // Astro serial PM4: exact clean indirect bytes inside a GPU-dirty page; no publication.
 bool TryReadAstroIndirectBacking(uint64_t address, void* data, uint64_t size, const char* consumer);
+// DS serial 0x38: exact clean first-instance/child record, without page publication.
+bool TryReadDs038IndirectBacking(uint64_t address, void* data, uint64_t size, const char* consumer);
 uint32_t ReadAstroIndirectWord(const volatile uint32_t* address, const char* consumer);
 bool DescribeRayOriginBacking(uint64_t row, DemonsRayOriginWatch::Mapping& mapping);
 // True when [vaddr, vaddr + size) lies in committed guest mappings.

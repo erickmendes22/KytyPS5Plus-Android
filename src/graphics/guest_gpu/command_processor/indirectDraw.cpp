@@ -9,6 +9,7 @@
 #include "common/perfWaits.h"
 #include "graphics/guest_gpu/command_processor/commandProcessor.h"
 #include "graphics/guest_gpu/command_processor/demonsMatrixCpRead.h"
+#include "graphics/guest_gpu/command_processor/demons038Policy.h"
 #include "graphics/guest_gpu/command_processor/pm4Dispatch.h"
 #include "graphics/guest_gpu/pm4.h"
 #include "graphics/host_gpu/renderer/render.h"
@@ -60,10 +61,14 @@ bool CommandProcessor::TryDrawIndirectOnGpu(uint32_t data_offset, uint32_t max_c
                                             const volatile uint32_t* count_addr,
                                             uint32_t stride_in_bytes,
                                             IndirectDrawRegisters registers, bool indexed,
-                                            bool ds_split_child) {
+                                            bool ds_split_child,
+                                            const uint32_t* ds_instance_value) {
 	if (max_count == 0) {
 		return false; // Nothing to draw and nothing to read either way.
 	}
+	if (ds_instance_value && (!ds_split_child ||
+	    registers.instance_offset != Demons038::ObservedInstanceRegister ||
+	    registers.vertex_offset != Pm4::SH_NOP)) return false;
 	IndirectDrawArgs args {};
 	args.args_addr  = m_draw_indirect_args_base_addr + data_offset;
 	args.stride     = stride_in_bytes;
@@ -102,10 +107,12 @@ bool CommandProcessor::TryDrawIndirectOnGpu(uint32_t data_offset, uint32_t max_c
 	}
 
 	// The shader takes the offsets from the draw parameters; the CPU path would write the
-	// record's values here. Zero keeps the user-data snapshot independent of GPU results.
+	// record's values here. Generic draws use zero; the exact DS child retains the
+	// proven CPU-visible value while the shader still receives its original destination.
 	for (const auto location: {registers.vertex_offset, registers.instance_offset}) {
 		if (location != Pm4::SH_NOP) {
-			g_hw_sh_indirect_func[location](*this, location, 0);
+			g_hw_sh_indirect_func[location](*this, location,
+			    Demons038::InitialOffset(location,registers.instance_offset,ds_instance_value));
 		}
 	}
 	if (!executor.DrawIndirect(m_submit_id, CurrentBuffer(), args)) {

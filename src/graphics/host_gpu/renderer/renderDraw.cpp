@@ -6624,7 +6624,7 @@ bool RenderExecutor::DrawIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	    index_source.size == uint64_t{args.index_buffer_size} * index_source.guest_element_size &&
 	    !m_context.GetTextureCache().HasCachedImageOverlap(args.args_addr,20);
 	if (!PrepareDrawRenderState(buffer, draw, 0, state)) {
-		const bool fallback = AstroIndirect::PendingNeedsCpuFallback(
+		const bool fallback = args.ds_split_child || AstroIndirect::PendingNeedsCpuFallback(
 		    UfcPerf::AstroEnabled(), state.indirect.native_mesh,
 		    state.vertex_info[0].logical_stage == ShaderType::Mesh, state.programs.ready);
 		ds_cmd.outcome = fallback ? "cpu_fallback" : "prepare_rejected";
