@@ -522,7 +522,7 @@ void BuildStageStaticKey(const ShaderVertexInputInfo& info, std::vector<uint32_t
 		                       mesh.scratch_size_dwords, mesh.input_primitive,
 		                       mesh.primitives_per_group, mesh.vertices_per_group,
 		                       mesh.max_vertices, mesh.max_primitives, mesh.provoking_vertex,
-		                       static_cast<uint32_t>(mesh.fast_launch),
+		                       static_cast<uint32_t>(mesh.fast_launch), mesh.passes,
 		                       static_cast<uint32_t>(mesh.emulated) |
 		                           (static_cast<uint32_t>(mesh.merge) << 1u)});
 	}

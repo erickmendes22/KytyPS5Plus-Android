@@ -221,7 +221,7 @@ uint32_t EmitLocalInvocationIndex(EmitterState& state) {
 	if (variable == 0) {
 		return ConstantU32(state, 0);
 	}
-	const auto value = state.builder.AllocateId();
+	auto value = state.builder.AllocateId();
 	state.builder.AddFunction(spv::OpLoad, TypeU32(state), value, variable);
 	if (state.program.info.group_pack > 1u) {
 		// Each 32-lane half of the host workgroup is one guest workgroup.
@@ -230,8 +230,15 @@ uint32_t EmitLocalInvocationIndex(EmitterState& state) {
 	if (state.lane_count == 2) {
 		const auto wave_base =
 		    EmitBinaryU32(state, spv::OpBitwiseAnd, value, ConstantU32(state, ~31u));
-		return EmitAddU32(state, EmitAddU32(state, value, wave_base),
-		                  ConstantU32(state, state.lane_half * 32));
+		value = EmitAddU32(state, EmitAddU32(state, value, wave_base),
+		                   ConstantU32(state, state.lane_half * 32));
+	}
+	if (state.mesh_pass_variable != 0) {
+		const auto& mesh = state.input_info.vertex->mesh;
+		const auto pass = state.builder.AllocateId();
+		state.builder.AddFunction(spv::OpLoad, TypeU32(state), pass, state.mesh_pass_variable);
+		value = EmitAddU32(state,value,EmitBinaryU32(state,spv::OpIMul,pass,
+		    ConstantU32(state,mesh.threads_num[0]/state.mesh_passes)));
 	}
 	return value;
 }

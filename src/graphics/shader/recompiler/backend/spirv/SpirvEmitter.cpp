@@ -392,13 +392,26 @@ std::vector<uint32_t> EmitProgram(IR::Program& program, ShaderStageInputInfo inp
 	    workgroup != nullptr && program.wave_size == 64u && workgroup->host_subgroup_size == 32u
 	        ? 2u
 	        : 1u;
-	if (device_features.lane_exec_branches && state.lane_count == 1u && !state.subgroup_isolated) {
+	if (program.stage==ShaderType::Mesh && !MeshEmulated(state))
+		state.mesh_passes=std::max(input_info.vertex->mesh.passes,1u);
+	if (device_features.lane_exec_branches && state.lane_count == 1u && !state.subgroup_isolated &&
+	    state.mesh_passes==1u) {
 		const auto stats = ConvertExecVoteBranches(program, LaneBranchAllowedHazards());
 		const auto& hazard = stats.hazard_regions;
 		if (stats.converted != 0u || hazard[0] + hazard[1] + hazard[2] + hazard[3] != 0u) {
 			LOGF("SPIR-V hash=0x%016" PRIx64
 			     " lane branches: %u (hazard regions: vm=%u ret=%u mask=%u lod=%u)\n",
 			     program.shader_hash, stats.converted, hazard[0], hazard[1], hazard[2], hazard[3]);
+		}
+	}
+	if(state.mesh_passes>1u) {
+		if(const auto* reason=MeshPassesUnsupported(program)) {
+			LOGF("Mesh multipass refused: hash=0x%016" PRIx64 " reason=%s\n",program.shader_hash,reason);
+			return {};
+		}
+		if(program.info.uses_lds && state.lds_storage_class!=spv::StorageClassWorkgroup) {
+			LOGF("Mesh multipass refused: LDS is not workgroup storage\n");
+			return {};
 		}
 	}
 	DefineModule(state);

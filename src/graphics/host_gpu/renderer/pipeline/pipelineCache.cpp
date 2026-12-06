@@ -903,13 +903,17 @@ struct PipelineCache::ProgramCache {
 	                                      ShaderRecompiler::IR::ResourceSpecialization specialization,
 	                                      uint32_t                  push_data_start_dword,
 	                                      std::span<const uint32_t> function_code) {
+		const bool multipass=options.stage==ShaderType::Mesh && options.input_info.vertex &&
+		    options.input_info.vertex->mesh.passes>1u;
 		ShaderRecompiler::CompileResult result;
 		{
 			const Common::PerfStats::ScopedTranslatePhase phase(Common::PerfStats::TranslatePhase::Emit);
 			result = ShaderRecompiler::CompileProgram(std::move(translated), options,
 			                                          specialization, push_data_start_dword);
+			if (multipass && result.spirv.empty())return {};
 			if (!ValidateShaderSpirv(options.dump_label, options.shader_hash, result.spirv,
-			                         options.maintenance8_enabled)) {
+			                         options.maintenance8_enabled,multipass)) {
+				if(multipass)return {};
 				DumpShaderSpirv(stage_name, options.shader_hash, result.spirv);
 				EXIT("%s failed hash=0x%016" PRIx64 ": SPIR-V validation failed\n", options.dump_label,
 				     options.shader_hash);
@@ -1027,7 +1031,13 @@ struct PipelineCache::ProgramCache {
 		vk::ShaderModule module = nullptr;
 		{
 			const Common::PerfStats::ScopedTranslatePhase phase(Common::PerfStats::TranslatePhase::Module);
-			module = CompileSPV(result.spirv, graphics.device);
+			if(multipass) {
+				vk::ShaderModuleCreateInfo info{};
+				info.codeSize=result.spirv.size()*sizeof(uint32_t);
+				info.pCode=result.spirv.data();
+				if(graphics.device.createShaderModule(&info,nullptr,&module)!=vk::Result::eSuccess || !module)
+					return {};
+			} else module = CompileSPV(result.spirv, graphics.device);
 		}
 		EXIT_IF(module == nullptr);
 		ShaderProgram handle {.module = module};
@@ -1263,6 +1273,17 @@ struct PipelineCache::ProgramCache {
 		return options;
 	}
 
+	// The rejected multipass key includes the complete static shader ABI.
+	// Only the original compute-emulated path is used for such a key.
+	bool MeshPassesRejected(const ShaderParams& params,const ShaderVertexInputInfo& input) const {
+		if(input.mesh.passes<=1u)return false;
+		ProgramKey key;
+		key.stage=ShaderType::Mesh;key.hash=params.hash;
+		key.user_data_count=params.user_data_count;key.code_size=static_cast<uint32_t>(params.code.size());
+		BuildStageStaticKey(input,key.static_state);
+		std::shared_lock lock(programs_mutex);
+		return mesh_pass_refused.contains(key);
+	}
 	// Returns the program for this draw, or a null program while it is still translating on a
 	// worker (allow_async; the caller skips the draw). A caller that cannot skip (compute) gets
 	// the translation on this thread.
@@ -1446,6 +1467,12 @@ struct PipelineCache::ProgramCache {
 			}
 			if (!prewalk) WalkFan::Count(prewalk_reason);
 		}
+		if constexpr(std::is_same_v<InputInfo,ShaderVertexInputInfo>) {
+			if(stage==ShaderType::Mesh && MeshPassesRejected(params,input_info)) {
+				input_info.stage={};
+				return {};
+			}
+		}
 		if (entry != programs.end()) {
 			auto& cached = entry->second;
 			Permutation* permutation = nullptr;
@@ -1484,6 +1511,14 @@ struct PipelineCache::ProgramCache {
 
 		// Installs a compiled permutation for this draw; the GPU thread owns the entry.
 		const auto install = [&](Permutation&& compiled) -> ShaderProgram {
+			if constexpr(std::is_same_v<InputInfo,ShaderVertexInputInfo>) {
+				if(stage==ShaderType::Mesh && input_info.mesh.passes>1u && !compiled.handle) {
+					std::unique_lock lock(programs_mutex);
+					mesh_pass_refused.insert(lookup_key);
+					input_info.stage={};
+					return {};
+				}
+			}
 			compiled.handle.id = ++next_shader_id;
 			for (auto& replay: compiled.handle.material_coverage) {
 				if (replay.module) replay.id = ++next_shader_id;
@@ -1901,6 +1936,7 @@ struct PipelineCache::ProgramCache {
 
 	std::unique_ptr<ShaderDiskCache>                            disk_cache;
 	std::unordered_set<ProgramKey, ProgramKeyHash>              recorded;
+	std::unordered_set<ProgramKey, ProgramKeyHash>              mesh_pass_refused;
 	std::unordered_map<ProgramKey, SourceEntry, ProgramKeyHash> programs;
 	// KYTY_GPU_FAN: the front looks entries up (shared) while the recorder inserts (exclusive).
 	mutable std::shared_mutex                                   programs_mutex;
@@ -2406,8 +2442,9 @@ static bool MeshExceedsNativeHostLimits(const GraphicContext& graphics,
                                         const ShaderMeshInputInfo& mesh) {
 	const auto& limits = graphics.mesh_shader_properties;
 	const auto logical_threads = uint64_t{mesh.threads_num[0]} * mesh.threads_num[1] * mesh.threads_num[2];
-	const auto host_threads = MeshNativeWorkgroup::Threads(logical_threads, mesh.wave_size,
+	const auto all_threads = MeshNativeWorkgroup::Threads(logical_threads, mesh.wave_size,
 	                                                      mesh.host_subgroup_size);
+	const auto host_threads=all_threads==UINT64_MAX?all_threads:all_threads/std::max(mesh.passes,1u);
 	return host_threads > limits.maxMeshWorkGroupInvocations ||
 	       host_threads > limits.maxMeshWorkGroupSize[0] ||
 	       mesh.max_vertices > limits.maxMeshOutputVertices ||
@@ -2419,6 +2456,7 @@ static bool MeshExceedsNativeHostLimits(const GraphicContext& graphics,
 // Mesh emulation runs the mesh workgroup as a compute workgroup, so it is bound by the compute
 // limits instead of the mesh ones. The host subgroup size follows the compute stage.
 static void CheckMeshEmulationLimits(const GraphicContext& graphics, ShaderMeshInputInfo& mesh) {
+	mesh.passes=1u;
 	mesh.host_subgroup_size = graphics.SupportsComputeWave64() ? 64u : 32u;
 	const auto& limits = graphics.GetPhysicalDeviceProperties().limits;
 	const auto logical_threads = mesh.threads_num[0] * mesh.threads_num[1] * mesh.threads_num[2];
@@ -2458,6 +2496,7 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 	std::array<ShaderParams, 3> vertex_params;
 	vertex_info[0].mesh.emulated = false;
 	vertex_info[0].mesh.merge    = false;
+	vertex_info[0].mesh.passes   = 1u;
 	if (tess_active) {
 		vertex_params = PrepareTessellationPrograms(vertex_regs, context, vertex_info);
 	} else {
@@ -2472,6 +2511,23 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 			mesh.host_subgroup_size = MeshNativeWorkgroup::Select(logical, mesh.wave_size,
 			    m_graphics.subgroup_size, limits.maxMeshWorkGroupInvocations, limits.maxMeshWorkGroupSize[0],
 			    m_graphics.mesh_subgroup32_control_enabled);
+			// Native multipass is a fallback for excess invocations, not a
+			// way to exceed physical output/shared-memory limits.
+			if(m_graphics.mesh_shader_enabled && GetMeshPathPolicy()==MeshPathPolicy::Auto &&
+			   MeshExceedsNativeHostLimits(m_graphics,mesh) &&
+			   mesh.threads_num[1]==1u && mesh.threads_num[2]==1u &&
+			   mesh.max_vertices<=limits.maxMeshOutputVertices &&
+			   mesh.max_primitives<=limits.maxMeshOutputPrimitives &&
+			   (uint64_t(mesh.lds_size_dwords)+mesh.max_vertices+2u)*sizeof(uint32_t)
+			     <=limits.maxMeshSharedMemorySize) {
+				const auto plan=MeshNativeWorkgroup::SelectPasses(logical,mesh.wave_size,m_graphics.subgroup_size,
+				    limits.maxMeshWorkGroupInvocations,limits.maxMeshWorkGroupSize[0],
+				    m_graphics.mesh_subgroup32_control_enabled);
+				if(plan.passes) {
+					mesh.host_subgroup_size=plan.host;
+					mesh.passes=plan.passes;
+				}
+			}
 		}
 		const bool auto_mesh_fallback =
 		    stage_info.logical_stage == ShaderType::Mesh && m_graphics.mesh_shader_enabled &&
@@ -2645,6 +2701,7 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 	GraphicsPrograms  result;
 	auto              first_push_data_cursor = push_data_cursor;
 	const auto        request = [&] {
+	    for(;;) {
 		result = {};
 		push_data_cursor = first_push_data_cursor;
 		// Every stage is requested even when an earlier one is still translating, so the workers
@@ -2658,6 +2715,18 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 			    m_program_cache->Get(vertex_params[i], vertex_info[i], push_data_cursor, true);
 			result.ready = result.ready && static_cast<bool>(result.vertex[i]);
 		}
+		if(!mesh_active || mesh_emulated || vertex_info[0].mesh.passes<=1u ||
+		   !m_program_cache->MeshPassesRejected(vertex_params[0],vertex_info[0]))break;
+		// Compilation/validation refused the exact native variant. Do not
+		// skip geometry permanently. Rebuild the entire graphics ABI.
+		auto& mesh_input=vertex_info[0];
+		LogMeshPathChoice(vertex_params[0].hash,pixel_params.hash,true,"native multipass refused");
+		mesh_input.stage={};mesh_input.mesh.emulated=true;
+		if(!mesh_input.mesh.fast_launch)mesh_input.indirect=indirect;
+		mesh_input.mesh.merge=!m_graphics.bindless_enabled && MeshMergeApplies(mesh_input);
+		CheckMeshEmulationLimits(m_graphics,mesh_input.mesh);
+		mesh_emulated=true;first_push_data_cursor=first_cursor();
+	    }
 	};
 	request();
 	// auto: a pixel shader with emulated barycentrics needs a geometry stage, which only the
@@ -2681,6 +2750,7 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 			request();
 		} else {
 			LogMeshPathChoice(mesh_hash, pixel_hash, false,
+			                  vertex_info[0].mesh.passes>1u ? "native multipass" :
 			                  GetMeshPathPolicy() == MeshPathPolicy::Native ? "KYTY_MESH_PATH=native"
 			                                                               : "auto");
 		}

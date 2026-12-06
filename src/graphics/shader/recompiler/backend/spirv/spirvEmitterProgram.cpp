@@ -6,6 +6,8 @@
 #include <bit>
 #include <functional>
 #include <optional>
+#include <set>
+#include <unordered_map>
 #include <type_traits>
 #include <unordered_set>
 #include <utility>
@@ -398,6 +400,265 @@ void EmitStructuredFunction(ValueEmitContext& ctx) {
 	PatchStructuredPhis(ctx, structured);
 }
 
+// A guest barrier where a mesh subgroup that runs in passes is cut (see EmitMeshEntryPoint).
+struct MeshSplit {
+	size_t block    = 0; // index in program.blocks
+	size_t position = 0; // the barrier's position in that block
+};
+
+// The program's barriers as split points, or why the program cannot run in passes. A barrier
+// qualifies at the top level only: no edge bypasses or re-enters its block and no loop or
+// selection spans it, so the code before it is a whole region. The guest must also not end
+// before its last barrier, which would leave a later segment running for a finished wave.
+const char* FindMeshSplits(const IR::Program& program, std::vector<MeshSplit>& splits) {
+	splits.clear();
+	if (program.dispatcher_fallback || program.blocks.empty())
+		return "dispatcher or empty program";
+	if (program.info.function_lds || program.info.function_scratch || program.info.uses_dma ||
+	    program.info.bda_writes || program.info.group_pack>1)
+		return "function storage or unsupported memory mode";
+	const auto count=program.blocks.size();
+	std::unordered_map<const IR::Block*,size_t> index_of;
+	for(size_t i=0;i<count;++i)index_of.emplace(program.blocks[i],i);
+	const auto index=[&](const IR::Block* p){
+		auto it=index_of.find(p);return it==index_of.end()?SIZE_MAX:it->second;
+	};
+	std::vector<std::vector<size_t>> successors(count);
+	std::vector<bool> exits(count,false);
+	for(size_t i=0;i<count;++i) {
+		const auto* b=program.blocks[i];
+		const auto& t=b->terminator;
+		// Loop-guard locals are function-scoped. Keep loops in the original
+		// backend until their segment lifetime is proven.
+		if(t.loop_header)return "loop control";
+		if(t.kind==CFG::TerminatorKind::Branch && index(t.true_block)!=SIZE_MAX)
+			successors[i]={index(t.true_block)};
+		else if(t.kind==CFG::TerminatorKind::ConditionalBranch &&
+		    index(t.true_block)!=SIZE_MAX && index(t.false_block)!=SIZE_MAX && !b->condition.IsEmpty())
+			successors[i]={index(t.true_block),index(t.false_block)};
+		else if(t.kind==CFG::TerminatorKind::IndirectBranch || t.kind==CFG::TerminatorKind::Unsupported)
+			return "indirect branch";
+		else exits[i]=true;
+	}
+	const auto top_level=[&](size_t k){
+		for(size_t i=0;i<count;++i) {
+			for(auto j:successors[i])if((i<k&&j>k)||(i>=k&&j<=k))return false;
+			const auto& t=program.blocks[i]->terminator;
+			if(i<k && t.merge_block && index(t.merge_block)>k)return false;
+		}
+		return true;
+	};
+	for(size_t k=0;k<count;++k) {
+		size_t position=0;
+		for(const auto& inst:*program.blocks[k]) {
+			const auto op=inst.GetOpcode();
+			if(op==IR::ValueOpcode::Barrier) {
+				if(!top_level(k))return "nonuniform barrier";
+				splits.push_back({k,position});
+			}
+			if(IR::AddressOpcodeInfoOf(op).access!=IR::AddressAccess::None &&
+			   program.memory_info.at(inst.Flags<IR::MemoryFlags>().index).kind==IR::ResourceKind::Scratch)
+				return "scratch memory";
+			++position;
+		}
+	}
+	for(size_t i=0;!splits.empty()&&i<splits.back().block;++i)
+		if(exits[i])return "return before barrier";
+	return nullptr;
+}
+
+// Which values cross a split: each is kept in a Private array with one element per lane of each
+// pass, stored at the end of the segment that defines it and loaded by every later segment that
+// uses it.
+struct MeshSegmentPlan {
+	std::vector<MeshSplit>                              splits;
+	std::unordered_map<const IR::Inst*, uint32_t>       spills;
+	std::vector<std::vector<const IR::Inst*>>           stores;
+	std::vector<std::vector<const IR::Inst*>>           loads;
+};
+
+MeshSegmentPlan PlanMeshSegments(EmitterState& state, std::vector<MeshSplit> splits) {
+	const auto&     program = state.program;
+	MeshSegmentPlan plan;
+	plan.splits = std::move(splits);
+	plan.stores.resize(plan.splits.size() + 1);
+	plan.loads.resize(plan.splits.size() + 1);
+	std::unordered_map<const IR::Inst*, uint32_t> segment_of;
+	std::vector<uint32_t>                         terminator_segment(program.blocks.size());
+	uint32_t                                      segment = 0;
+	size_t                                        next    = 0;
+	for (size_t block = 0; block < program.blocks.size(); block++) {
+		size_t position = 0;
+		for (const auto& inst: *program.blocks[block]) {
+			if (next < plan.splits.size() && plan.splits[next].block == block &&
+			    plan.splits[next].position == position) {
+				segment++;
+				next++;
+			}
+			segment_of.emplace(&inst, segment);
+			position++;
+		}
+		terminator_segment[block] = segment;
+	}
+	std::set<std::pair<const IR::Inst*, uint32_t>> visited;
+	std::function<void(IR::Value, uint32_t)>       use = [&](IR::Value value, uint32_t user) {
+        value            = value.Resolve();
+        const auto* inst = value.TryInstruction();
+        if (inst == nullptr || !visited.emplace(inst, user).second) {
+            return;
+        }
+        const auto found = segment_of.find(inst);
+        if (found == segment_of.end() || found->second >= user) {
+            return;
+        }
+        if (TypeId(state, inst->GetType()) == 0) {
+            // A handle the emitter reads through its producer: the producer's operands are
+            // what the user's segment loads.
+            for (size_t index = 0; index < inst->NumArgs(); index++) {
+                use(inst->Arg(index), user);
+            }
+            return;
+        }
+        if (!plan.spills.contains(inst)) {
+            const auto slots  = state.lane_count * state.mesh_passes;
+            const auto array  = state.builder.Type(spv::OpTypeArray, TypeId(state, inst->GetType()),
+                                                   ConstantU32(state, slots));
+            plan.spills.emplace(inst, state.builder.DefineGlobalVariable(
+                                          TypePointer(state, spv::StorageClassPrivate, array),
+                                          spv::StorageClassPrivate));
+            plan.stores[found->second].push_back(inst);
+        }
+        plan.loads[user].push_back(inst);
+	};
+	for (size_t block = 0; block < program.blocks.size(); block++) {
+		for (const auto& inst: *program.blocks[block]) {
+			for (size_t index = 0; index < inst.NumArgs(); index++) {
+				use(inst.Arg(index), segment_of.at(&inst));
+			}
+		}
+		const auto& info = *program.blocks[block];
+		if (!info.condition.IsEmpty()) {
+			use(info.condition, terminator_segment[block]);
+		}
+		if (!info.indirect_target.IsEmpty()) {
+			use(info.indirect_target, terminator_segment[block]);
+		}
+	}
+	return plan;
+}
+
+// The element of a crossing value's array for this lane in the current pass.
+uint32_t MeshSpillPointer(ValueEmitContext& lane, uint32_t variable, const IR::Inst& inst) {
+	auto&      state = lane.state;
+	const auto pass  = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpLoad, TypeU32(state), pass, state.mesh_pass_variable);
+	const auto slot = Binary(state, spv::OpIAdd, TypeU32(state),
+	                         Binary(state, spv::OpIMul, TypeU32(state), pass,
+	                                ConstantU32(state, state.lane_count)),
+	                         ConstantU32(state, lane.half));
+	const auto pointer = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpAccessChain,
+	                          TypePointer(state, spv::StorageClassPrivate,
+	                                      TypeId(state, inst.GetType())),
+	                          pointer, variable, slot);
+	return pointer;
+}
+
+// The guest program as one function per segment between its barriers. Each segment emits its
+// blocks once; the block a barrier cuts continues under a fresh label in the next segment.
+void EmitMeshSegmentFunctions(ValueEmitContext& ctx, const MeshSegmentPlan& plan) {
+	auto&       state   = ctx.state;
+	const auto& program = state.program;
+	size_t      block   = 0;
+	size_t      start   = 0;
+	for (size_t segment = 0; segment <= plan.splits.size(); segment++) {
+		const auto function = state.builder.AllocateId();
+		state.mesh_segment_funcs.push_back(function);
+		state.builder.AddFunction(spv::OpFunction, TypeVoid(state), function,
+		                          spv::FunctionControlMaskNone, TypeFunction(state));
+		EmitLabel(state, state.builder.AllocateId());
+		for (uint32_t half = 0; half < state.lane_count; half++) {
+			auto& lane = half == 0 ? ctx : *ctx.other_half;
+			if (lane.scratch_u32_variable != 0) {
+				lane.scratch_u32_variable = state.builder.AllocateId();
+				state.builder.AddFunction(
+				    spv::OpVariable, TypePointer(state, spv::StorageClassFunction, TypeU32(state)),
+				    lane.scratch_u32_variable, spv::StorageClassFunction);
+			}
+		}
+		if (state.gds_variable != 0) {
+			state.gds_length = state.builder.AllocateId();
+			state.builder.AddFunction(spv::OpArrayLength, TypeU32(state), state.gds_length,
+			                          state.gds_variable, 0);
+		}
+		EmitMemoryOffsets(state);
+		for (const auto* inst: plan.loads[segment]) {
+			for (uint32_t half = 0; half < state.lane_count; half++) {
+				auto&      lane  = half == 0 ? ctx : *ctx.other_half;
+				const auto value = state.builder.AllocateId();
+				state.builder.AddFunction(spv::OpLoad, TypeId(state, inst->GetType()), value,
+				                          MeshSpillPointer(lane, plan.spills.at(inst), *inst));
+				inst->SetDefinition(half,value);
+			}
+		}
+		StructuredFunctionState structured;
+		if (start == 0) {
+			state.builder.AddFunction(spv::OpBranch, program.blocks[block]->Definition());
+		} else {
+			const auto resume = state.builder.AllocateId();
+			state.builder.AddFunction(spv::OpBranch, resume);
+			EmitLabel(state, resume);
+		}
+		const auto* end = segment < plan.splits.size() ? &plan.splits[segment] : nullptr;
+		while (block < program.blocks.size()) {
+			const auto* ir_block = program.blocks[block];
+			state.current_block  = ir_block;
+			if (start == 0) {
+				EmitLabel(state, ir_block->Definition());
+			}
+			const auto stop     = end != nullptr && end->block == block ? end->position : SIZE_MAX;
+			size_t     position = 0;
+			for (const auto& inst: *ir_block) {
+				if (position >= start && position < stop &&
+				    inst.GetOpcode() != IR::ValueOpcode::Barrier) {
+					for (uint32_t half = 0; half < state.lane_count; half++) {
+						state.lane_half = half;
+						if (half == 0 || (inst.GetOpcode() != IR::ValueOpcode::MeshAllocate &&
+						    inst.GetOpcode() != IR::ValueOpcode::StoreCompletion &&
+						    inst.GetOpcode() != IR::ValueOpcode::DataCacheInvalidate)) {
+							EmitStructuredInstruction(half == 0 ? ctx : *ctx.other_half, structured,
+							                          inst);
+						}
+					}
+					state.lane_half = 0;
+				}
+				position++;
+			}
+			if (stop != SIZE_MAX) {
+				start = stop + 1;
+				break;
+			}
+			structured.block_exit_labels.emplace(ir_block, state.current_label);
+			EmitStructuredTerminator(ctx, ir_block);
+			block++;
+			start = 0;
+		}
+		if (end != nullptr) {
+			for (const auto* inst: plan.stores[segment]) {
+				for (uint32_t half = 0; half < state.lane_count; half++) {
+					auto& lane = half == 0 ? ctx : *ctx.other_half;
+					state.builder.AddFunction(spv::OpStore,
+					                          MeshSpillPointer(lane, plan.spills.at(inst), *inst),
+					                          lane.Def(IR::Value(const_cast<IR::Inst*>(inst))));
+				}
+			}
+			state.builder.AddFunction(spv::OpReturn);
+		}
+		PatchStructuredPhis(ctx, structured);
+		state.builder.AddFunction(spv::OpFunctionEnd);
+	}
+}
+
 void EmitDispatcherFunction(ValueEmitContext& ctx, const DispatcherFunctionState& dispatcher) {
 	auto&       state = ctx.state;
 	const auto* entry = state.program.blocks.front();
@@ -670,6 +931,11 @@ const IR::ExportInfo& ValueEmitContext::Export(const IR::Inst& inst) const {
 	std::abort();
 }
 
+const char* MeshPassesUnsupported(const IR::Program& program) {
+	std::vector<MeshSplit> splits;
+	return FindMeshSplits(program,splits);
+}
+
 void EmitProgram(EmitterState& state) {
 	const auto&      program = state.program;
 	ValueEmitContext ctx(state);
@@ -756,6 +1022,14 @@ void EmitProgram(EmitterState& state) {
 		if (state.lane_count == 2) {
 			high.scratch_u32_variable = state.builder.AllocateId();
 		}
+	}
+	if (state.mesh_passes>1u) {
+		std::vector<MeshSplit> splits;
+		if (const auto* reason=FindMeshSplits(program,splits))ctx.Fail(reason);
+		EmitMeshSegmentFunctions(ctx,PlanMeshSegments(state,std::move(splits)));
+		state.current_block=nullptr;
+		EmitMeshEntryPoint(state);
+		return;
 	}
 	state.builder.AddFunction(spv::OpFunction, TypeVoid(state),
 	                          state.mesh_guest_func != 0 ? state.mesh_guest_func : state.main_func,

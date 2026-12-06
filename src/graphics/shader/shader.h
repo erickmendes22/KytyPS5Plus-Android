@@ -98,6 +98,8 @@ struct ShaderMeshInputInfo: ShaderWorkgroupInputInfo {
 	// index addresses, shader data) from a per-draw record picked by the workgroup id, so one
 	// dispatch can serve several consecutive draws (renderMeshEmulation.cpp, MeshMergeTable).
 	bool     merge                = false;
+	// Number of equal, complete guest-wave batches in native mesh execution.
+	uint32_t passes               = 1;
 
 	[[nodiscard]] constexpr uint32_t InputPrimitiveSize() const {
 		switch (static_cast<Prospero::PrimitiveType>(input_primitive)) {

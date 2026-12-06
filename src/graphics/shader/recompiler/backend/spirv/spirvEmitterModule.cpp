@@ -1161,6 +1161,10 @@ void DefineModule(EmitterState& state) {
 			state.scratch_variable[half] = state.builder.AllocateId();
 		}
 	}
+	if(state.mesh_passes>1) {
+		state.mesh_pass_variable=state.builder.DefineGlobalVariable(
+		    TypePointer(state,spv::StorageClassPrivate,TypeU32(state)),spv::StorageClassPrivate);
+	}
 	state.main_func = state.builder.AllocateId();
 	if (MeshEmulated(state)) {
 		// Vertex records and triangle indices are written through buffer device addresses.
@@ -1358,6 +1362,7 @@ void DefineModule(EmitterState& state) {
 			local_x = 32u * state.program.info.group_pack;
 			local_y = local_z = 1u;
 		}
+		local_x /= state.mesh_passes;
 		state.builder.AddExecutionMode(state.main_func, spv::ExecutionModeLocalSize, local_x,
 		                               local_y, local_z);
 	}

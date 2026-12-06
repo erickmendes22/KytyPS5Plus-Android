@@ -564,11 +564,11 @@ void DefineMeshOutputs(EmitterState& state, uint32_t clip_distance_count,
 		const bool shared = output.kind == IR::StageOutputKind::Layer;
 		output.mesh_data_variable =
 		    MeshArray(state, shared ? spv::StorageClassWorkgroup : spv::StorageClassPrivate, type,
-		              shared ? mesh.max_vertices : state.lane_count);
+		              shared ? mesh.max_vertices : state.lane_count * state.mesh_passes);
 	}
 	state.mesh_allocation = MeshArray(state, spv::StorageClassWorkgroup, TypeU32(state), 2);
 	state.mesh_primitive_data =
-	    MeshArray(state, spv::StorageClassPrivate, TypeU32(state), state.lane_count);
+	    MeshArray(state, spv::StorageClassPrivate, TypeU32(state), state.lane_count * state.mesh_passes);
 	if (emulated) {
 		return;
 	}
@@ -586,6 +586,19 @@ void DefineMeshOutputs(EmitterState& state, uint32_t clip_distance_count,
 	state.builder.AddAnnotation(spv::OpDecorate, state.mesh_cull, spv::DecorationPerPrimitiveEXT);
 }
 
+uint32_t MeshPrivateSlot(EmitterState& state) {
+	if (!state.mesh_pass_variable) return ConstantU32(state,state.lane_half);
+	const auto pass=state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpLoad,TypeU32(state),pass,state.mesh_pass_variable);
+	return EmitAddU32(state,EmitBinaryU32(state,spv::OpIMul,pass,
+	    ConstantU32(state,state.lane_count)),ConstantU32(state,state.lane_half));
+}
+
+static void SelectMeshPass(EmitterState& state,uint32_t pass) {
+	if(state.mesh_pass_variable)
+		state.builder.AddFunction(spv::OpStore,state.mesh_pass_variable,ConstantU32(state,pass));
+}
+
 uint32_t MeshOutputPointer(EmitterState& state, IR::StageOutputKind kind, uint32_t index) {
 	const auto output = std::ranges::find_if(state.outputs, [=](const OutputBinding& binding) {
 		return binding.kind == kind && binding.index == index;
@@ -598,12 +611,12 @@ uint32_t MeshOutputPointer(EmitterState& state, IR::StageOutputKind kind, uint32
 	return MeshElement(
 	    state, output->mesh_data_variable,
 	    shared ? spv::StorageClassWorkgroup : spv::StorageClassPrivate, MeshOutputType(state, kind),
-	    shared ? EmitLocalInvocationIndex(state) : ConstantU32(state, state.lane_half));
+	    shared ? EmitLocalInvocationIndex(state) : MeshPrivateSlot(state));
 }
 
 uint32_t MeshPrimitivePointer(EmitterState& state) {
 	return MeshElement(state, state.mesh_primitive_data, spv::StorageClassPrivate, TypeU32(state),
-	                   ConstantU32(state, state.lane_half));
+	                   MeshPrivateSlot(state));
 }
 
 void EmitMeshAllocate(ValueEmitContext& ctx, const IR::Inst& inst) {
@@ -682,8 +695,20 @@ void EmitMeshEntryPoint(EmitterState& state) {
 	if (MeshEmulated(state) && MeshDefinedOutputs()) {
 		EmitMeshEmulationDefaults(state);
 	}
-	state.builder.AddFunction(spv::OpFunctionCall, TypeVoid(state), state.builder.AllocateId(),
-	                          state.mesh_guest_func);
+	if (state.mesh_segment_funcs.empty()) {
+		state.builder.AddFunction(spv::OpFunctionCall, TypeVoid(state), state.builder.AllocateId(),
+		                          state.mesh_guest_func);
+	} else {
+		// All waves execute each segment before any wave enters the next one.
+		for(size_t segment=0;segment<state.mesh_segment_funcs.size();++segment) {
+			if(segment)EmitBarrier(state);
+			for(uint32_t pass=0;pass<state.mesh_passes;++pass) {
+				SelectMeshPass(state,pass);
+				state.builder.AddFunction(spv::OpFunctionCall,TypeVoid(state),state.builder.AllocateId(),
+				    state.mesh_segment_funcs[segment]);
+			}
+		}
+	}
 	// All guest waves finish before the uniform Vulkan allocation and output stores.
 	EmitBarrier(state);
 	const auto vertices   = MeshLoad(state, state.mesh_allocation, spv::StorageClassWorkgroup,
@@ -699,8 +724,9 @@ void EmitMeshEntryPoint(EmitterState& state) {
 	}
 	state.builder.AddFunction(spv::OpSetMeshOutputsEXT, vertices,
 	                          primitives); // OpSetMeshOutputsEXT
-	for (uint32_t half = 0; half < state.lane_count; half++) {
-		state.lane_half      = half;
+	for (uint32_t slot = 0; slot < state.lane_count * state.mesh_passes; ++slot) {
+		SelectMeshPass(state,slot/state.lane_count);
+		state.lane_half      = slot%state.lane_count;
 		const auto index     = EmitLocalInvocationIndex(state);
 		const auto is_vertex = state.builder.AllocateId();
 		state.builder.AddFunction(spv::OpULessThan, TypeBool(state), is_vertex, index, vertices);
@@ -712,7 +738,7 @@ void EmitMeshEntryPoint(EmitterState& state) {
 				const auto type  = MeshOutputType(state, output.kind);
 				const auto value =
 				    MeshLoad(state, output.mesh_data_variable, spv::StorageClassPrivate, type,
-				             ConstantU32(state, half));
+				             ConstantU32(state, slot));
 				uint32_t pointer;
 				if (output.kind == IR::StageOutputKind::ClipDistance ||
 				    output.kind == IR::StageOutputKind::CullDistance) {
@@ -731,7 +757,7 @@ void EmitMeshEntryPoint(EmitterState& state) {
 		                          primitives);
 		EmitIfCondition(state, is_primitive, [&] {
 			const auto packed = MeshLoad(state, state.mesh_primitive_data, spv::StorageClassPrivate,
-			                             TypeU32(state), ConstantU32(state, half));
+			                             TypeU32(state), ConstantU32(state, slot));
 			uint32_t   vertex[3] {};
 			for (uint32_t component = 0; component < 3; component++) {
 				vertex[component] = state.builder.AllocateId();
