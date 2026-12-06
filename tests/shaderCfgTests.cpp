@@ -11908,6 +11908,65 @@ void TestFusedShaderHandoffPreservesRegisters() {
 #endif
 }
 
+// Validate the real SPIR-V, not only the batch arithmetic. A value computed
+// before the workgroup barrier must survive each pass independently.
+void TestMeshPassesAcrossBarrier() {
+  using ShaderRecompiler::IR::PushData;
+  const uint32_t code[] = {
+      EncodeSMovB32(12, 255), 0x1003u,
+      EncodeSMovB32(124, 12), EncodeSopp(0x10, 9),
+      EncodeVop1(0x06, 1, 256 + 5), EncodeSopp(0x0a),
+      EncodeVop1(0x01, 0, 128),
+      EncodeExp0(0x0c, 0xf, false), EncodeExp1(1, 1, 1, 1),
+      EncodeExp0(0x14, 0x1), EncodeExp1(0, 0, 0, 0), EncodeSopp(0x01),
+  };
+  ShaderVertexInputInfo input{};
+  auto& mesh = input.mesh;
+  mesh.input_primitive = uint32_t(Prospero::PrimitiveType::kPointList);
+  mesh.wave_size = 32;
+  mesh.host_subgroup_size = 32;
+  mesh.threads_num[0] = 256;
+  mesh.threads_num[1] = mesh.threads_num[2] = 1;
+  mesh.lds_size_dwords = 128;
+  mesh.primitives_per_group = mesh.vertices_per_group = 1;
+  mesh.max_vertices = 128;
+  mesh.max_primitives = 256;
+  mesh.passes = 2;
+  std::array<uint32_t, 14> user_data{};
+  ShaderRecompiler::CompileOptions options{};
+  options.stage = ShaderType::Mesh;
+  options.wave_size = 32;
+  options.input_info.vertex = &input;
+  options.user_data = user_data;
+  for (const uint32_t wave : {32u, 64u}) {
+    mesh.wave_size = wave;
+    options.wave_size = wave;
+    const auto result = RecompileForTest(code, options, nullptr, nullptr,
+                                         PushData::MeshDrawDwordCount);
+    Check(!result.spirv.empty(), "uniform mesh barrier unexpectedly refused");
+    CheckSpirvBinaryValidates(result.spirv);
+    const auto source = DisassembleSpirvBinary(result.spirv);
+    Check(source.find(wave == 32 ? "LocalSize 128 1 1" : "LocalSize 64 1 1") !=
+              std::string::npos, "wrong physical mesh local size");
+    size_t calls = 0;
+    for (size_t pos = 0; (pos = source.find("OpFunctionCall %void", pos)) !=
+                             std::string::npos; ++pos) ++calls;
+    Check(calls == 4, "all passes must execute each barrier segment");
+  }
+  const uint32_t nested[] = {
+      EncodeSMovB32(12, 255), 0x1003u,
+      EncodeSMovB32(124, 12), EncodeSopp(0x10, 9),
+      EncodeSopc(0x06, 0, 128), EncodeSopp(0x05, 1), EncodeSopp(0x0a),
+      EncodeVop1(0x01, 0, 128),
+      EncodeExp0(0x0c, 0xf, false), EncodeExp1(0, 0, 0, 0),
+      EncodeExp0(0x14, 0x1), EncodeExp1(0, 0, 0, 0), EncodeSopp(0x01),
+  };
+  mesh.wave_size = options.wave_size = 32;
+  const auto rejected = RecompileForTest(nested, options, nullptr, nullptr,
+                                         PushData::MeshDrawDwordCount);
+  Check(rejected.spirv.empty(), "mesh barrier bypass must refuse multipass");
+}
+
 void TestMeshExportStorage() {
   using ShaderRecompiler::IR::PushData;
   const uint32_t front[] = {
@@ -18447,6 +18506,7 @@ int main() {
   TestMemoryFedScalarLeafCall();
   TestFusedShaderHandoffPreservesRegisters();
   TestMeshExportStorage();
+  TestMeshPassesAcrossBarrier();
   TestEmulatedMeshCompute();
   TestMergedShaderUserDataSnapshot();
   TestMeshInputAssembly();

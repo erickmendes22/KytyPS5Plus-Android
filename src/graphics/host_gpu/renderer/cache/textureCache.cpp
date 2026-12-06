@@ -2036,9 +2036,23 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
             return;
         }
     }
+    // A certified exact buffer version need not adopt a conflicting image.
+    // Publish zero (not expanded keys) before the original partial-image
+    // clear, so even a refresh during ClearImage sees the legacy contents.
+    vk::ClearColorValue zero_color{};
+    const bool certified_publication=gpu_metadata_dirty && count<=32 &&
+        desc.type!=BindingType::VideoOut && !volume_texture &&
+        DecodeColorClear(desc,0,zero_color) &&
+        m_buffer_cache.TryExpandCertifiedColorZero(read_address,read_bytes,false);
+    if(certified_publication) {
+        static thread_local uint64_t hits=0;
+        const auto n=++hits;
+        if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+            "[UFC6_COLOR_ZERO_PUBLICATION] count={} bytes={} slices={}\\n",n,read_bytes,count));
+    }
     // Unproved slices keep the previous complete readback/alias path.
     if(ufc && desc.type!=BindingType::VideoOut && !volume_texture &&
-       view.level_count==1 && slice_size/4<=(1u<<20) && gpu_metadata_dirty &&
+       view.level_count==1 && slice_size/4<=(1u<<20) && gpu_metadata_dirty && !certified_publication &&
        m_buffer_cache.CanResolveGpuColorMetadata()) {
         const char* refusal=nullptr;
         constexpr auto codes=GpuColorMetadataPolicy::Codes;
@@ -2155,7 +2169,7 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
     // code needs one byte; nonuniform keys need a differing byte and index;
     // uniform keys are represented by the exact entire run. No extra readback.
     static thread_local uint64_t fallback_serial=0;
-    const auto serial=ufc && gpu_metadata_dirty && UfcPerf::Enabled()?++fallback_serial:0;
+    const auto serial=ufc && gpu_metadata_dirty && !certified_publication && UfcPerf::Enabled()?++fallback_serial:0;
     const bool capture=serial && (serial<=4 || serial%256==0) && count<=32 &&
         slice_size<=65536 && m_buffer_cache.CanResolveGpuColorMetadata();
     std::vector<nlohmann::json> observations;
@@ -2172,7 +2186,7 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
     const auto wait_begin=capture?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
 	// Finish native metadata writes before reading backing bytes. This can submit the scheduler,
 	// so discovery runs before final draw uploads and never holds the texture lock across it.
-	if (ufc ? gpu_metadata_dirty : m_buffer_cache.IsRegionGpuModified(read_address, read_bytes)) {
+	if (ufc ? (gpu_metadata_dirty && !certified_publication) : m_buffer_cache.IsRegionGpuModified(read_address, read_bytes)) {
 		const Common::PerfStats::ScopedWaitSite site(Common::PerfStats::Wait::SemMetadata);
 		m_buffer_cache.ReadMemory(read_address, read_bytes, false);
 	}

@@ -2720,7 +2720,7 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		// Compilation/validation refused the exact native variant. Do not
 		// skip geometry permanently. Rebuild the entire graphics ABI.
 		auto& mesh_input=vertex_info[0];
-		LogMeshPathChoice(vertex_params[0].hash,pixel_params.hash,true,"native multipass refused");
+		LogMeshPathChoice(vertex_params[0].hash,pixel_active ? pixel_params.hash : 0,true,"native multipass refused");
 		mesh_input.stage={};mesh_input.mesh.emulated=true;
 		if(!mesh_input.mesh.fast_launch)mesh_input.indirect=indirect;
 		mesh_input.mesh.merge=!m_graphics.bindless_enabled && MeshMergeApplies(mesh_input);

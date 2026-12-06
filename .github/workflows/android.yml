@@ -406,6 +406,10 @@ jobs:
             demons_counter_image_policy_test
             exact_memo_admission_test
             exact_memo_key_test
+            mesh_priority_policy_test
+            mesh_multipass_policy_test
+            measured_closed_reader_test
+            measured_metadata_producer_test
           )
           for test in "${tests[@]}"; do
             g++ -std=c++20 -Wall -Wextra -Werror -Isrc "tests/manual/${test}.cpp" -o "/tmp/${test}"

@@ -1262,9 +1262,10 @@ void BufferCache::RecordComputeColorZero(uint64_t guest,uint64_t bytes,vk::Buffe
 }
 
 // Match legacy buffer-only read/expansion without reading the proven zero
-// version back. Whole tracking pages are replaced; competing images are
-// neither refreshed nor adopted.
-bool BufferCache::TryExpandCertifiedColorZero(uint64_t guest,uint64_t bytes) {
+// version back. Whole tracking pages are published; competing images are
+// neither refreshed nor adopted. For partial-image clears, publish the exact
+// zero version first and let the legacy image clear/expansion order stand.
+bool BufferCache::TryExpandCertifiedColorZero(uint64_t guest,uint64_t bytes,bool expand) {
     uint64_t address=0;
     if(!CanResolveGpuColorMetadata() ||
        !Kernel::AddressFold::FoldSpan(guest,bytes,&address) ||
@@ -1273,7 +1274,8 @@ bool BufferCache::TryExpandCertifiedColorZero(uint64_t guest,uint64_t bytes) {
     uint8_t code=0;
     if(!TryKnownColorMetadataByte(address,bytes,code,true) || code!=0)return false;
     static const auto expanded=[] {std::array<uint8_t,65536> out{};out.fill(0xff);return out;}();
-    if(!LibKernel::Memory::TryWriteBacking(address,expanded.data(),bytes))return false;
+    static const std::array<uint8_t,65536> zeros{};
+    if(!LibKernel::Memory::TryWriteBacking(address,expand?expanded.data():zeros.data(),bytes))return false;
     {
         const std::unique_lock lock(m_gpu_modified_mutex);
         m_gpu_modified_ranges.Subtract(address,bytes);
@@ -1282,8 +1284,14 @@ bool BufferCache::TryExpandCertifiedColorZero(uint64_t guest,uint64_t bytes) {
         m_exact_producer_reads.Invalidate(address,bytes);
         if(m_native_input_proofs.Active())m_native_input_proofs.InvalidateWords(address,bytes);
     }
-    m_memory_tracker.TakeGpuPagesForCpu(address,bytes);
-    m_memory_tracker.QueueBdaSync(address,bytes);
+    if(expand) {
+        m_memory_tracker.TakeGpuPagesForCpu(address,bytes);
+        m_memory_tracker.QueueBdaSync(address,bytes);
+    } else {
+        // Match the original synchronous readback: the native and CPU bytes
+        // agree, so no CPU dirty claim or image invalidation is required yet.
+        m_memory_tracker.UnmarkRegionAsGpuModified(address,bytes);
+    }
     WalkFan::NoteBackingWrite(address,bytes);
     return true;
 }

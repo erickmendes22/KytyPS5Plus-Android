@@ -29,7 +29,7 @@ static_assert(std::is_trivially_copyable_v<ShaderComputeInputInfo>);
 
 constexpr char     FileMagic[8]   = {'K', 'Y', 'S', 'H', 'D', 'C', 'C', '1'};
 constexpr uint32_t RecordMagic    = 0x52534b59u; // "YKSR"
-constexpr uint32_t FormatVersion  = 1;
+constexpr uint32_t FormatVersion  = 2; // mesh input layout includes passes
 constexpr uint32_t MaxCodeWords   = 1u << 20u;
 constexpr size_t   HeaderBytes    = sizeof(FileMagic) + sizeof(uint64_t);
 constexpr size_t   RecordHeadSize = sizeof(uint32_t) * 2 + sizeof(uint64_t);
