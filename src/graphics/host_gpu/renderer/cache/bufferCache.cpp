@@ -345,6 +345,28 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 	// Use the actual existing copy list, not the faulting byte as a proxy for
 	// the page's GPU contents. No new submission, wait or GPU readback.
 	if constexpr (!async) {
+        // Astro read-fault attribution: observe the existing authoritative copy
+        // list, not just the address of the protected byte. No additional GPU
+        // work, wait, readback, page release or ownership transition.
+        if(UfcPerf::AstroEnabled() &&
+           Common::PerfStats::CurrentWaitSite()==Common::PerfStats::Wait::SemReadFault) {
+            static std::atomic<uint64_t> events{};
+            const auto n=events.fetch_add(1,std::memory_order_relaxed);
+            if(n<32 || n%128==0) {
+                std::string ranges;
+                uint64_t dirty_bytes=0;
+                for(size_t i=0;i<copies.size();++i) {
+                    const auto begin=buffer_address+copies[i].srcOffset;
+                    dirty_bytes+=copies[i].size;
+                    if(i<8)ranges+=fmt::format("{}{:x}+{:x}@{}",i?",":"",begin,
+                        copies[i].size,WriterTick(begin,begin+copies[i].size));
+                }
+                Log::WriteToConsoleAndLog(fmt::format(
+                    "[ASTRO_READ_FAULT_WITNESS] event={} reader=0x{:x} fault=0x{:x} requested={} owner=0x{:x} tick={} known={} dirty_bytes={} spans={} truncated={} ranges={}\n",
+                    n,m_readback_reader,vaddr,size,buffer_address,m_scheduler.CurrentTick(),
+                    m_scheduler.GetMasterSemaphore().KnownGpuTick(),dirty_bytes,copies.size(),copies.size()>8,ranges));
+            }
+        }
 		if(witness.sequence) {
 			static uint32_t emitted=0;
 			if(emitted<128) {

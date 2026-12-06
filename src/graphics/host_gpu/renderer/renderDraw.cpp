@@ -6498,7 +6498,16 @@ static const char* IndirectDrawUnsupported(const CommandBuffer& buffer, const In
 	return nullptr;
 }
 
-static void LogIndirectFallback(const char* reason) {
+static void LogIndirectFallback(const char* reason,const IndirectDrawArgs& args,
+                                uint64_t submit,uint64_t tick) {
+    if(UfcPerf::AstroEnabled()) {
+        static std::atomic<uint64_t> events{};
+        const auto n=events.fetch_add(1,std::memory_order_relaxed);
+        if(n<32 || n%128==0)Log::WriteToConsoleAndLog(fmt::format(
+            "[ASTRO_INDIRECT_FALLBACK] stage=renderer event={} reason=\"{}\" opcode=0x{:x} submit={} tick={} args=0x{:x} count_addr=0x{:x} stride={} max={} indexed={}\n",
+            n,reason,Common::PerfStats::CurrentPm4Opcode(),submit,tick,args.args_addr,args.count_addr,
+            args.stride,args.max_count,args.indexed));
+    }
 	static std::mutex                      mutex;
 	static std::vector<const char*>        logged;
 	std::lock_guard                        lock(mutex);
@@ -6521,7 +6530,7 @@ bool RenderExecutor::DrawIndirect(uint64_t submit_id, CommandBuffer& buffer,
         DemonsIndirectWitness::NoteFallback(args.args_addr, reason,
             DemonsPrelightTrace::command_seq, submit_id,
             m_context.GetCommandScheduler().CurrentTick());
-		LogIndirectFallback(reason);
+		LogIndirectFallback(reason,args,submit_id,m_context.GetCommandScheduler().CurrentTick());
 		return false;
 	}
 	m_context.GetCommandScheduler().PopDrawOperations();
@@ -6582,7 +6591,7 @@ bool RenderExecutor::DrawIndirect(uint64_t submit_id, CommandBuffer& buffer,
             DemonsPrelightTrace::command_seq, submit_id,
             m_context.GetCommandScheduler().CurrentTick());
 		ResetBindings();
-		LogIndirectFallback(stage_reason);
+		LogIndirectFallback(stage_reason,args,submit_id,m_context.GetCommandScheduler().CurrentTick());
 		return false;
 	}
 	LogDrawStateIfNeeded(buffer, draw, state, args.index_type_and_size,

@@ -13,6 +13,8 @@
 #include "graphics/guest_gpu/pm4.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
+#include "graphics/host_gpu/renderer/ufcPerf.h"
+#include <fmt/format.h>
 
 #include <algorithm>
 #include <atomic>
@@ -38,11 +40,17 @@ bool ToVertexSgpr(uint32_t location, int8_t& sgpr) {
 	return true;
 }
 
-void LogUnsupportedPacket(const char* reason) {
+void LogUnsupportedPacket(const char* reason,const IndirectDrawArgs& args,
+                          uint64_t submit,uint64_t tick) {
 	static std::atomic<uint32_t> log_count {0};
-	if (log_count.fetch_add(1, std::memory_order_relaxed) < 16) {
+    const auto n=log_count.fetch_add(1,std::memory_order_relaxed);
+	if (n < 16) {
 		LOGF("GPU indirect draw: CPU path for %s\n", reason);
 	}
+    if(UfcPerf::AstroEnabled() && (n<32 || n%128==0))Log::WriteToConsoleAndLog(fmt::format(
+        "[ASTRO_INDIRECT_FALLBACK] stage=packet event={} reason=\"{}\" opcode=0x{:x} submit={} tick={} args=0x{:x} count_addr=0x{:x} stride={} max={} indexed={}\n",
+        n,reason,Common::PerfStats::CurrentPm4Opcode(),submit,tick,args.args_addr,args.count_addr,
+        args.stride,args.max_count,args.indexed));
 }
 
 } // namespace
@@ -61,7 +69,7 @@ bool CommandProcessor::TryDrawIndirectOnGpu(uint32_t data_offset, uint32_t max_c
 	args.count_addr = reinterpret_cast<uint64_t>(count_addr);
 	args.indexed    = indexed;
 	if ((args.args_addr & 3u) != 0 || (stride_in_bytes & 3u) != 0 || (args.count_addr & 3u) != 0) {
-		LogUnsupportedPacket("unaligned records");
+		LogUnsupportedPacket("unaligned records",args,m_submit_id,GetScheduler().CurrentTick());
 		return false;
 	}
 	static_assert(IndirectDrawPacketPolicy::NoRegister == Pm4::SH_NOP);
@@ -69,17 +77,18 @@ bool CommandProcessor::TryDrawIndirectOnGpu(uint32_t data_offset, uint32_t max_c
 		// Current GPU prologue handles vertex/instance bases, not an arbitrary
 		// first-index or subdraw-index user SGPR. Preserve guest semantics.
 		LogUnsupportedPacket(registers.draw_index != Pm4::SH_NOP ?
-		    "a subdraw-index user SGPR" : "a first-index user SGPR");
+		    "a subdraw-index user SGPR" : "a first-index user SGPR",args,m_submit_id,GetScheduler().CurrentTick());
 		return false;
 	}
 	args.sgprs.enabled = true;
 	if (!ToVertexSgpr(registers.vertex_offset, args.sgprs.vertex_sgpr) ||
 	    !ToVertexSgpr(registers.instance_offset, args.sgprs.instance_sgpr)) {
-		LogUnsupportedPacket("offsets outside the vertex user data");
+		LogUnsupportedPacket("offsets outside the vertex user data",args,m_submit_id,GetScheduler().CurrentTick());
 		return false;
 	}
 	auto& executor = m_renderer.GetRenderExecutor();
 	if (Config::GpuIndirectPredictsEmpty() && executor.IndirectDrawLikelyEmpty(args.args_addr)) {
+        if(UfcPerf::AstroEnabled())LogUnsupportedPacket("predicted empty",args,m_submit_id,GetScheduler().CurrentTick());
 		Common::PerfStats::Count(Common::PerfStats::Counter::IndirectDrawsCpuEmpty);
 		return false;
 	}
@@ -110,6 +119,14 @@ uint32_t CommandProcessor::NumInstances() {
 	if (m_pending_instances.records != 0) {
 		const auto pending  = m_pending_instances;
 		m_pending_instances = {};
+        if(UfcPerf::AstroEnabled()) {
+            static std::atomic<uint64_t> events{};
+            const auto n=events.fetch_add(1,std::memory_order_relaxed);
+            if(n<32 || n%128==0)Log::WriteToConsoleAndLog(fmt::format(
+                "[ASTRO_INDIRECT_NUM_INSTANCES] event={} opcode=0x{:x} submit={} tick={} args=0x{:x} count_addr=0x{:x} stride={} max={}\n",
+                n,Common::PerfStats::CurrentPm4Opcode(),m_submit_id,GetScheduler().CurrentTick(),
+                pending.records,reinterpret_cast<uint64_t>(pending.count_addr),pending.stride,pending.max_count));
+        }
 		uint32_t count      = pending.max_count;
 		if (pending.count_addr != nullptr) {
 			count = std::min(DemonsCausalMatrix::Mode()==DemonsCausalMatrix::CpCoherent ?
