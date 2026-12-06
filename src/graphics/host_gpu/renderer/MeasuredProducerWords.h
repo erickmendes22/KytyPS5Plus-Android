@@ -1,4 +1,5 @@
 #pragma once
+#include "common/post1010Patches.h"
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -59,7 +60,7 @@ struct Hints {
 };
 inline thread_local Hints live;
 inline auto& Targets() { return live.targets; }
-inline bool ShapeKnown(uint64_t base,uint32_t words) { return live.ShapeKnown(base,words); }
+inline bool ShapeKnown(uint64_t base,uint32_t words) { return Common::Post1010::Ds16() && live.ShapeKnown(base,words); }
 struct Record {uint64_t writer=0, backing=0, mapping=0,address=0; uint32_t value=0;};
 struct Table {
     std::array<Record,Consumers.size()> entries{};

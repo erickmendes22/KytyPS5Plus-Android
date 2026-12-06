@@ -52,6 +52,7 @@ class GameSettingsDialog(
     fun show(game: GameEntry) {
         val titleId = presets.titleIdFor(game)
         val isDs = game.titleId.equals("PPSA01341", ignoreCase = true)
+        val isUfc = game.titleId.equals("PPSA23566", ignoreCase = true)
         val nativeResolution = GameResolutionPolicy.usesOwnInternalResolution(game.titleId)
         val current = settings.gameSettings(game.path).forTitle(game.titleId)
         val resolution = spinner(listOf("Global (" + settings.resolution.label + ")") + Resolution.entries.map { it.label })
@@ -89,6 +90,12 @@ class GameSettingsDialog(
         val remainingShadows = patch("Desativar sombras restantes (cascata, contato e AO)", current.dsNoRemainingShadows)
         val tessellationDistance = patch("Tesselação: reduzir detalhes distantes (experimental)", current.dsTessellationDistance)
         val skipHotVolume = patch("Experimental: omitir shader 0x15 b358b440", current.dsSkipHotVolume)
+        val dsExact16 = patch("SRT 0x16: certificado exato de palavras", current.dsExact16)
+        val dsProducerPrefilter = patch("PM4: rejeitar produtores inelegíveis cedo", current.dsProducerPrefilter)
+        val ufcClean63 = patch("PM4 0x63: leitura coerente em bloco", current.ufcClean63)
+        val post1010LazySrt = patch("SRT: criar avaliador estrito somente quando necessário", current.post1010LazySrt)
+        val post1010LazyDraw = patch("PM4: evitar alocações de diagnóstico inativas", current.post1010LazyDraw)
+        val ufcColdMemo = patch("SRT: reduzir tentativas de memo sem acertos", current.ufcColdMemo)
         val env = EditText(activity).apply {
             setText(EnvVars.format(current.envVars))
             hint = "TU_DEBUG=sysmem"
@@ -192,6 +199,16 @@ class GameSettingsDialog(
                 addView(label("Omitir shader 0x15 pode deixar iluminação volumétrica incorreta ou dados antigos. Desligado por padrão; use apenas para teste.",secondary=true))
                 addView(label("A água pode perder detalhes ou superfície visível; Reflexos e sombras restantes têm controles independentes. IBL difusa/GI e névoa atmosférica preservadas.",secondary=true))
             }
+            if(isDs || isUfc) {
+                addView(label("Patches opcionais de desempenho pós-#1010",bold=true))
+                addView(label("Desligados por padrão. Teste um por vez; não são ganhos de FPS comprovados.",secondary=true))
+                if(isDs) addView(dsExact16)
+                if(isDs) addView(dsProducerPrefilter)
+                if(isUfc) addView(ufcClean63)
+                if(isDs || isUfc) addView(post1010LazySrt)
+                if(isDs || isUfc) addView(post1010LazyDraw)
+                if(isUfc) addView(ufcColdMemo)
+            }
             if(presetSwitches.isNotEmpty()) {
                 addView(label("Patches disponíveis",bold=true))
                 presetSwitches.forEach { (preset,toggle) ->
@@ -292,6 +309,12 @@ class GameSettingsDialog(
                     dsNoRemainingShadows = isDs && remainingShadows.isChecked,
                     dsTessellationDistance = isDs && tessellationDistance.isChecked,
                     dsSkipHotVolume = isDs && skipHotVolume.isChecked,
+                    dsExact16 = (isDs) && dsExact16.isChecked,
+                    dsProducerPrefilter = (isDs) && dsProducerPrefilter.isChecked,
+                    ufcClean63 = (isUfc) && ufcClean63.isChecked,
+                    post1010LazySrt = (isDs || isUfc) && post1010LazySrt.isChecked,
+                    post1010LazyDraw = (isDs || isUfc) && post1010LazyDraw.isChecked,
+                    ufcColdMemo = (isUfc) && ufcColdMemo.isChecked,
                 ).forTitle(game.titleId)
                 settings.setGameSettings(game.path, updated)
                 if (titleId != null && presetSwitches.isNotEmpty()) {

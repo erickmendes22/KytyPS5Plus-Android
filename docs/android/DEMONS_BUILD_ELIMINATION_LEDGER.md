@@ -1,5 +1,12 @@
 # Demon's Souls — registro de eliminação causal por build
 
+## #1010 control restored — independent post-1010 patches (2026-12-06)
+
+User requires #1010 (5e7b123) as the executable control with every new intervention OFF, including locally promising changes. No workflow/signing changes or force push. Original measured control logs 20261206-142906 (UFC) and 20261206-144906 (DS), candidate logs 20261206-181622 and 181902. Matched workload bands after 60s: UFC 1332 equivalent flips, CPU ms per 1000 commands 10.0402 -> 10.2449; DS 900, 22.8204 -> 23.5614. UFC metadata wait 0.0068 -> 1.4036 ms/flip; DS 0x16 download 6.4639 -> 6.1666 ms/flip. These are aggregate workload comparisons, not identical-operation visual replays. Discard post-1010 direct SGPR 0x76, broad operand replay, additional ordinary mapping lookup, and always-on CPU attribution. UFC emitter spot patch removed from catalog, signature validation and saved selections.
+
+Independent opt-ins: DS 0x16 certificate only for observed small producer shapes and exact writer/mapping; DS early invalid-shape rejection except explicit witness and target-address traces; UFC 0x63 exact coherent snapshot with fallback; DS/UFC lazy clean context (only where ordinary walker cannot consume it); DS/UFC lazy draw diagnostic containers (restore types when emitted); UFC longer retry interval for zero-hit local exact memo windows, preserving hit windows. All switches initially false, title-scoped; gameplay effects and any net gain remain unverified. Local policy checks exercise 4692 cases; native CI will run the expanded existing policy suite and launcher unit tests. No new visual causal edge eliminated. Existing V4 visual witness remains open; this build concerns performance/control isolation, not an invented rendering proof. Next comparison: identical saved game, settings and driver, control first then one patch at a time, work-normalized PM4 CPU, SRT stages, all waits and frame time. Preserve exact semantics and reject any path moving cost elsewhere. 
+
+
 
 ## 2026-12-05 — #984 candidate: rollback ineffective #983 paths, sticky negative SRT ownership
 

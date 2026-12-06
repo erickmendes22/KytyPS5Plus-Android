@@ -1083,51 +1083,6 @@ void CompileSrtArithmeticProgram(ResourcePlan& program) {
 	CompileSrtProgram(program, true);
 }
 
-// Cache only resolved IR operands in the immutable, owned resource plan.
-// Every materialization still uses the original evaluator, memo generation,
-// callbacks, control-flow and guest values. No read is issued here.
-void CompileSrtOperandReplay(ResourcePlan& program) {
-    using R=SrtOperandReplay;
-    auto& replay=program.srt_operand_replay;
-    replay.recipes.clear();
-    if(!program.evaluation_value_count || program.evaluation_value_count>R::MaxSlots ||
-       program.value_storage.size()>R::MaxSlots)return;
-    std::unordered_map<const Inst*,uint32_t> owned;
-    for(const auto& inst:program.value_storage) {
-        const auto slot=inst.EvaluationIndex(program.evaluation_value_count);
-        if(slot>=R::MaxSlots)return;
-        owned.emplace(&inst,slot);
-    }
-    if(program.evaluation_value_count>R::MaxSlots)return;
-    replay.recipes.resize(program.evaluation_value_count);
-    for(const auto& inst:program.value_storage) {
-        auto& recipe=replay.recipes[owned.at(&inst)];
-        if(inst.GetOpcode()==ValueOpcode::GetUserData && inst.NumArgs()==1 &&
-           inst.Arg(0).GetType()==Type::ScalarReg)
-            recipe.user_reg=RegIndex(inst.Arg(0).ScalarRegister());
-        for(size_t i=0;i<std::min<size_t>(inst.NumArgs(),recipe.operands.size());++i) {
-            const auto v=inst.Arg(i).Resolve();
-            auto& op=recipe.operands[i];
-            if(v.IsImmediate()) {
-                switch(v.GetType()) {
-                case Type::U1: op.bits=v.U1();break;
-                case Type::U8: op.bits=v.U8();break;
-                case Type::U16: op.bits=v.U16();break;
-                case Type::U32: op.bits=v.U32();break;
-                case Type::U64: op.bits=v.U64();break;
-                case Type::F32: op.bits=std::bit_cast<uint32_t>(v.F32Value());break;
-                default: continue;
-                }
-                op.slot=R::Immediate;
-            } else if(const auto* child=v.TryInstruction()) {
-                if(const auto found=owned.find(child);found!=owned.end()) {
-                    op.inst=child;op.slot=found->second;
-                }
-            }
-        }
-    }
-}
-
 ResourcePlan::DirectAddressRead DecodeDirectSrtRead(const ResourcePlan& program, const Inst* inst) {
 	if (!inst || inst->GetOpcode() != ValueOpcode::LoadAddressU32 ||
 	    inst->NumArgs() < 2 || !IsRawRead(program, *inst)) return {};
@@ -2114,41 +2069,11 @@ bool SrtWalker::EvaluateInstWithOperands(const Inst& inst, uint64_t& result, Rea
 	return false;
 }
 
-bool SrtWalker::EvaluatePreparedInstruction(const Inst* inst,uint32_t index,uint64_t& result) {
-    return EvaluateSlot(index,result,[&](uint64_t& out) {
-        const auto arithmetic=m_arithmetic!=nullptr && *m_arithmetic_budget<SrtArithmeticProgram::MaxReentry
-            ? m_arithmetic->Root(index):SrtArithmeticProgram::NoNode;
-        return arithmetic!=SrtArithmeticProgram::NoNode ? EvaluateArithmetic(arithmetic,out):EvaluateInst(*inst,out);
-    });
-}
-
 bool SrtWalker::EvaluateInst(const Inst& inst, uint64_t& result) {
-    namespace Perf=::Libs::Graphics::UfcPerf;
-    Perf::NoteFastPath(Perf::FastPath::SrtGeneric);
-    // Active EXEC masks use the original value-sensitive path.
-    if(m_runtime.fast_srt_operands && m_active_mask.IsEmpty() && !m_program.srt_operand_replay.recipes.empty()) {
-        using R=SrtOperandReplay;
-        const auto* recipe=m_program.srt_operand_replay.Find(inst.EvaluationIndex(m_program.evaluation_value_count));
-        if(recipe) {
-            if(inst.GetOpcode()==ValueOpcode::GetUserData && recipe->user_reg!=R::Fallback) {
-                const auto reg=recipe->user_reg;
-                if(reg<m_program.user_data_base || reg-m_program.user_data_base>=m_runtime.user_data.size())return false;
-                result=m_runtime.user_data[reg-m_program.user_data_base];
-                NoteUserDataRead(reg-m_program.user_data_base);
-                Perf::NoteFastPath(Perf::FastPath::SrtDecodedOperand);
-                return true;
-            }
-            return EvaluateInstWithOperands(inst,result,[&](size_t index,uint64_t& value) {
-                if(index>=recipe->operands.size())return Arg(inst,index,value);
-                const auto& op=recipe->operands[index];
-                if(op.slot!=R::Fallback)Perf::NoteFastPath(Perf::FastPath::SrtDecodedOperand);
-                return R::Read(op,value,
-                    [&](const Inst* child,uint32_t slot,uint64_t& out){return EvaluatePreparedInstruction(child,slot,out);},
-                    [&](uint64_t& out){return Arg(inst,index,out);});
-            });
-        }
-    }
-    return EvaluateInstWithOperands(inst,result,[&](size_t index,uint64_t& value){return Arg(inst,index,value);});
+	::Libs::Graphics::UfcPerf::NoteFastPath(::Libs::Graphics::UfcPerf::FastPath::SrtGeneric);
+	return EvaluateInstWithOperands(inst, result, [&](size_t index, uint64_t& value) {
+		return Arg(inst, index, value);
+	});
 }
 
 bool SrtWalker::EvaluateArithmetic(uint16_t root, uint64_t& result) {

@@ -196,13 +196,13 @@ struct ReadRecord {
 };
 class ReadTable {
 public:
-    [[nodiscard]] bool Active() const {return m_active!=0 || m_measured.Active();}
+    [[nodiscard]] bool Active() const {return m_active!=0 || (Common::Post1010::Ds16() && m_measured.Active());}
     [[nodiscard]] const MeasuredProducerWords::Record* FindMeasured(uint64_t shader,uint64_t address,uint64_t bytes) const {
         return m_measured.Find(shader,address,bytes);
     }
     void Invalidate(uint64_t address,uint64_t bytes) {
         if(!Active())return;
-        m_measured.Invalidate(address,bytes);
+        if(Common::Post1010::Ds16())m_measured.Invalidate(address,bytes);
         for(auto& r:m_entries)if(r.writer &&
             (!bytes || bytes>UINT64_MAX-address ||
              (address<r.destination.address+r.destination.bytes && r.destination.address<address+bytes))){
@@ -211,7 +211,7 @@ public:
     }
     void RetireMirrors(uint64_t address,uint64_t bytes) {
         if(!Active())return;
-        m_measured.Invalidate(address,bytes);
+        if(Common::Post1010::Ds16())m_measured.Invalidate(address,bytes);
         for(auto& r:m_entries)if(r.writer &&
             (!bytes || bytes>UINT64_MAX-address ||
              (address<r.destination.address+r.destination.bytes && r.destination.address<address+bytes)))

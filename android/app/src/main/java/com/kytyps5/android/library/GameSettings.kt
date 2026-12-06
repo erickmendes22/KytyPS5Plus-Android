@@ -69,6 +69,12 @@ data class GameSettings(
     val demonsSoulsLitePostFx: Boolean = false,
     val demonsSoulsLiteLighting: Boolean = false,
     val demonsSoulsLiteGeometry: Boolean = false,
+    val dsExact16: Boolean = false,
+    val dsProducerPrefilter: Boolean = false,
+    val ufcClean63: Boolean = false,
+    val post1010LazySrt: Boolean = false,
+    val post1010LazyDraw: Boolean = false,
+    val ufcColdMemo: Boolean = false,
     val presentationOverrides: Map<String,String> = emptyMap(),
 ) {
     /** Fixed production profile for PPSA01341, independent of legacy saved switches. */
@@ -122,7 +128,7 @@ data class GameSettings(
         .put("scalarReadback", scalarReadback)
         .put("demonsSouls1080p", demonsSouls1080p)
         .put("dsNoSpotShadows", dsNoSpotShadows)
-        .put("dsNoLocalLightShadows", dsNoLocalLightShadows)
+        .put("post1010DsNoLocalLightShadows", dsNoLocalLightShadows)
         .put("dsNoParticles", dsNoParticles)
         .put("dsCameraDown", dsCameraDown)
         .put("dsNoBloom", dsNoBloom)
@@ -142,6 +148,12 @@ data class GameSettings(
         .put("deferCounterGate", deferCounterGate)
         .put("omitEmptyCompute", omitEmptyCompute)
         .put("srtBatchCompare", srtBatchCompare)
+        .put("dsExact16", dsExact16)
+        .put("dsProducerPrefilter", dsProducerPrefilter)
+        .put("ufcClean63", ufcClean63)
+        .put("post1010LazySrt", post1010LazySrt)
+        .put("post1010LazyDraw", post1010LazyDraw)
+        .put("ufcColdMemo", ufcColdMemo)
         .put("demonsSoulsLitePostFx", demonsSoulsLitePostFx)
         .put("demonsSoulsLiteLighting", demonsSoulsLiteLighting)
         .put("demonsSoulsLiteGeometry", demonsSoulsLiteGeometry)
@@ -254,7 +266,7 @@ data class GameSettings(
                     scalarReadback = obj.optBoolean("scalarReadback", false),
                     demonsSouls1080p = obj.optBoolean("demonsSouls1080p", true),
                     dsNoSpotShadows = obj.optBoolean("dsNoSpotShadows", false),
-                    dsNoLocalLightShadows = obj.optBoolean("dsNoLocalLightShadows", false),
+                    dsNoLocalLightShadows = obj.optBoolean("post1010DsNoLocalLightShadows", false),
                     dsNoParticles = obj.optBoolean("dsNoParticles", false),
                     dsCameraDown = obj.optBoolean("dsCameraDown", false),
                     dsNoBloom = obj.optBoolean("dsNoBloom", false),
@@ -274,6 +286,12 @@ data class GameSettings(
                     deferCounterGate = obj.optBoolean("deferCounterGate", true),
                     omitEmptyCompute = obj.optBoolean("omitEmptyCompute", false),
                     srtBatchCompare = obj.optBoolean("srtBatchCompare", true),
+                    dsExact16 = obj.optBoolean("dsExact16", false),
+                    dsProducerPrefilter = obj.optBoolean("dsProducerPrefilter", false),
+                    ufcClean63 = obj.optBoolean("ufcClean63", false),
+                    post1010LazySrt = obj.optBoolean("post1010LazySrt", false),
+                    post1010LazyDraw = obj.optBoolean("post1010LazyDraw", false),
+                    ufcColdMemo = obj.optBoolean("ufcColdMemo", false),
                     demonsSoulsLitePostFx = obj.optBoolean("demonsSoulsLitePostFx", false),
                     demonsSoulsLiteLighting = obj.optBoolean("demonsSoulsLiteLighting", false),
                     demonsSoulsLiteGeometry = obj.optBoolean("demonsSoulsLiteGeometry", false),

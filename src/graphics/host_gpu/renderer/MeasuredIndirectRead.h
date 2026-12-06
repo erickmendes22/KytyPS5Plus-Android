@@ -92,7 +92,7 @@ public:
     }
     void Remember(uint64_t address,uint64_t bytes,uint64_t tick,uint64_t shader) {
         if (!tick || !shader || (!Relevant(address,bytes) &&
-            !(shader==MeasuredProducerWords::Producer && MeasuredProducerWords::CandidateSize(bytes) && address<=UINT64_MAX-bytes)))return;
+            !(Common::Post1010::Ds16() && shader==MeasuredProducerWords::Producer && MeasuredProducerWords::CandidateSize(bytes) && address<=UINT64_MAX-bytes)))return;
         entries[next++%entries.size()]={address,bytes,tick,shader};
     }
     Candidate Find(uint64_t address,uint64_t bytes,uint64_t tick) const {

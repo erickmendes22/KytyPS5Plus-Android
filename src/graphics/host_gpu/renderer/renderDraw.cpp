@@ -1,3 +1,4 @@
+#include "common/post1010Patches.h"
 #include "graphics/shader/demonsPcRenderParity.h"
 #include "graphics/host_gpu/renderer/demonsPrelightTrace.h"
 #include "graphics/host_gpu/renderer/demonsP8Reference.h"
@@ -2578,7 +2579,6 @@ GpuPipeline::Prefetch RenderExecutor::PrefetchDraw(CommandBuffer& buffer, bool i
 bool RenderExecutor::PrepareDrawRenderState(CommandBuffer& buffer, const DrawCallInfo& draw,
                                             uint32_t            render_target_slice_offset,
 	                                        DrawRenderState& state, bool sample_lookup) {
-	UfcPerf::StageScope stage_scope(UfcPerf::Stage::DrawSetup);
 	const auto& shader_regs       = buffer.GetRegisters().GetShaderRegisters();
 	const auto  color_output_mask = DrawColorOutputMask(buffer.GetRegisters());
 	state.ps_active = buffer.GetShaders().GetPs().ps_regs.data_addr != 0 &&
@@ -3092,7 +3092,6 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
                                          const DrawIndexBufferSource& index_source,
 	                                     bool primitive_restart_enable,
 	                                     const IndirectDrawArgs* indirect) {
-	UfcPerf::StageScope stage_scope(UfcPerf::Stage::DrawRecord);
 	const PipelineProbe::ScopedRecordPhase record_phase;
     using namespace DemonsPrelightTrace;
     const bool root_trace=DemonsPrelightTrace::Enabled();
@@ -3137,7 +3136,8 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
     std::string root_pending_input;
     std::vector<uint8_t> root_pending_binary;
     std::vector<uint32_t> root_index_words;
-    nlohmann::json root_vertex_sources=nlohmann::json::array();
+    const bool lazy_draw_diagnostics = !root_trace && ::Common::Post1010::LazyDraw();
+    nlohmann::json root_vertex_sources=::Common::Post1010::EmptyContainer<nlohmann::json>(lazy_draw_diagnostics,true);
     const int root_phase=root_trace?DemonsPrelightTrace::Phase(root_frame):-1;
     if(root_trace&&command_seq)command_prepared=true;
     if(root_phase>=0&&(root_target!=root_colors.end()||root_depth)){
@@ -3961,7 +3961,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	uint32_t ds_scene_pass = 0;
 	RenderColorInfo ds_scene_target {};
 	DsSceneGridSnapshot ds_scene_before {};
-	nlohmann::json ds_scene_inputs = nlohmann::json::array();
+	nlohmann::json ds_scene_inputs = ::Common::Post1010::EmptyContainer<nlohmann::json>(lazy_draw_diagnostics,true);
 	if (state.ps_active && bindings.pixel && state.ps_input_info.stage.program && state.color_count) {
 		const auto frame = m_context.GetGpu().GetFrameNum();
 		const auto shader = state.ps_input_info.stage.program->shader_hash;
@@ -4310,8 +4310,8 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
     bool ds_vertex_sky_pair=false;
     const char* ds_vertex_status="native_vertex_instrumentation_unavailable";
     DsDepthFullSnapshot ds_vertex_depth_before;
-    nlohmann::json ds_vertex_sources=nlohmann::json::array();
-    nlohmann::json ds_vertex_pixel=nlohmann::json::object();
+    nlohmann::json ds_vertex_sources=::Common::Post1010::EmptyContainer<nlohmann::json>(lazy_draw_diagnostics,true);
+    nlohmann::json ds_vertex_pixel=::Common::Post1010::EmptyContainer<nlohmann::json>(lazy_draw_diagnostics,false);
     struct DsVertexPair {
         int32_t frame=-1;
         int phase=-1;
@@ -5407,8 +5407,8 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
             {"stencil_reference_back",back_ref},{"depth_load_clear",state.depth_info.depth_load_clear_enable},
             {"depth_clear_value",state.depth_info.depth_clear_value},
             {"depth_region",std::move(depth_region)},
-            {"vertex_sources",std::move(ds_vertex_sources)},
-            {"pixel_resources",std::move(ds_vertex_pixel)},
+            {"vertex_sources",std::move(::Common::Post1010::RestoreContainer(ds_vertex_sources,lazy_draw_diagnostics,true))},
+            {"pixel_resources",std::move(::Common::Post1010::RestoreContainer(ds_vertex_pixel,lazy_draw_diagnostics,false))},
             {"srt",snap.flattened_srt},{"user_data",snap.user_data},{"descriptors",std::move(descriptors)},
             {"columns",{"vertex","instance","transform","clip_x","clip_y","clip_z","clip_w","clip_distance",
                 "input_x","input_y","input_z","m00","m01","m02","m03","m10","m11","m12","m13","m20","m21","m22","m23"}},
@@ -5973,7 +5973,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		    {"paired_event", ds_scene_paired},
 		    {"post_transition_candidate", ds_scene_post_transition},
 		    {"before", DsSceneGridJson(ds_scene_before)}, {"after", DsSceneGridJson(after)},
-		    {"changed_cells", changed_cells}, {"inputs", ds_scene_inputs},
+		    {"changed_cells", changed_cells}, {"inputs", ::Common::Post1010::RestoreContainer(ds_scene_inputs,lazy_draw_diagnostics,true)},
 		    {"pixel_shader_data", std::vector<uint32_t>(
 		        bindings.pixel->shader_data.begin(),
 		        bindings.pixel->shader_data.begin() +

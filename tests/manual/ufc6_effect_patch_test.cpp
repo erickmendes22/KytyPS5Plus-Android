@@ -17,22 +17,6 @@ std::vector<Write> Make(unsigned mask) {
     return result;
 }
 int main() {
-    // Independent guest RVAs from the unique off-signature positions in the supplied
-    // SELF (executable PT_LOAD p_vaddr=0, physical base=0x401d0). They are NOT
-    // derived from Sites[].address. Matches() must admit one common source base.
-    constexpr uint64_t common_base=0x3c1d0ull;
-    constexpr std::array<uint64_t,25> rvas{{
-        0x4a272fe,0x4a27cc4,0x4a280d5,0x4a29bd5,0x4a29e0e,0x4a3131c,
-        0x4a31260,0x758e4a2,0x758ef4d,0x3e27899,0x73e90dc,0x7cbd5d3,
-        0x2c40621,0x3e27f92,0x7cbd5fd,0x7a0d535,0x7a0d550,0x7a0d5f2,
-        0x7a0d6f1,0x7a0d711,0x6cc42e8,0x6cc43e0,0x6cc430b,0x6cc43d7,0x21f9081
-    }};
-    static_assert(rvas.size()==Sites.size());
-    for(size_t i=0;i<Sites.size();++i)
-        assert(Sites[i].address==rvas[i]+common_base);
-    auto mixed=Make(EmitterSpot|0x3fu);
-    mixed.back().source_address=0x021f9081ull;
-    assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v4",2,mixed));
     struct Profile { std::string_view version; std::size_t mods; unsigned masks[3]; };
     const Profile profiles[] = {
         {"@ufc6-crowd-signatures-v1",1,{0x0f,0,0}},
@@ -100,10 +84,7 @@ int main() {
             assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v3",groups+1,w));
             for(size_t i=0;i<w.size();++i) {
                 auto missing=w;missing.erase(missing.begin()+i);
-                // Dropping the seventh animation instruction yields the complete
-                // legacy six-write profile, which v3 intentionally also accepts.
-                const bool complete_preparation=crowd==0x7fu && w[i].source_address==Sites[6].address;
-                assert(Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v3",groups,missing)==complete_preparation);
+                assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v3",groups,missing));
                 auto altered=w;altered[i].on[0]^=1;
                 assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v3",groups,altered));
                 cases+=2;
@@ -113,28 +94,5 @@ int main() {
     assert(Validate("PPSA23566","eboot.bin","@ufc6-referee-rig-signatures-v1",1,Make(RefereeRig)));
     assert(Validate("PPSA23566","eboot.bin","@ufc6-sideline-rig-signatures-v1",1,Make(SidelineRig)));
     assert(!Validate("PPSA23566","eboot.bin","@ufc6-referee-rig-signatures-v1",1,Make(SidelineRig)));
-    assert(Validate("PPSA23566","eboot.bin","@ufc6-emitter-spot-signatures-v1",1,Make(EmitterSpot)));
-    assert(!Validate("PPSA23566","eboot.bin","@ufc6-emitter-spot-signatures-v1",1,Make(EmitterSpot|RefereeRig)));
-    assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v4",2,Make(EmitterSpot|0x7fu)));
-    for(unsigned crowd:{0u,0xfu,0x3fu})for(unsigned subset=0;subset<16;++subset) {
-        unsigned mask=EmitterSpot|crowd,groups=crowd?2u:1u;
-        const unsigned bits[]={0x180u,Shadowmaps,RefereeRig,SidelineRig};
-        for(unsigned i=0;i<4;++i)if(subset&(1u<<i)){mask|=bits[i];++groups;}
-        auto w=Make(mask);
-        assert(Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v4",groups,w)==(groups>=2));++cases;
-        assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v3",groups,w));++cases;
-        if(groups<2)continue;
-        for(size_t i=0;i<w.size();++i) {
-            auto missing=w;missing.erase(missing.begin()+i);
-            assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v4",groups,missing));
-            auto altered=w;altered[i].off[0]^=1;
-            assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v4",groups,altered));cases+=2;
-        }
-    }
-    auto light=Make(EmitterSpot);
-    for(auto& w:light)for(bool on:{false,true}) {
-        auto& bytes=on?w.on:w.off;
-        for(auto& byte:bytes){byte^=1;assert(!Validate("PPSA23566","eboot.bin","@ufc6-emitter-spot-signatures-v1",1,light));byte^=1;++cases;}
-    }
     std::printf("UFC6 effect guard: %u cases passed\n",cases);
 }

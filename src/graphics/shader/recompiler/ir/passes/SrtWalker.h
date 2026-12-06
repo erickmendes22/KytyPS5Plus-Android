@@ -116,7 +116,6 @@ struct SrtRuntime {
     bool measured_indirect_runs = false;
     // Immutable arithmetic only: original readers, no clean-memo or run authority.
     bool serial_arithmetic = false;
-    bool fast_srt_operands = false;
 };
 
 // Every input one resource materialization took from outside its plan, in order: guest memory
@@ -239,7 +238,6 @@ bool ValidateRuntimeValue(const ResourcePlan& program, Value value,
 // This does not imply that the host can evaluate the value.
 bool ValidateWaveUniformValue(const ResourcePlan& program, Value value);
 void CompileSrtWalker(ResourcePlan& program);
-void CompileSrtOperandReplay(ResourcePlan& program);
 // Uses the strict reader for values that affect shader specialization.
 SrtRuntime CleanRuntime(SrtRuntime runtime);
 // Reads every value through read_branch_memory (requires it).
@@ -328,7 +326,6 @@ private:
 	bool EvaluateExtract(const Inst& inst, uint64_t& result);
 	bool EvaluateRawRead(const Inst& inst, uint64_t& result);
 	bool EvaluateInst(const Inst& inst, uint64_t& result);
-	bool EvaluatePreparedInstruction(const Inst* inst,uint32_t index,uint64_t& result);
 	template<class ReadOperand>
 	bool EvaluateInstWithOperands(const Inst& inst, uint64_t& result, ReadOperand&& arg);
 	bool EvaluateArithmetic(uint16_t root, uint64_t& result);

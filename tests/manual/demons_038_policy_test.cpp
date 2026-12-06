@@ -1,14 +1,13 @@
+#include "common/post1010Patches.h"
+#include "graphics/host_gpu/renderer/MeasuredProducerWords.h"
+#include "graphics/guest_gpu/command_processor/indirectShRegReadPolicy.h"
+#include <cstring>
+#include <vector>
 #include "common/PerformanceAdmission.h"
 #include "graphics/guest_gpu/command_processor/demons038Policy.h"
 #include <cassert>
 #include <cstdio>
 #include <array>
-#include "graphics/host_gpu/renderer/MeasuredProducerWords.h"
-#include "graphics/guest_gpu/command_processor/indirectShRegReadPolicy.h"
-#include "graphics/host_gpu/renderer/MeasuredIndirectRead.h"
-#include <cstring>
-#include "graphics/guest_gpu/command_processor/directSgprPacket.h"
-#include "graphics/shader/recompiler/ir/passes/SrtOperandReplay.h"
 using namespace Libs::Graphics::Demons038;
 static void TestPerformanceAdmission() {
     using namespace Common::PerformanceAdmission;
@@ -53,41 +52,48 @@ static void TestPerformanceAdmission() {
     assert(p.Attempt());p.Result(true);assert(p.Attempt());
     std::printf("admission cases=%u safe overwrites=%u, DS failed probes=%u skipped=%u\n",cases,admitted,attempts,skipped);
 }
-int main() {
-    TestPerformanceAdmission();
-    {
-        using namespace Libs::Graphics::HW::DirectSgprPacket;
-        uint64_t cases=0,admitted=0;
-        for(uint32_t off=0;off<0x300;++off)for(uint32_t count=0;count<65;++count)
-        for(uint32_t remaining=0;remaining<70;++remaining)for(uint32_t flag:{0u,1u,2u,0x100u}) {
-            constexpr uint32_t bases[]={0xc,0x8c,0x10c,0x240},lengths[]={32,32,32,16};
-            Bank expected=Bank::None;uint32_t slot=0;
-            for(unsigned b=0;b<4;++b)if(!flag&&count&&off>=bases[b]&&off<bases[b]+lengths[b]&&count<=bases[b]+lengths[b]-off&&remaining>=count+2){expected=static_cast<Bank>(b+1);slot=off-bases[b];}
-            const auto actual=Decode(0xc0007600u|(count<<16)|flag,off,remaining);
-            assert(actual.bank==expected);
-            if(expected!=Bank::None){assert(actual.slot==slot&&actual.count==count);++admitted;}
-            else assert(actual.count==0);
-            ++cases;
-        }
-        std::printf("SET_SH_REG decoder: %llu cases, %llu admitted\n",(unsigned long long)cases,(unsigned long long)admitted);
-        using R=Libs::Graphics::ShaderRecompiler::IR::SrtOperandReplay;
-        R recipes;recipes.recipes.resize(2);assert(recipes.Find(2)==nullptr);
-        auto& op=recipes.recipes[0].operands[0];uint64_t value=99;unsigned calls=0;
-        auto slow=[&](uint64_t& out){++calls;out=17;return true;};
-        auto eval=[&](const Libs::Graphics::ShaderRecompiler::IR::Inst* inst,uint32_t slot,uint64_t& out){++calls;assert(inst&&slot==1);out=27;return true;};
-        assert(R::Read(op,value,eval,slow)&&value==17&&calls==1);
-        op.slot=R::Immediate;op.bits=UINT64_MAX;
-        assert(R::Read(op,value,eval,slow)&&value==UINT64_MAX&&calls==1);
-        op.slot=1;op.inst=reinterpret_cast<const Libs::Graphics::ShaderRecompiler::IR::Inst*>(&recipes);
-        assert(R::Read(op,value,eval,slow)&&value==27&&calls==2);
-        auto fail=[&](const Libs::Graphics::ShaderRecompiler::IR::Inst*,uint32_t,uint64_t&){++calls;return false;};
-        assert(!R::Read(op,value,fail,slow)&&calls==3);
-        for(uint64_t n=0;n<100000;++n){
-            op.slot=R::Immediate;op.bits=n*0x9e3779b97f4a7c15ull;
-            assert(R::Read(op,value,eval,slow)&&value==op.bits);
-        }
-        std::puts("SRT decoded operand: 100000 changing values and failure/reader order passed");
+struct ContextCounter {
+    int value;
+    explicit ContextCounter(unsigned& count,int v):value(v){++count;}
+    ContextCounter(const ContextCounter&)=delete;
+};
+struct FakeJson {
+    int type=0;
+    std::vector<int> words;
+    static FakeJson array(){return {1,{}};}
+    static FakeJson object(){return {2,{}};}
+    bool is_null()const{return type==0;}
+    void push_back(int i){if(!type)type=1;assert(type==1);words.push_back(i);}
+    bool operator==(const FakeJson&) const=default;
+};
+static void TestPost1010Policies() {
+    using namespace Common::Post1010;
+    assert(!On(nullptr)&&!On("")&&!On("0")&&!On("10")&&!On("true")&&On("1"));
+    unsigned checks=0;
+    for(unsigned mask=0;mask<32;mask++) {
+        bool lazy=mask&1,capture=mask&2,strict=mask&4,used=mask&8,repeat=mask&16;
+        unsigned count=0;std::optional<ContextCounter> slot;
+        if(EagerClean(lazy,capture,strict))Ensure(slot,count,7);
+        if(used){assert(Ensure(slot,count,7).value==7);if(repeat)assert(Ensure(slot,count,9).value==7);}
+        assert(count==unsigned(!lazy||capture||strict||used));++checks;
     }
+    for(unsigned w=0;w<2000;w++)for(bool m:{false,true}) {
+        assert(RetainProducerShape(w,m)==(m||w==4||w==180||w==796));++checks;
+    }
+    for(unsigned hits=0;hits<=64;hits++)for(bool opt:{false,true})for(bool local:{false,true}) {
+        const auto old=local&&!hits?1024u:128u;
+        assert(ColdCooldown(opt,local,hits,old)==(opt&&local&&!hits?8192u:old));++checks;
+    }
+    for(bool lazy:{false,true})for(bool array:{false,true})for(unsigned n=0;n<100;n++) {
+        auto baseline=EmptyContainer<FakeJson>(false,array),candidate=EmptyContainer<FakeJson>(lazy,array);
+        if(array)for(unsigned j=0;j<n;j++){baseline.push_back(j);candidate.push_back(j);}
+        else if(n){baseline={2,{int(n)}};candidate=baseline;}
+        assert(RestoreContainer(candidate,lazy,array)==baseline);++checks;
+    }
+    std::printf("post1010 policies: %u cases passed\n",checks);
+}
+int main() {
+    TestPost1010Policies();
     {
         using namespace Common::PerformanceAdmission;
         using namespace Libs::Graphics::MeasuredProducerWords;
@@ -142,6 +148,8 @@ int main() {
         for(size_t i=0;i<32;++i)assert(ptr[i]==raw[i]);
         std::printf("Baseline four-byte flip overwrite and measured producer: %u overwrite cases; three two-slot consumers passed\n",cases);
     }
+
+    TestPerformanceAdmission();
     unsigned cases = 0;
     for (unsigned flags = 0; flags < 64; ++flags)
         for (uint32_t count = 0; count <= 12; ++count)

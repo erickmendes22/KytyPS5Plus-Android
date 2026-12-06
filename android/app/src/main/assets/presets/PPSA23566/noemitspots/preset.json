@@ -1,9 +1,0 @@
-{
-  "schemaVersion": 2,
-  "id": "noemitspots",
-  "name": "Desativar refletores dos emissores de efeitos (experimental)",
-  "description": "Usa o caminho nativo desativado de EmitterSpotLightsEnable. Mantém as luzes principais, pontuais e quad separadas. Pode retirar refletores de efeitos coloridos; não desliga toda a iluminação e não garante remover todos os refletores decorativos.",
-  "launch": {
-    "gamePatch": "ufc6_emitter_spots_off.json"
-  }
-}

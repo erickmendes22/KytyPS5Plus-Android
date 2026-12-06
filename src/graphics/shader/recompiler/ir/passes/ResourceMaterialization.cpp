@@ -1,3 +1,4 @@
+#include "common/post1010Patches.h"
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
@@ -1864,16 +1865,8 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 	    std::getenv("KYTY_DS_SRT_EXACT"), std::getenv("KYTY_UFC6_PERF"),
 	    std::getenv("KYTY_UFC6_EXACT_SRT"), std::getenv("KYTY_ASTRO_PERF"),
 	    std::getenv("KYTY_ASTRO_SRT_ARITHMETIC"));
-	if (exact_srt && DemonsCausalMatrix::Mode() == DemonsCausalMatrix::Control) {
-        CompileSrtArithmeticProgram(plan);
-        static const bool decode_operands=[] {
-            const auto* ds=std::getenv("KYTY_DS_PERF");
-            const auto* ufc=std::getenv("KYTY_UFC6_PERF");
-            const auto* option=std::getenv("KYTY_SRT_OPERAND_REPLAY");
-            return ((ds && ds[0]=='1') || (ufc && ufc[0]=='1')) && (!option || option[0]!='0');
-        }();
-        if(decode_operands)CompileSrtOperandReplay(plan);
-    }
+	if (exact_srt && DemonsCausalMatrix::Mode() == DemonsCausalMatrix::Control)
+		CompileSrtArithmeticProgram(plan);
 	return plan;
 }
 
@@ -2005,9 +1998,20 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 	reads = program.source_reads;
 	SrtReadCapture capture {runtime, reads};
 	auto observed = capture_reads ? capture.ObservedRuntime() : runtime;
-	SrtWalker clean(program, scratch, CleanRuntime(observed));
-	SrtWalker walker(program, scratch, observed,
-	                 capture_reads || program.requires_specialization_memory ? &clean : nullptr);
+    // Preserve the strict evaluator and its shared arithmetic stack whenever
+    // the ordinary walk can use it. For standalone, uncaptured materialization
+    // it is needed only by live fill/indirect descriptor evaluation.
+    const bool lazy_clean = !diagnostic && runtime.read_clean_memory &&
+        &scratch == &program.scratch && DemonsCausalMatrix::Mode()==DemonsCausalMatrix::Control &&
+        ::Common::Post1010::LazySrt();
+    const bool needs_clean = capture_reads || program.requires_specialization_memory;
+    std::optional<SrtWalker> clean;
+    const auto strict = [&]() -> SrtWalker& {
+        return ::Common::Post1010::Ensure(clean, program, scratch, CleanRuntime(observed));
+    };
+    if (::Common::Post1010::EagerClean(lazy_clean, capture_reads, program.requires_specialization_memory))
+        (void)strict();
+    SrtWalker walker(program, scratch, observed, needs_clean ? &*clean : nullptr);
 	const ScopedSpecializationSite site("materialize");
 	snapshot.native_srt = diagnostic ? nullptr : walker.CaptureNativeSrt();
 	if (snapshot.native_srt) {
@@ -2041,12 +2045,12 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 		std::array<uint32_t, 4> stored {};
 		bool uniform_fill = words != 0;
 		if (uniform_fill && !fill.pattern_size.IsEmpty())
-			uniform_fill = clean.Evaluate(fill.pattern_size, words) && words >= 1 && words <= 4;
+			uniform_fill = strict().Evaluate(fill.pattern_size, words) && words >= 1 && words <= 4;
 		uint32_t elements = 0;
 		if (uniform_fill && !fill.element_count.IsEmpty())
-			uniform_fill = clean.Evaluate(fill.element_count, elements) && elements != 0;
+			uniform_fill = strict().Evaluate(fill.element_count, elements) && elements != 0;
 		for (uint32_t i = 0; i < words && uniform_fill; ++i)
-			uniform_fill = clean.Evaluate(fill.values[i], stored[i]) && stored[i] == stored[0];
+			uniform_fill = strict().Evaluate(fill.values[i], stored[i]) && stored[i] == stored[0];
 		if (uniform_fill) {
 			snapshot.uniform_fill = fill.fill;
 			snapshot.uniform_fill.value = stored[0];
@@ -2061,7 +2065,7 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 		}
 		if (active.empty() || active[source]) {
 			const ScopedSpecializationSite site(written ? "desc-written" : "desc");
-			return (capture_reads && written ? clean : walker).EvaluateDescriptor(source, value) ||
+			return (capture_reads && written ? strict() : walker).EvaluateDescriptor(source, value) ||
 			    SpecializationFail(fmt::format("descriptor evaluation source={}", source));
 		}
 		value = {};
@@ -2089,7 +2093,7 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 				snapshot.buffers[i] = {.dword_count = 4u};
 				if (active.empty() || active[base.source]) {
 					if (!MaterializeIndirectDescriptor(
-					        program, base.source, i, 4u, 4u, observed, clean, snapshot,
+					        program, base.source, i, 4u, 4u, observed, strict(), snapshot,
 					        snapshot.buffers, specialization.buffers, UINT32_MAX,
 					        [&](DescriptorValue& value) {
 						        return NormalizeIndirectBuffer(
@@ -2182,13 +2186,13 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 			}
 			const auto& indirect = *source->indirect_descriptor;
             if (indirect.bindless) {
-                if (!MaterializeBindlessImage(indirect, i, clean, snapshot, specialization))
+                if (!MaterializeBindlessImage(indirect, i, strict(), snapshot, specialization))
                     return resource_failed("bindless image", i, image.source, snapshot.images.size(), UINT32_MAX);
                 continue;
             }
 			const bool bounded_table = IsBoundedDescriptorTable(program, indirect);
 			if (!MaterializeIndirectDescriptor(
-			        program, image.source, i, 8u, image.r128 ? 4u : 8u, observed, clean, snapshot, snapshot.images,
+			        program, image.source, i, 8u, image.r128 ? 4u : 8u, observed, strict(), snapshot, snapshot.images,
 			        specialization.images, UINT32_MAX, [&](DescriptorValue& value) {
 				        // A broad heap also contains resources for other typed image operations.
 				        if (NullImageDescriptor(value) || !ValidImageDescriptor(value, image.r128) ||
@@ -2324,7 +2328,7 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
 			if (indirect != nullptr && indirect->sources.empty()) {
 				snapshot.samplers[i] = {.dword_count = 4u};
 				if ((active.empty() || active[source]) && !MaterializeIndirectDescriptor(
-				        program, source, i, 4u, 4u, observed, clean, snapshot, snapshot.samplers,
+				        program, source, i, 4u, 4u, observed, strict(), snapshot, snapshot.samplers,
 				        specialization.samplers, ShaderInfo::MaxSamplers,
 				        [](DescriptorValue&) { return true; }))
 					return resource_failed("sampler", i, source, snapshot.samplers.size(), ShaderInfo::MaxSamplers);

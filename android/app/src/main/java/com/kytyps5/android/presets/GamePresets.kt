@@ -56,7 +56,7 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
         internal fun selectedUfcCrowd(ids: Set<String>): Set<String> {
             // #927 confirmed application but no user-observed gain. Retire both
             // effects even for saved selections, retaining the two older cuts.
-            val retained = ids - setOf("nocrowdanim", "nofgflare", "timeline")
+            val retained = ids - setOf("nocrowdanim", "nofgflare", "timeline", "noemitspots")
             return if ("nocrowdanim" in ids || "nocrowdprep" in retained)
                 retained + "nocrowdprep" + "nocrowd" else retained
         }
@@ -77,7 +77,7 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
                     (titleId.equals("PPSA21564", ignoreCase = true) && it.id in retiredAstroPresets) ||
                     (titleId.equals("PPSA24156", ignoreCase = true) && it.id == "native720") ||
                     (titleId.equals("PPSA23566", ignoreCase = true) &&
-                        it.id in setOf("nocrowdanim", "nofgflare", "timeline")) }
+                        it.id in setOf("nocrowdanim", "nofgflare", "timeline", "noemitspots")) }
                 .map { preset ->
                     if (titleId.equals("PPSA21567", ignoreCase = true) && preset.id == "perf720") {
                         preset.copy(

@@ -7,6 +7,32 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class LaunchArgsTest {
+    @Test fun post1010PatchesAreIndependentAndOffByDefault() {
+        val keys = listOf("KYTY_POST1010_DS16", "KYTY_POST1010_DS_PREFILTER", "KYTY_POST1010_UFC63", "KYTY_POST1010_LAZY_SRT", "KYTY_POST1010_LAZY_DRAW", "KYTY_POST1010_COLD_MEMO")
+        for (title in listOf("PPSA01341", "PPSA23566", "PPSA21564")) {
+            val opts = LaunchOptions.resolve(Resolution.HD_720, false, true, GameSettings.DEFAULT, titleId = title)
+            val normal = LaunchArgs.forSettings("/g", title, opts, GameSettings.DEFAULT)
+            for (key in keys) {
+                assertEquals(0, normal.count { it == "$key=1" })
+                assertEquals(if(title=="PPSA21564") 0 else 1, normal.count { it == "$key=0" })
+            }
+            val choices = listOf(GameSettings(dsExact16 = true), GameSettings(dsProducerPrefilter = true), GameSettings(ufcClean63 = true), GameSettings(post1010LazySrt = true), GameSettings(post1010LazyDraw = true), GameSettings(ufcColdMemo = true))
+            for (i in choices.indices) {
+                val selected = choices[i]
+                assertEquals(selected, GameSettings.fromJson(selected.toJson()))
+                val args = LaunchArgs.forSettings("/g", title, opts, selected)
+                val allowed = when(i) {
+                    0,1 -> title=="PPSA01341"
+                    2,5 -> title=="PPSA23566"
+                    else -> title=="PPSA01341" || title=="PPSA23566"
+                }
+                for (j in keys.indices) assertEquals(if(i==j && allowed) 1 else 0,
+                    args.count { it == "${keys[j]}=1" })
+            }
+        }
+        assertEquals(setOf("nocrowd"), com.kytyps5.android.presets.GamePresets.selectedUfcCrowd(setOf("nocrowd", "noemitspots")))
+    }
+
     @Test fun ufcResolutionOverrideIsExplicitAndDoesNotChangeOtherTitles() {
         for (title in listOf("PPSA23566", "ppsa23566")) {
             val defaults = LaunchOptions.resolve(Resolution.HD_720, false, true,

@@ -1,4 +1,5 @@
 #include "common/PerformanceAdmission.h"
+#include "common/post1010Patches.h"
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/host_gpu/renderer/MeasuredIndirectRead.h"
 #include "graphics/guest_gpu/command_processor/astroIndirectReadPolicy.h"
@@ -1459,20 +1460,6 @@ bool UfcExactSrtSerial() {
     return !back || back->Idle();
 }
 
-// The versioned mapping hint is only metadata, guarded by the original shared lock.
-// Ordinary scalar semantics and the exact reader's ownership checks are unchanged.
-static bool UfcSrtLookupHint() {
-    static const bool enabled=[] {
-        const auto* option=std::getenv("KYTY_UFC6_SRT_LOOKUP");
-        return !option || option[0]!='0';
-    }();
-    return enabled;
-}
-bool TryReadUfcOrdinarySrtBacking(uint64_t address,void* data,uint64_t size) {
-    return g_guest_address_space && g_guest_address_space->TryReadBacking(
-        address,data,size,UfcSrtLookupHint() && size<=4096 && UfcExactSrtSerial());
-}
-
 bool TryReadUfcExactSrtBacking(uint64_t vaddr, void* data, uint64_t size) {
     const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::CoherentRead);
     uint64_t address=0;
@@ -1497,7 +1484,7 @@ bool TryReadUfcExactSrtBacking(uint64_t vaddr, void* data, uint64_t size) {
            [&]{return buffers.HasPendingBackingPublication(address,size);},
            [&]{return images.HasCachedImageOverlap(address,size);}) ||
        scheduler.HasOutstandingPriorityBackingWrite(address,size))return false;
-    if(!g_guest_address_space || !g_guest_address_space->TryReadBacking(address,data,size,UfcSrtLookupHint()))return false;
+    if(!TryReadBacking(address,data,size))return false;
     const bool stable=GetShaderResourceMappingStamp(after,after_mapping)&&backing==after&&mapping==after_mapping&&
         dirty==buffers.GpuDirtyGeneration()&&image==images.ImageRegistrationEpoch()&&
         !buffers.HasPendingBackingPublication(address,size)&&
@@ -1508,7 +1495,7 @@ bool TryReadUfcExactSrtBacking(uint64_t vaddr, void* data, uint64_t size) {
 
 bool TryReadUfcIndirectShRegsBacking(uint64_t address,void* data,uint64_t size) {
     uint64_t folded=0;
-    if(Common::PerfStats::CurrentPm4Opcode()!=0x63u || !UfcExactSrtSerial() || !g_gpu_resources ||
+    if(!Common::Post1010::Ufc63() || Common::PerfStats::CurrentPm4Opcode()!=0x63u || !UfcExactSrtSerial() || !g_gpu_resources ||
        !data || !size || size>4096 || !Kernel::AddressFold::FoldSpan(address,size,&folded) ||
        !IsGpuAddressRange(folded,size) || !GetGpuResources().GetBufferCache().IsRegionGpuModified(folded,size))return false;
     const bool ok=TryReadUfcExactSrtBacking(address,data,size);

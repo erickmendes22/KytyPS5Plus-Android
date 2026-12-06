@@ -6857,11 +6857,18 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
     const auto& program=*bindings.runtime->program;
     const auto& snapshot=*bindings.runtime->resources;
     if(program.shader_hash!=ExactSmallProducer::Shader || snapshot.user_data.size()!=12)return;
-    const auto words=snapshot.user_data[2];
-    // Reject unobserved shapes before witness setup and logging on the PM4 hot path.
-    const auto destination=Kernel::AddressFold::Fold((uint64_t{snapshot.user_data[5]&0xffffu}<<32u)|snapshot.user_data[4]);
-    if(words!=4 && words!=180 && words!=796 &&
-       !(DemonsSrtHot::Enabled() && MeasuredProducerWords::ShapeKnown(destination,words)))return;
+    // Independently opt in to rejecting known-ineligible producer shapes before
+    // constructing witness state. Never suppress explicitly requested capture
+    // or the two target-address provenance streams.
+    static const bool witness=Common::Post1010::On(std::getenv("KYTY_DS_HOT_SAMPLER_WITNESS"));
+    if(Common::Post1010::DsProducerPrefilter() && DemonsSrtHot::Enabled() && !witness &&
+       !DemonsPrelightTrace::Enabled() && !ShaderDump::DsLightingCapture() &&
+       DemonsCausalMatrix::Mode()==DemonsCausalMatrix::Control) {
+        const auto words=snapshot.user_data[2];
+        const auto destination=Kernel::AddressFold::Fold((uint64_t{snapshot.user_data[5]&0xffffu}<<32u)|snapshot.user_data[4]);
+        if(destination!=0x20ed7fcb0ull && destination!=DemonsSrtHot::MatrixBegin &&
+           !Common::Post1010::RetainProducerShape(words,MeasuredProducerWords::ShapeKnown(destination,words)))return;
+    }
     auto& witness_cache=context.GetBufferCache();
     const auto ticket=witness_cache.BeginHotSamplerWitness(Kernel::AddressFold::Fold(
         (uint64_t{snapshot.user_data[5]&0xffffu}<<32u)|snapshot.user_data[4]));
@@ -6889,7 +6896,7 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
             "[DS_EXACT_PRODUCER_ARM] admitted={} count={} reason={} words={} period={} tick={}\n",
             admitted,n,reason,snapshot.user_data[2],period,context.GetCommandScheduler().CurrentTick()));
     };
-    auto shape=ExactSmallProducer::Describe(snapshot.user_data,x,DemonsSrtHot::Enabled());
+    auto shape=ExactSmallProducer::Describe(snapshot.user_data,x,DemonsSrtHot::Enabled() && Common::Post1010::Ds16());
     if(!shape.Valid() || y!=1 || z!=1 || input.threads_num[0]!=64 ||
        input.threads_num[1]!=1 || input.threads_num[2]!=1 ||
        input.async_compute || input.dispatch_thread_dimensions || !input.group_id[0] ||

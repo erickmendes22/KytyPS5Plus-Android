@@ -42,7 +42,7 @@ struct Fixture {
 	void Seal(bool arithmetic = true) {
 		CompileSrtWalker(plan);
 		for (const auto& inst: plan.value_storage) (void)inst.EvaluationIndex(plan.evaluation_value_count);
-		if (arithmetic) { CompileSrtArithmeticProgram(plan); CompileSrtOperandReplay(plan); }
+		if (arithmetic) CompileSrtArithmeticProgram(plan);
 	}
 };
 
@@ -90,7 +90,7 @@ struct Reader {
 		return {.user_data = user, .read_memory = Read<1>, .userdata = this,
 		        .read_specialization_memory = Read<2>, .mapped = Mapped,
 		        .read_branch_memory = Read<3>, .read_clean_memory = clean ? Read<4> : nullptr,
-		        .serial_arithmetic = !clean, .fast_srt_operands = true};
+		        .serial_arithmetic = !clean};
 	}
 };
 thread_local Reader* Reader::current = nullptr;

@@ -96,9 +96,7 @@ static bool StageCostsEnabled() {
     return DsCostsEnabled() || AstroEnabled() || UfcStageCostsEnabled();
 }
 static bool DetailedAttributionEnabled() {
-    static const bool enabled = (EnvEnabled("KYTY_DS_PERF") && EnvEnabled("KYTY_DS_PM4_ATTRIBUTION")) ||
-        (EnvEnabled("KYTY_UFC6_PERF") && UfcStageCostsEnabled() &&
-         (!std::getenv("KYTY_UFC6_CPU_ATTRIBUTION") || EnvEnabled("KYTY_UFC6_CPU_ATTRIBUTION")));
+    static const bool enabled = EnvEnabled("KYTY_DS_PERF") && EnvEnabled("KYTY_DS_PM4_ATTRIBUTION");
     return enabled;
 }
 
@@ -217,7 +215,7 @@ static void ReportDsCosts(int64_t now) {
     if (!prior) { last.compare_exchange_strong(prior, now); return; }
     if (now - prior < 5000000000ll || !last.compare_exchange_strong(prior, now)) return;
     constexpr std::array names{"other", "pipeline", "materialize", "srt_walk", "variant",
-        "coherent_read", "buffers", "images", "descriptors", "indirect_fixup", "flush", "wait", "shader_registers", "srt_memo", "draw_setup", "draw_record"};
+        "coherent_read", "buffers", "images", "descriptors", "indirect_fixup", "flush", "wait"};
     static_assert(names.size() == StageCount);
     std::string stages;
     for (size_t i = 0; i < StageCount; ++i)
@@ -231,9 +229,7 @@ static void ReportDsCosts(int64_t now) {
         "srt_exact_writer_wait", "unique_image_owner", "memo_completed_reads", "native_srt_snapshots",
         "srt_invariant_guards_elided", "srt_indirect_fills_elided", "srt_clean_page_proofs",
         "srt_counter_gate_admitted", "srt_counter_gate_refused", "srt_batch_comparisons",
-        "srt_batch_parts", "srt_batch_groups", "srt_batch_refused", "metadata_upload_reused", "direct_sgpr_packets", "srt_decoded_operands",
-        "srt_memo_key_miss", "srt_memo_stale", "srt_memo_refusal", "srt_memo_cooldown", "srt_memo_admission",
-        "srt_memo_capture_rejected", "srt_memo_captured", "srt_memo_hit"};
+        "srt_batch_parts", "srt_batch_groups", "srt_batch_refused", "metadata_upload_reused"};
     static_assert(fast_names.size() == static_cast<size_t>(FastPath::Count));
     std::string fast_paths;
     for (size_t i = 0; i < fast_names.size(); ++i)
@@ -265,9 +261,8 @@ static void ReportDsCosts(int64_t now) {
             if (count != 0 || ns != 0) cpu_opcodes += fmt::format(" {:02x}:{}/{}", op, ns, count);
         }
         Log::WriteToConsoleAndLog(fmt::format(
-            "[{}] dt_s={:.3f} flip_completions={} stage_sample_p=1/2048 stage_sample_count={}"
+            "[DS_CPU_ATTR] dt_s={:.3f} flip_completions={} stage_sample_p=1/2048 stage_sample_count={}"
             "{} opcode_sample_p=1/128 opcode_cpu_ns_and_count={}\n",
-            UfcStageCostsEnabled()?"UFC6_CPU_ATTR":"DS_CPU_ATTR",
             (now-prior)*1e-9, completed_flips, stage_cpu_samples.exchange(0), cpu_stages, cpu_opcodes));
     }
 }

@@ -1976,7 +1976,7 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
        m_scheduler.Current().IsInvalid())return false;
     const auto opcode=Common::PerfStats::CurrentPm4Opcode();
     if (ordinary_matrix_run && !DemonsSrtHot::MatrixRun(shader,opcode,address,bytes)) return false;
-    if(opcode==0x16u && bytes==4 && !m_exact_mirror_bda_open && DemonsSrtHot::Enabled()) {
+    if(Common::Post1010::Ds16() && opcode==0x16u && bytes==4 && !m_exact_mirror_bda_open && DemonsSrtHot::Enabled()) {
         if(const auto* measured=m_exact_producer_reads.FindMeasured(shader,address,bytes)) {
             const auto record=*measured;
             ExactSmallProducer::MappingStamp before{},after{};
@@ -2353,7 +2353,7 @@ bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint6
     if(wait_ns>=1000000 && (opcode==0x16u || indirect_record)) {
         const auto candidate=MeasuredIndirectRead::candidates.Find(address,bytes,writer);
         MeasuredIndirectRead::candidates.Watch(candidate.shader);
-        if(opcode==0x16u && bytes==4)
+        if(Common::Post1010::Ds16() && opcode==0x16u && bytes==4)
             MeasuredProducerWords::live.Observe(shader,address,candidate.shader,candidate.address,candidate.bytes);
         static thread_local std::array<uint64_t,MeasuredIndirectRead::TargetCount+1> slow{};
         const auto event=++slow[target];

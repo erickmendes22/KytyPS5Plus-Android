@@ -128,6 +128,16 @@ object LaunchArgs {
                                 "--gpu-frames-in-flight", "0")
             }
         }
+        val isDs = titleId.equals("PPSA01341", ignoreCase = true)
+        val isUfc = titleId.equals("PPSA23566", ignoreCase = true)
+        if (isDs || isUfc) {
+            args += arrayOf("--env", "KYTY_POST1010_DS16=" + if ((isDs) && perGame.dsExact16) "1" else "0")
+            args += arrayOf("--env", "KYTY_POST1010_DS_PREFILTER=" + if ((isDs) && perGame.dsProducerPrefilter) "1" else "0")
+            args += arrayOf("--env", "KYTY_POST1010_UFC63=" + if ((isUfc) && perGame.ufcClean63) "1" else "0")
+            args += arrayOf("--env", "KYTY_POST1010_LAZY_SRT=" + if ((isDs || isUfc) && perGame.post1010LazySrt) "1" else "0")
+            args += arrayOf("--env", "KYTY_POST1010_LAZY_DRAW=" + if ((isDs || isUfc) && perGame.post1010LazyDraw) "1" else "0")
+            args += arrayOf("--env", "KYTY_POST1010_COLD_MEMO=" + if ((isUfc) && perGame.ufcColdMemo) "1" else "0")
+        }
         return args
     }
 

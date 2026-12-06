@@ -1,6 +1,6 @@
+#include "common/post1010Patches.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMemo.h"
 #include "common/ufcPureSrtStats.h"
-#include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "common/srtArithmeticPolicy.h"
 #include "graphics/shader/recompiler/ir/passes/ExactMemoKey.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMemoRebase.h"
@@ -414,8 +414,6 @@ std::pair<uint64_t, uint64_t> ResourceMemo::TakePureStats() {
 bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runtime,
                                ResourceSnapshot& snapshot, ResourceSpecialization& specialization,
                                Output output) {
-	namespace Perf=::Libs::Graphics::UfcPerf;
-	Perf::StageScope scope(Perf::Stage::SrtMemo);
 	const auto last_output = std::exchange(m_retained_slot, NoSlot);
 	static const bool ufc_pure = [] {
 		const char* title = std::getenv("KYTY_UFC6_PERF");
@@ -424,7 +422,6 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	}();
 	const bool local_exact = runtime.local_exact_memo && runtime.read_clean_memory &&
 	    plan.resource_tracking_complete && plan.srt_plan_complete;
-	const auto note=[&](Perf::FastPath path){if(local_exact)Perf::NoteFastPath(path);};
 	if (local_exact) ::Common::UfcPureSrtStats::ExactAttempt();
 	if (!Enabled() && !local_exact && ufc_pure) return MaterializePure(plan, runtime, snapshot, specialization);
 	// Linked call sources read their code through source_reads, outside the log.
@@ -468,7 +465,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	}
 	const bool native_backoff=exact && runtime.measured_indirect_runs && runtime.capture_mixed_srt;
 	if(m_native_backoff.Skip(native_backoff,m_index.empty())) {
-		Bump(g_cooldown_skips); note(Perf::FastPath::SrtMemoCooldown);
+		Bump(g_cooldown_skips);
 		Bump(g_uncached);
 		return MaterializeResources(plan,runtime,snapshot,specialization);
 	}
@@ -481,7 +478,9 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 			if (m_exact_hits < 16) {
 				// UFC cold plans with zero hits take the ordinary exact walk longer;
 				// periodically retry; never penalize a window with any useful entry.
-				m_exact_cooldown = ::Common::SrtArithmeticPolicy::ColdCooldown(local_exact, m_exact_hits);
+				m_exact_cooldown = ::Common::Post1010::ColdCooldown(
+                    ::Common::Post1010::ColdMemo(), local_exact, m_exact_hits,
+                    ::Common::SrtArithmeticPolicy::ColdCooldown(local_exact, m_exact_hits));
 				if (m_exact_hits == 0) {
 					m_entries.clear(); m_index.clear(); m_hand = 0;
 					m_exact_admission.Reset();
@@ -495,7 +494,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 			--m_exact_cooldown;
 			collect = false;
 			if (m_index.empty()) {
-				Bump(g_cooldown_skips); note(Perf::FastPath::SrtMemoCooldown);
+				Bump(g_cooldown_skips);
 				Bump(g_uncached);
 				return MaterializeResources(plan, runtime, snapshot, specialization);
 			}
@@ -619,7 +618,6 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 				entry.referenced = true;
 				Bump(g_hits);
 				if (local_exact) ::Common::UfcPureSrtStats::ExactHit();
-				note(Perf::FastPath::SrtMemoHit);
 				if (exact) {
 					if (collect) ++m_exact_hits;
 					else Bump(g_cooldown_hits);
@@ -629,9 +627,8 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 			}
 			Bump(g_rebase_fail);
 		} else {
-			Bump(g_stale); note(Perf::FastPath::SrtMemoStale);
+			Bump(g_stale);
 			if (refused) {
-				note(Perf::FastPath::SrtMemoRefusal);
 				// Projecting the key can expose a dirty entry on every draw.
 				// Retry a one-off refusal on the next draw. Back off only
 				// after repeated refusals of this key, up to 31 opportunities.
@@ -645,7 +642,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		if (observed_hit) slot = NoSlot;
 	} else {
 		if (exact && !collect) {
-			Bump(g_cooldown_skips); note(Perf::FastPath::SrtMemoCooldown);
+			Bump(g_cooldown_skips);
 			Bump(g_uncached);
 			return MaterializeResources(plan, runtime, snapshot, specialization);
 		}
@@ -653,18 +650,18 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		if (exact && m_exact_admission.RequireRepeat(true, full) &&
 		    !m_exact_admission.Observe(m_hash)) {
 			if (local_exact && !full) ::Common::UfcPureSrtStats::ColdSkip();
-			Bump(g_admission_skips); note(Perf::FastPath::SrtMemoAdmission);
+			Bump(g_admission_skips);
 			Bump(g_uncached);
 			return MaterializeResources(plan, runtime, snapshot, specialization);
 		}
-		Bump(g_misses); note(Perf::FastPath::SrtMemoKeyMiss);
+		Bump(g_misses);
 		if (!exact && TraceEnabled() && !m_entries.empty()) TraceMiss();
 	}
 	if (exact && !collect) {
 		// A stale/rebase-failed entry is already counted as such, not again
 		// as uncached. Discard it; do not collect new logs in cooldown.
 		if (slot != NoSlot) Forget(slot);
-		Bump(g_cooldown_skips); note(Perf::FastPath::SrtMemoCooldown);
+		Bump(g_cooldown_skips);
 		return MaterializeResources(plan, runtime, snapshot, specialization);
 	}
 	// Capture a new key before the first reader, as BuildKey did. For a
@@ -683,11 +680,9 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	if (!ok) return false;
 	m_native_backoff.Observe(native_backoff,m_index.empty(),bool(snapshot.native_srt));
 	if (snapshot.native_srt || !m_log.complete || (root_rebase && !m_exact_root.LogEligible(m_log, snapshot, root_base))) {
-		note(Perf::FastPath::SrtMemoCaptureRejected);
 		if (slot != NoSlot) Forget(slot);
 		return true;
 	}
-	note(Perf::FastPath::SrtMemoCaptured);
 	if (TraceEnabled()) TraceContent(snapshot);
 	// Keys hold the union of the words read so far: a walk that read a new word starts over.
 	bool grew = false;
