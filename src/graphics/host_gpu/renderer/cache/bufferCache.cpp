@@ -359,10 +359,18 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 					if(i<8)spans+=fmt::format("{}{:x}+{:x}@{}",i?",":"",begin,
 						copies[i].size,WriterTick(begin,end));
 				}
+				std::string code,registers;
+				for(uint32_t i=0;i<witness.guest.code_bytes;++i)
+					code+=fmt::format("{:02x}",unsigned(witness.guest.code[i]));
+				if(witness.guest.rip)
+					for(auto r:witness.guest.gpr)
+						registers+=fmt::format("{}{:x}",registers.empty()?"":",",r);
 				Log::WriteToConsoleAndLog(fmt::format(
-					"[DS_WRITE_FAULT_WITNESS] sequence={} fault=0x{:x} requested={} pc=0x{:x} lr=0x{:x} owner=0x{:x} tick={} known={} dirty_bytes={} spans={} truncated={} ranges={}\\n",
+					"[DS_WRITE_FAULT_WITNESS] sequence={} fault=0x{:x} requested={} pc=0x{:x} lr=0x{:x} owner=0x{:x} tick={} known={} dirty_bytes={} spans={} truncated={} ranges={} guest_rip=0x{:x} fs=0x{:x} code_bytes={} code={} gpr={}\n",
 					witness.sequence,vaddr,size,witness.pc,witness.lr,buffer_address,
-					current,known,exact_bytes,copies.size(),copies.size()>8,spans));
+					current,known,exact_bytes,copies.size(),copies.size()>8,spans,
+					witness.guest.rip,witness.guest.fs_base,witness.guest.code_bytes,
+					code,registers));
 			}
 		}
 	}
@@ -2498,7 +2506,9 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 			unsigned long long pc=0,lr=0,fp=0;
 			// Register values belong to the faulting CPU thread, not PM4.
 			Common::HostException::LastFaultRegisters(&pc,&lr,&fp);
-			witness={n,pc,lr};
+			witness.sequence=Common::GuestFaultWitness::NextId();
+			witness.pc=pc;witness.lr=lr;
+			(void)Common::GuestFaultWitness::Capture(vaddr,witness.guest);
 		}
 	}
 	m_scheduler.Context().GetGpu().SendCommandSync(

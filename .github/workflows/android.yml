@@ -409,6 +409,7 @@ jobs:
             mesh_priority_policy_test
             mesh_multipass_policy_test
             measured_closed_reader_test
+            guest_fault_witness_test
             measured_metadata_producer_test
           )
           for test in "${tests[@]}"; do

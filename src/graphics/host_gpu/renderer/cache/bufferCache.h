@@ -2,6 +2,7 @@
 #define EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_BUFFERCACHE_H_
 
 #include "common/abi.h"
+#include "common/guestFaultWitness.h"
 #include "common/common.h"
 #include "common/lruCache.h"
 #include "common/perfWaits.h"
@@ -332,6 +333,7 @@ private:
 	// Synchronous downloads publish before returning; asynchronous callers wait before reuse.
 	struct GuestWriteFaultWitness {
 		uint64_t sequence, pc, lr;
+		Common::GuestFaultWitness::Evidence guest;
 	};
 	template <bool async>
 	[[nodiscard]] bool DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size,

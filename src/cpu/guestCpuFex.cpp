@@ -14,6 +14,7 @@
 #include <ucontext.h>
 
 #include "common/hostFaultAccess.h"
+#include "common/guestFaultWitness.h"
 #include "common/signalOrigin.h"
 
 #include "ArchHelpers/MContext.h"
@@ -163,6 +164,21 @@ static Cpu::DemonsGuestWriteHistory::Evidence CaptureVertexFaultEvidence(uint64_
     return e;
 }
 
+// Lazy acquisition only when the sampled renderer write-fault requests it.
+// Recover the actual x86 instruction on the originating FEX thread.
+bool CaptureWriteFault(void* signal, Common::GuestFaultWitness::Evidence& out) {
+    GuestRegisters regs{};
+    if(!CaptureFaultingGuestRegisters(signal,&regs))return false;
+    const int saved_errno=errno;
+    out.rip=regs.rip;
+    out.fs_base=regs.fs_base;
+    std::copy(std::begin(regs.gpr),std::end(regs.gpr),out.gpr.begin());
+    out.code_bytes=static_cast<uint32_t>(Cpu::DecodeDiagnostics::ReadSelf(
+        Kernel::AddressFold::Fold(regs.rip),out.code.data(),out.code.size()));
+    errno=saved_errno;
+    return out.code_bytes!=0;
+}
+
 // FEX delivers Kyty's SIGSEGV hook through the signal delegator, before its own handling.
 bool HostSigsegv(FEXCore::Core::InternalThreadState* /*thread*/, int /*sig*/, void* info, void* ucontext) {
 	auto* handler = g_fault_handler.load(std::memory_order_acquire);
@@ -173,6 +189,8 @@ bool HostSigsegv(FEXCore::Core::InternalThreadState* /*thread*/, int /*sig*/, vo
 	const bool  is_write = Common::HostException::IsWriteFault(ucontext);
 	Common::HostException::RecordFaultRegisters(ucontext);
 	const auto address=reinterpret_cast<uintptr_t>(si->si_addr);
+    Common::GuestFaultWitness::Scope fault_scope(Kernel::AddressFold::Fold(address),ucontext,
+        is_write?CaptureWriteFault:nullptr);
 	const bool trace=is_write&&Cpu::DemonsGuestWriteHistory::ShouldRecord(address);
 	GuestRegisters regs{};
 	const bool exact=trace&&CaptureFaultingGuestRegisters(ucontext,&regs);
