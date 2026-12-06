@@ -2071,9 +2071,7 @@ void CommandProcessor::WriteAtEndOfPipe(uint32_t cache_policy, uint32_t event_wr
 		auto  data = static_cast<uint32_t>(value);
 		EXIT_IF(dst == nullptr);
 		(void)command.Handle();
-		if(!m_renderer.GetBufferCache().TryOverwriteCompletedPm4Label(
-		       reinterpret_cast<uint64_t>(dst),&data,sizeof(data)))
-			std::memcpy(dst, &data, sizeof(data));
+		std::memcpy(dst, &data, sizeof(data));
 
 		if (with_interrupt) {
 			TriggerEopEventAtEndOfPipe(interrupt_context_id);
@@ -2116,9 +2114,7 @@ void CommandProcessor::WriteAtEndOfPipe(uint32_t cache_policy, uint32_t event_wr
 					auto* dst = static_cast<uint64_t*>(dst_gpu_addr);
 					EXIT_IF(dst == nullptr);
 					(void)command.Handle();
-					if(!m_renderer.GetBufferCache().TryOverwriteCompletedPm4Label(
-					       reinterpret_cast<uint64_t>(dst),&value,sizeof(value)))
-						std::memcpy(dst, &value, sizeof(value));
+					std::memcpy(dst, &value, sizeof(value));
 
 					if (with_interrupt) {
 						TriggerEopEventAtEndOfPipe(interrupt_context_id);

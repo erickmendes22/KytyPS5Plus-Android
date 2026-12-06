@@ -84,7 +84,10 @@ int main() {
             assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v3",groups+1,w));
             for(size_t i=0;i<w.size();++i) {
                 auto missing=w;missing.erase(missing.begin()+i);
-                assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v3",groups,missing));
+                // Dropping the seventh animation instruction yields the complete
+                // legacy six-write profile, which v3 intentionally also accepts.
+                const bool complete_preparation=crowd==0x7fu && w[i].source_address==Sites[6].address;
+                assert(Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v3",groups,missing)==complete_preparation);
                 auto altered=w;altered[i].on[0]^=1;
                 assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v3",groups,altered));
                 cases+=2;
@@ -94,5 +97,28 @@ int main() {
     assert(Validate("PPSA23566","eboot.bin","@ufc6-referee-rig-signatures-v1",1,Make(RefereeRig)));
     assert(Validate("PPSA23566","eboot.bin","@ufc6-sideline-rig-signatures-v1",1,Make(SidelineRig)));
     assert(!Validate("PPSA23566","eboot.bin","@ufc6-referee-rig-signatures-v1",1,Make(SidelineRig)));
+    assert(Validate("PPSA23566","eboot.bin","@ufc6-emitter-spot-signatures-v1",1,Make(EmitterSpot)));
+    assert(!Validate("PPSA23566","eboot.bin","@ufc6-emitter-spot-signatures-v1",1,Make(EmitterSpot|RefereeRig)));
+    assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v4",2,Make(EmitterSpot|0x7fu)));
+    for(unsigned crowd:{0u,0xfu,0x3fu})for(unsigned subset=0;subset<16;++subset) {
+        unsigned mask=EmitterSpot|crowd,groups=crowd?2u:1u;
+        const unsigned bits[]={0x180u,Shadowmaps,RefereeRig,SidelineRig};
+        for(unsigned i=0;i<4;++i)if(subset&(1u<<i)){mask|=bits[i];++groups;}
+        auto w=Make(mask);
+        assert(Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v4",groups,w)==(groups>=2));++cases;
+        assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v3",groups,w));++cases;
+        if(groups<2)continue;
+        for(size_t i=0;i<w.size();++i) {
+            auto missing=w;missing.erase(missing.begin()+i);
+            assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v4",groups,missing));
+            auto altered=w;altered[i].off[0]^=1;
+            assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v4",groups,altered));cases+=2;
+        }
+    }
+    auto light=Make(EmitterSpot);
+    for(auto& w:light)for(bool on:{false,true}) {
+        auto& bytes=on?w.on:w.off;
+        for(auto& byte:bytes){byte^=1;assert(!Validate("PPSA23566","eboot.bin","@ufc6-emitter-spot-signatures-v1",1,light));byte^=1;++cases;}
+    }
     std::printf("UFC6 effect guard: %u cases passed\n",cases);
 }

@@ -222,15 +222,15 @@ public:
              const SourceAvailability& availability = {}, bool canonical_period796 = false) {
         if(shape.Measured()) {
             using namespace MeasuredProducerWords;
-            if(!shape.Valid() || source.size()!=Targets.size() || params.size()!=4 ||
+            if(!shape.Valid() || source.size()!=Consumers.size() || params.size()!=4 ||
                !mapping.Valid() || !writer || availability.complete)return false;
             Invalidate(shape.destination.address,shape.destination.bytes);
             bool admitted=false;
-            for(size_t i=0;i<Targets.size();++i) {
-                const auto& t=Targets[i];
+            for(size_t i=0;i<Targets().size();++i) {
+                const auto& t=Targets()[i];
                 if(t.base==shape.destination.address && t.words==shape.words &&
                    availability.Has(i) && DirectIndex(t,params[0],params[1]))
-                    admitted|=m_measured.Arm(i,source[i],writer,mapping.backing,mapping.virtual_mapping);
+                    admitted|=m_measured.Arm(i,t,source[i],writer,mapping.backing,mapping.virtual_mapping);
             }
             return admitted;
         }

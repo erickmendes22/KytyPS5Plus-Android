@@ -1492,6 +1492,18 @@ bool TryReadUfcExactSrtBacking(uint64_t vaddr, void* data, uint64_t size) {
     return stable;
 }
 
+bool TryReadUfcIndirectShRegsBacking(uint64_t address,void* data,uint64_t size) {
+    uint64_t folded=0;
+    if(Common::PerfStats::CurrentPm4Opcode()!=0x63u || !UfcExactSrtSerial() || !g_gpu_resources ||
+       !data || !size || size>4096 || !Kernel::AddressFold::FoldSpan(address,size,&folded) ||
+       !IsGpuAddressRange(folded,size) || !GetGpuResources().GetBufferCache().IsRegionGpuModified(folded,size))return false;
+    const bool ok=TryReadUfcExactSrtBacking(address,data,size);
+    static thread_local uint64_t hits=0;
+    if(ok){const auto n=++hits;if(n<=16 || (n&(n-1u))==0)Log::WriteToConsoleAndLog(fmt::format(
+        "[UFC6_63_CLEAN_PACKET] count={} address=0x{:x} bytes={}\n",n,address,size));}
+    return ok;
+}
+
 bool TryReadExactMatrixRunBacking(uint64_t vaddr, void* data, uint64_t size) {
     uint64_t folded=0;
     if(!data || !g_gpu_resources || !Graphics::GuestGpu::IsGpuThread() ||
@@ -1765,7 +1777,9 @@ bool TryReadDs038IndirectBacking(uint64_t address, void* data, uint64_t size, co
         if(const auto* exact=buffers.ExactProducerMirrorBytes(folded,size)) {
             std::memcpy(data,exact,size);return true;
         }
-        return size==20 && buffers.TryReadMeasuredIndirectSrt(folded,data,size,true,false,true);
+        // A first-instance probe may use an already completed, exact native writer.
+        // It must never wait: a refused probe keeps the original CPU record path.
+        return buffers.TryReadMeasuredIndirectSrt(folded,data,size,true,false,true);
     }
     return TryReadExactIndirectBacking(address,data,size,consumer,true);
 }

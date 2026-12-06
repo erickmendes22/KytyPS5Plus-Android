@@ -6,56 +6,75 @@
 
 namespace Libs::Graphics::MeasuredProducerWords {
 struct Target {
-    uint64_t base, shader;
-    uint32_t words, index;
+    uint64_t base=0, shader=0;
+    uint32_t words=0, index=0;
     constexpr uint64_t Address() const { return base+uint64_t{index}*4; }
 };
-inline constexpr std::array<Target,5> Targets{{
-    {0x207b00000ull,0x873eb8affbd8bf12ull,1048576,31932},
-    {0x207b00000ull,0x8d81d528da05dbb3ull,1048576,35312},
-    {0x20fa6bb20ull,0x503037057cade3dfull,24,4},
-    {0x20fa7f500ull,0xc81ea83ba9cf3225ull,24,4},
-    {0x2092e0010ull,0x357f975113c02969ull,392,5},
+inline constexpr uint64_t Producer = 0x22e0328668b00aa3ull;
+inline constexpr std::array<uint64_t,5> Consumers{{
+    0x873eb8affbd8bf12ull,0x8d81d528da05dbb3ull,0x503037057cade3dfull,
+    0xc81ea83ba9cf3225ull,0x357f975113c02969ull
 }};
-constexpr bool ShapeKnown(uint64_t base,uint32_t words) {
-    for(const auto& t:Targets)if(t.base==base && t.words==words)return true;
-    return false;
+inline constexpr std::array<uint32_t,5> Shapes{{1048576,1048576,24,24,392}};
+constexpr bool CandidateSize(uint64_t bytes) {
+    return bytes==24u*4 || bytes==392u*4 || bytes==1048576u*4;
 }
-// Same conservative FP32 division/product envelope as ExactModuloCertificate,
-// extended only to measured periods (all exactly representable in binary32).
-// The correction mulhi is <= the seed of the first active lane. Bounding both
-// seeds independently proves that the final mulhi quotient is zero. Neither
-// of the two unsigned remainder corrections can then change this index.
 constexpr bool DirectIndex(const Target& t,uint32_t total,uint32_t period) {
-    if(total!=t.words || period!=total || t.index>=total ||
-       (total!=24 && total!=392 && total!=1048576))return false;
+    if(total!=t.words || period!=total || t.index>=total || !CandidateSize(uint64_t{total}*4))return false;
     const auto shift=std::bit_width(period-1u);
     const uint64_t power=uint64_t{1}<<shift;
     const uint64_t upper=((uint64_t{1}<<32)-512)/period+(4096+power-1)/power+5;
     return uint64_t{t.index}*2*upper<(uint64_t{1}<<32);
 }
-struct Record {uint64_t writer=0, backing=0, mapping=0; uint32_t value=0;};
+// Observation is only a performance hint. Each subsequent dispatch still
+// validates the full ISA, descriptors, bound inputs, output owner and writer.
+struct Hints {
+    std::array<Target,Consumers.size()> targets{};
+    bool Observe(uint64_t reader,uint64_t address,uint64_t producer,uint64_t base,uint64_t bytes) {
+        if(producer!=Producer || !base || (base&3u) || (address&3u) ||
+           !CandidateSize(bytes) || base>UINT64_MAX-bytes || address<base || address-base>bytes-4)return false;
+        for(size_t i=0;i<Consumers.size();++i) {
+            if(reader!=Consumers[i] || bytes!=uint64_t{Shapes[i]}*4)continue;
+            Target t{base,reader,Shapes[i],uint32_t((address-base)/4)};
+            if(!DirectIndex(t,t.words,t.words))return false;
+            targets[i]=t;
+            return true;
+        }
+        return false;
+    }
+    bool ShapeKnown(uint64_t base,uint32_t words) const {
+        if(!base || !CandidateSize(uint64_t{words}*4))return false;
+        for(const auto& t:targets)if(t.base==base && t.words==words)return true;
+        return false;
+    }
+};
+inline thread_local Hints live;
+inline auto& Targets() { return live.targets; }
+inline bool ShapeKnown(uint64_t base,uint32_t words) { return live.ShapeKnown(base,words); }
+struct Record {uint64_t writer=0, backing=0, mapping=0,address=0; uint32_t value=0;};
 struct Table {
-    std::array<Record,Targets.size()> entries{};
+    std::array<Record,Consumers.size()> entries{};
     size_t active=0;
     bool Active()const{return active!=0;}
-    bool Arm(size_t i,uint32_t value,uint64_t writer,uint64_t backing,uint64_t mapping) {
-        if(i>=entries.size() || !writer || !backing || !mapping)return false;
+    bool Arm(size_t i,const Target& t,uint32_t value,uint64_t writer,uint64_t backing,uint64_t mapping) {
+        if(i>=entries.size() || t.shader!=Consumers[i] || t.words!=Shapes[i] ||
+           !t.base || (t.base&3u) || t.base>UINT64_MAX-uint64_t{t.words}*4 ||
+           !DirectIndex(t,t.words,t.words) || !writer || !backing || !mapping)return false;
         auto& r=entries[i]; if(!r.writer)++active;
-        r={writer,backing,mapping,value}; return true;
+        r={writer,backing,mapping,t.Address(),value}; return true;
     }
     void Invalidate(uint64_t address,uint64_t bytes) {
         if(!Active())return;
-        for(size_t i=0;i<entries.size();++i)if(entries[i].writer &&
+        for(auto& r:entries)if(r.writer &&
            (!bytes || bytes>UINT64_MAX-address ||
-            (address<Targets[i].Address()+4 && Targets[i].Address()<address+bytes))) {
-            entries[i]={};--active;
+            (address<r.address+4 && r.address<address+bytes))) {
+            r={};--active;
         }
     }
     const Record* Find(uint64_t shader,uint64_t address,uint64_t bytes)const {
         if(!Active() || bytes!=4)return nullptr;
         for(size_t i=0;i<entries.size();++i)if(entries[i].writer &&
-            Targets[i].shader==shader && Targets[i].Address()==address)return &entries[i];
+            Consumers[i]==shader && entries[i].address==address)return &entries[i];
         return nullptr;
     }
 };

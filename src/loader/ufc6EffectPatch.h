@@ -13,7 +13,7 @@ struct Site {
 };
 // Exact signatures, coordinates in the original loader convention. All must
 // independently match guest bytes at a single slide before ApplyWrites.
-inline constexpr std::array<Site,24> Sites {{
+inline constexpr std::array<Site,25> Sites {{
     {0x04a634ceull, "83bf180e0000000f8447030000", "83bf180e00000090e947030000"},
     {0x04a63e94ull, "83bf180e0000000f8453010000", "83bf180e00000090e953010000"},
     {0x04a642a5ull, "83bf180e0000000f84ab010000", "83bf180e00000090e9ab010000"},
@@ -44,9 +44,13 @@ inline constexpr std::array<Site,24> Sites {{
     {0x06d005b0ull, "410fb644243c88433c410fb644243d88433d", "b8000000009088433c410fb644243d88433d"},
     {0x06d004dbull, "410fb6463f88433f410fb64640884340410fb64641884341410fb646428843424889d84883", "410fb6463f88433f410fb64640884340b800000000884341410fb646428843424889d84883"},
     {0x06d005a7ull, "410fb6442441884341", "b80000000090884341"},
+    // EmitterSpotLightsEnable (+0x8a5): take the existing disabled branch.
+    // Do not modify the separately reflected global, punctual, or quad light gates.
+    {0x021f9081ull, "80b9a50800000175b7", "80b9a508000001ebb7"},
 }};
 inline constexpr unsigned Shadowmaps = 0xffe00u;
 inline constexpr unsigned RefereeRig = 0x300000u, SidelineRig = 0xc00000u;
+inline constexpr unsigned EmitterSpot = 0x1000000u;
 
 constexpr unsigned Nibble(char c) {
     return c >= '0' && c <= '9' ? unsigned(c - '0') : unsigned(c - 'a' + 10);
@@ -86,6 +90,20 @@ bool Validate(std::string_view title, std::string_view process, std::string_view
         if (version == "@ufc6-shadowmaps-signatures-v1") return seen == Shadowmaps;
         if (version == "@ufc6-referee-rig-signatures-v1") return seen == RefereeRig;
         if (version == "@ufc6-sideline-rig-signatures-v1") return seen == SidelineRig;
+        if (version == "@ufc6-emitter-spot-signatures-v1") return seen == EmitterSpot;
+    }
+    if(version=="@ufc6-effects-combined-v4") {
+        if(!(seen&EmitterSpot) || mods<2 || mods>6)return false;
+        const auto crowd=seen&0x7fu;
+        // The retired animation profile must not be reintroduced by this patch.
+        if(crowd && crowd!=old && crowd!=preparation)return false;
+        size_t groups=crowd?1u:0u;
+        for(unsigned mask:{flare,Shadowmaps,RefereeRig,SidelineRig,EmitterSpot}) {
+            const auto bits=seen&mask;
+            if(bits && bits!=mask)return false;
+            if(bits)++groups;
+        }
+        return groups==mods;
     }
     if(version=="@ufc6-effects-combined-v3") {
         if(!(seen&(RefereeRig|SidelineRig)) || mods<2 || mods>5)return false;

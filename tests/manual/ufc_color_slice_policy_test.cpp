@@ -1,3 +1,4 @@
+#include "graphics/host_gpu/renderer/CompletedMetadataSlice.h"
 #include "graphics/host_gpu/renderer/cache/GpuColorMetadataPolicy.h"
 #include "graphics/host_gpu/renderer/MeasuredIndirectRead.h"
 #include "graphics/host_gpu/renderer/ProvenPublication.h"
@@ -184,6 +185,33 @@ static void TestUntouchedSrtRegions() {
 }
 
 int main() {
+    {
+        using namespace Libs::Graphics::CompletedMetadataSlice;
+        unsigned cases=0;
+        for(unsigned bytes=0;bytes<8196;++bytes)for(unsigned writer=0;writer<5;++writer)
+        for(unsigned known=0;known<5;++known)for(unsigned flags=0;flags<4;++flags) {
+            assert(Eligible(bytes,writer,known,4,flags&1,flags&2)==
+                (bytes>=4 && bytes<=8192 && !(bytes&3) && writer>0 && writer<4 && writer<=known && flags==3));
+            ++cases;
+        }
+        std::array<uint32_t,2048> words{};
+        for(unsigned i=0;i<words.size();++i) {
+            words[i]=0xffffffffu;
+            unsigned calls=0;
+            const auto read=[&](uint64_t offset,uint32_t& word){++calls;word=words[offset/4];return true;};
+            const auto reject=[](uint32_t word){return Libs::Graphics::GpuColorMetadataPolicy::NoClearWord(word,1);};
+            assert(Prove(words.size()*4,1,1,2,true,true,read,reject));
+            assert(calls==i+1);
+            calls=0;
+            assert(!Prove(words.size()*4,2,1,3,true,true,read,reject)&&calls==0);
+            words[i]=0;
+        }
+        assert(!Prove(words.size()*4,1,1,2,true,true,[&](uint64_t offset,uint32_t& word){
+            word=words[offset/4];return true;
+        },[](uint32_t word){return Libs::Graphics::GpuColorMetadataPolicy::NoClearWord(word,1);}));
+        std::printf("Completed metadata gates: %u; 2048 mismatch positions\n",cases);
+    }
+
     // Validate fallback side effects and the exact legacy ordering. The
     // production helper is called only after the actual buffer proof.
     for(unsigned bits=0;bits<4;++bits) {

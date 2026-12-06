@@ -157,10 +157,11 @@ object DemonsSoulsFirstBootPatch {
     fun prepare(gameDir: File, outputDir: File, firstBoot: Boolean = true,
                 internal720p: Boolean = false, noSpotShadows: Boolean = false,
                 noParticles: Boolean = false, cameraDown: Boolean = false,
-                noSsr: Boolean = false, noRemainingShadows: Boolean = false): Result {
+                noSsr: Boolean = false, noRemainingShadows: Boolean = false,
+                noLocalLightShadows: Boolean = false): Result {
         val sites = (if (firstBoot) firstBootSites else emptyList()) +
             (if (internal720p) internal720Sites else emptyList()) +
-            (if (noSpotShadows) sombrasSites else emptyList()) +
+            (if (noSpotShadows || noLocalLightShadows) sombrasSites else emptyList()) +
             (if (noParticles) particulasSites else emptyList()) +
             (if (cameraDown) cameraSites else emptyList()) +
             (if (noSsr) ssrOffSites else emptyList()) +
@@ -196,7 +197,7 @@ object DemonsSoulsFirstBootPatch {
                         }
                     )
                     val constants = buildList {
-                        if (noSpotShadows || noSsr || noRemainingShadows) add(Ps5ExecutableMapping.Probe(0x24c621bL, "SpotShadows\u0000".toByteArray()))
+                        if (noSpotShadows || noLocalLightShadows || noSsr || noRemainingShadows) add(Ps5ExecutableMapping.Probe(0x24c621bL, "SpotShadows\u0000".toByteArray()))
                         if (noSsr) {
                             add(Ps5ExecutableMapping.Probe(0x23fe9c5L, "r_ssrMethod\u0000".toByteArray()))
                             add(Ps5ExecutableMapping.Probe(0x23cfef4L, "r_enableIBL\u0000".toByteArray()))

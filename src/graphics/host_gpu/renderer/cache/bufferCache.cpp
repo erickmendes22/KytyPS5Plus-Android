@@ -13,6 +13,7 @@
 #include "graphics/host_gpu/renderer/demonsDominantGeometry.h"
 #include "graphics/host_gpu/renderer/cache/bufferUploadPolicy.h"
 #include "graphics/host_gpu/renderer/cache/bufferCache.h"
+#include "graphics/host_gpu/renderer/CompletedMetadataSlice.h"
 #include "graphics/host_gpu/renderer/cache/GpuColorMetadataPolicy.h"
 #include "graphics/host_gpu/renderer/cache/streamDefaults.h"
 #include "graphics/host_gpu/renderer/uploadStats.h"
@@ -1375,7 +1376,7 @@ bool BufferCache::TryExpandCertifiedColorZero(uint64_t guest,uint64_t bytes,bool
 // Do not advance an in-flight notification or change the guest label value.
 bool BufferCache::TryOverwriteCompletedPm4Label(uint64_t guest,const void* data,uint64_t bytes) {
     const auto opcode=Common::PerfStats::CurrentPm4Opcode();
-    if(!UfcColorProofEnabled() || (opcode!=0x10u && opcode!=0x1810u) ||
+    if(!UfcColorProofEnabled() || opcode!=0x10u ||
        !data || (bytes!=4 && bytes!=8) ||
        GpuPipeline::Enabled() || !UfcMetadataSerialOwner() ||
        !m_targeted_readback || !m_scheduler.Active() || m_scheduler.Current().IsInvalid())return false;
@@ -1458,10 +1459,49 @@ bool BufferCache::TryProveColorMetadataNoClear(uint64_t guest,uint64_t bytes,uin
         [&](uint64_t sample,uint8_t code) {
             uint8_t actual=0;
             return TryKnownColorMetadataByte(guest+(sample-address),1,actual,true) && actual==code;
-        });
+        }) || TryProveCompletedMetadataSliceNoClear(address,bytes,decode_mask);
     return result && !IsRegionCpuModified(address,bytes) && !HasPendingBackingPublication(address,bytes) &&
         !m_scheduler.HasOutstandingPriorityOperations() &&
         LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) && before==after;
+}
+
+// The legacy metadata consumer only needs one authoritative disqualifying
+// word. Reuse a single completed native owner for the entire small slice
+// rather than force publication when the three sampled words are uniform.
+bool BufferCache::TryProveCompletedMetadataSliceNoClear(uint64_t address,uint64_t bytes,uint32_t mask) {
+    if(!CanResolveGpuColorMetadata() || !m_targeted_readback || (address&3u) ||
+       !CompletedMetadataSlice::Eligible(bytes,1,1,2,true,true) ||
+       !GuestRange{address,bytes}.Valid() || !LibKernel::Memory::IsMappedRange(address,bytes) ||
+       HasPendingBackingPublication(address,bytes) || m_scheduler.HasOutstandingPriorityOperations() ||
+       IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes))return false;
+    const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
+    if(!id || !*id || IsBufferInvalid(*id))return false;
+    auto& owner=m_slot_buffers[*id];
+    if(!owner.IsCoherent() || !owner.IsInBounds(address,bytes))return false;
+    const auto view=owner.ReadbackView();
+    const auto offset=owner.Offset(address);
+    if(offset>view.size() || bytes>view.size()-offset)return false;
+    ExactSmallProducer::MappingStamp before{},after{};
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(before.backing,before.virtual_mapping) || !before.Valid())return false;
+    bool result=false;
+    {
+        const std::shared_lock lock(m_gpu_modified_mutex);
+        const auto writer=WriterTick(address,address+bytes),current=m_scheduler.CurrentTick();
+        const bool exact=m_gpu_modified_ranges.Contains(address,bytes) &&
+            HasExactWriterCoverage(m_write_ticks,m_pending_writes,current,address,address+bytes,writer);
+        result=CompletedMetadataSlice::Prove(bytes,writer,m_scheduler.GetMasterSemaphore().KnownGpuTick(),current,
+            true,exact,[&](uint64_t off,uint32_t& word) {
+                std::memcpy(&word,view.data()+offset+off,4);return true;
+            },[&](uint32_t word){return GpuColorMetadataPolicy::NoClearWord(word,mask);});
+    }
+    if(!result || HasPendingBackingPublication(address,bytes) || m_scheduler.HasOutstandingPriorityOperations() ||
+       IsRegionCpuModified(address,bytes) ||
+       !LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) || before!=after)return false;
+    static thread_local uint64_t hits=0;
+    const auto n=++hits;
+    if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+        "[UFC6_COMPLETED_METADATA_NO_CLEAR] count={} address=0x{:x} bytes={}\n",n,address,bytes));
+    return true;
 }
 
 bool BufferCache::TryProveDifferentColorMetadataBytes(uint64_t guest,uint64_t bytes,uint8_t expected_first) {
@@ -2254,8 +2294,11 @@ uint64_t BufferCache::GetProducerWritableCandidate(uint64_t address, std::array<
 bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint64_t bytes, bool ordinary_scalar, bool completed_run, bool indirect_record) {
     const auto shader = Common::PerfStats::CurrentTraceShader();
     const auto opcode=Common::PerfStats::CurrentPm4Opcode();
+    const bool indirect_instance=indirect_record && bytes==4;
     const auto target=indirect_record
-        ? (MeasuredIndirectRead::RecordSpan(opcode,address,bytes) && !completed_run
+        ? (!completed_run && MeasuredIndirectRead::InstanceSpan(opcode,address,bytes)
+            ? MeasuredIndirectRead::IndirectInstanceTarget :
+           MeasuredIndirectRead::RecordSpan(opcode,address,bytes) && !completed_run
             ? MeasuredIndirectRead::IndirectRecordTarget : UINT32_MAX)
         : completed_run
             ? (ordinary_scalar ? MeasuredIndirectRead::CompletedRunTarget(opcode,shader,address,bytes) : UINT32_MAX)
@@ -2274,7 +2317,7 @@ bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint6
         writer=WriterTick(address,address+bytes);
     }
     if(!writer || writer>=current ||
-       (completed_run && writer>m_scheduler.GetMasterSemaphore().KnownGpuTick()))return false;
+       ((completed_run || indirect_instance) && writer>m_scheduler.GetMasterSemaphore().KnownGpuTick()))return false;
     ExactSmallProducer::MappingStamp stamp{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) ||
        !stamp.Valid())return false;
@@ -2337,25 +2380,27 @@ bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint6
             std::chrono::steady_clock::now()-begin).count());
     };
     const auto known=m_scheduler.GetMasterSemaphore().KnownGpuTick();
-    const bool accepted=indirect_record
+    const bool accepted=indirect_record && !indirect_instance
         ? MeasuredIndirectRead::ClosedRecord(writer,known,current,std::span<uint32_t,5>(values),
             [&]{return verify(nullptr);},wait,[&](uint32_t* words){return verify(words);})
         : MeasuredIndirectRead::ClosedWord(writer,known,current,values[0],
             [&]{return verify(nullptr);},wait,[&](uint32_t& word){return verify(&word);});
     // Keep residual wait visible; a native read is not automatically free.
     struct Counts { uint64_t attempts=0,hits=0,total_wait_ns=0; };
-    static thread_local std::array<Counts,MeasuredIndirectRead::TargetCount+1> counts{};
+    static thread_local std::array<Counts,MeasuredIndirectRead::TargetCount+2> counts{};
     auto& [attempts,hits,total_wait_ns]=counts[target];
     const auto n=++attempts;
     hits+=accepted;total_wait_ns+=wait_ns;
     if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
         "[DS_{}_CLOSED_READ] attempts={} hits={} wait_ns={} shader={:016x} address=0x{:x} writer={} current={}\n",
-        indirect_record?"038":opcode==0x15u?"15":"16",n,hits,total_wait_ns,shader,address,writer,current));
+        indirect_instance?"038_INSTANCE":indirect_record?"038":opcode==0x15u?"15":"16",n,hits,total_wait_ns,shader,address,writer,current));
     if(!accepted)return false;
     if(wait_ns>=1000000 && (opcode==0x16u || indirect_record)) {
         const auto candidate=MeasuredIndirectRead::candidates.Find(address,bytes,writer);
         MeasuredIndirectRead::candidates.Watch(candidate.shader);
-        static thread_local std::array<uint64_t,MeasuredIndirectRead::TargetCount+1> slow{};
+        if(opcode==0x16u && bytes==4)
+            MeasuredProducerWords::live.Observe(shader,address,candidate.shader,candidate.address,candidate.bytes);
+        static thread_local std::array<uint64_t,MeasuredIndirectRead::TargetCount+2> slow{};
         const auto event=++slow[target];
         if(event<=16 || (event&(event-1))==0)Log::WriteToConsoleAndLog(fmt::format(
             "[DS_INDIRECT_WRITER_CANDIDATE] op=0x{:x} reader={:016x} address=0x{:x} bytes={} tick={} wait_ns={} word0={:08x} candidate={:016x} begin=0x{:x} size={} evidence=bound_write_not_actual_store\n",

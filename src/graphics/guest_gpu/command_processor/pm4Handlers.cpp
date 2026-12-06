@@ -4,6 +4,7 @@
 #include "common/stringUtils.h"
 #include "graphics/guest_gpu/command_processor/commandProcessor.h"
 #include "graphics/guest_gpu/command_processor/frontOnlyPackets.h"
+#include "graphics/guest_gpu/command_processor/indirectShRegReadPolicy.h"
 #include "graphics/guest_gpu/command_processor/pm4Dispatch.h"
 #include "graphics/guest_gpu/graphicsRun.h"
 #include "graphics/host_gpu/graphicContext.h"
@@ -2006,7 +2007,7 @@ KYTY_CP_OP_PARSER(CpOpIndirectShRegs) {
 	EXIT_NOT_IMPLEMENTED(KYTY_PM4_LEN(cmd_id) != 5u);
 
 	auto* indirect_buffer =
-	    reinterpret_cast<uint32_t*>((static_cast<uint64_t>(buffer[0]) & 0xfffffffcu) |
+	    reinterpret_cast<const uint32_t*>((static_cast<uint64_t>(buffer[0]) & 0xfffffffcu) |
 	                                (static_cast<uint64_t>(buffer[1]) << 32u));
 	uint32_t indirect_num_dw = buffer[3] & 0x3fffu;
 
@@ -2021,6 +2022,11 @@ KYTY_CP_OP_PARSER(CpOpIndirectShRegs) {
 		const char* title = std::getenv("KYTY_UFC6_PERF");
 		return title && title[0] == '1' && title[1] == '\0';
 	}();
+    std::array<uint32_t,IndirectShRegReadPolicy::MaxPairs*2> snapshot;
+    if(bulk_ufc) (void)IndirectShRegReadPolicy::Snapshot(indirect_buffer,indirect_num_dw,snapshot,
+        [](uint64_t address,void* data,uint64_t bytes){
+            return LibKernel::Memory::TryReadUfcIndirectShRegsBacking(address,data,bytes);
+        });
 
 	for (uint32_t i = 0; i < indirect_num_dw; i++, indirect_buffer += 2) {
 		auto raw_cmd_offset = indirect_buffer[0];

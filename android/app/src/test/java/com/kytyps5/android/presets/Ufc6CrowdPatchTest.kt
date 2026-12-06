@@ -41,7 +41,7 @@ class Ufc6CrowdPatchTest {
 
     @Test fun rejectedEffectsAreRetiredAndIdleThresholdIsIndependent() {
         val presets = GamePresets.activePerformancePresets("PPSA23566", catalog.forTitle("PPSA23566"))
-        assertEquals(setOf("nocrowd", "nocrowdprep", "idle64", "noshadowmaps", "noslc", "noreferee", "noplanarlod"), presets.map { it.id }.toSet())
+        assertEquals(setOf("nocrowd", "nocrowdprep", "idle64", "noshadowmaps", "noslc", "noreferee", "noplanarlod", "noemitspots"), presets.map { it.id }.toSet())
         val oldIds = setOf("nocrowdanim", "nofgflare")
         assertEquals(setOf("nocrowd","nocrowdprep"), GamePresets.selectedUfcCrowd(oldIds))
         assertEquals(setOf("nocrowdprep"), GamePresets.effectivePresetIds("PPSA23566",oldIds))
@@ -88,6 +88,31 @@ class Ufc6CrowdPatchTest {
             assertEquals(ids.map { controls.getValue(it)+"=1" }.toSet(),
                 plan.args.filter { it!="--env" }.toSet())
         }
+    }
+    @Test fun emitterSpotsUseOnlyTheNativeDisabledBranch() {
+        val title="PPSA23566"
+        val active=GamePresets.activePerformancePresets(title,catalog.forTitle(title))
+        val spots=active.single { it.id=="noemitspots" }
+        val patch=JSONObject(String(catalog.launchFileBytes(spots,requireNotNull(spots.launch.gamePatch)),Charsets.UTF_8))
+        assertEquals("@ufc6-emitter-spot-signatures-v1",patch.getString("version"))
+        val writes=patch.getJSONArray("mods").getJSONObject(0).getJSONArray("memory")
+        assertEquals(1,writes.length())
+        assertEquals("0x021f9081",writes.getJSONObject(0).getString("offset"))
+        assertEquals("80b9a50800000175b7",writes.getJSONObject(0).getString("off"))
+        assertEquals("80b9a508000001ebb7",writes.getJSONObject(0).getString("on"))
+        assertEquals(setOf("noemitspots","nocrowdprep"),
+            GamePresets.effectivePresetIds(title,setOf("noemitspots","nocrowd","nocrowdprep")))
+        val dir=kotlin.io.path.createTempDirectory("kyty-emitspots").toFile()
+        try {
+            val sources=listOf(spots,active.single { it.id=="nocrowdprep" }).map { p ->
+                p.id to File(dir,p.id+".json").also {
+                    it.writeBytes(catalog.launchFileBytes(p,requireNotNull(p.launch.gamePatch)))
+                }
+            }
+            val combined=JSONObject(PresetGamePatchCombiner(dir).combine(title,sources).readText())
+            assertEquals("@ufc6-effects-combined-v4",combined.getString("version"))
+            assertEquals(2,combined.getJSONArray("mods").length())
+        } finally { dir.deleteRecursively() }
     }
     private val root = File("src/main/assets/presets")
     private val catalog = PresetCatalog(DirectoryPresetSource(root))

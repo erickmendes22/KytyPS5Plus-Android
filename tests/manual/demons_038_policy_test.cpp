@@ -4,6 +4,9 @@
 #include <cstdio>
 #include <array>
 #include "graphics/host_gpu/renderer/MeasuredProducerWords.h"
+#include "graphics/guest_gpu/command_processor/indirectShRegReadPolicy.h"
+#include "graphics/host_gpu/renderer/MeasuredIndirectRead.h"
+#include <cstring>
 using namespace Libs::Graphics::Demons038;
 static void TestPerformanceAdmission() {
     using namespace Common::PerformanceAdmission;
@@ -64,22 +67,50 @@ int main() {
                 0x1000+b,0x1000+e,w,k,4,size)==expected);
             ++cases;
         }
-        Table table;
-        for(size_t i=0;i<Targets.size();++i) {
-            const auto& t=Targets[i];
-            assert(ShapeKnown(t.base,t.words) && DirectIndex(t,t.words,t.words));
-            assert(!DirectIndex(t,t.words,t.words-1) && !DirectIndex(t,t.words-1,t.words));
-            assert(table.Arm(i,uint32_t(i+42),i+1,1,2));
-            assert(table.Find(t.shader,t.Address(),4)->value==i+42);
-            assert(!table.Find(t.shader,t.Address(),8));
-            table.Invalidate(t.Address()+4,1);
-            assert(table.Find(t.shader,t.Address(),4));
+        constexpr uint64_t bases[2][5]={{0x207b00000,0x207b00000,0x20fa6bb20,0x20fa7f500,0x2092e0010},{0x207b00000,0x207b00000,0x20fa6b9a0,0x20fa7f260,0x2092e0010}};
+        constexpr uint32_t indices[2][5]={{31932,35312,4,4,5},{24564,30524,4,4,3}};
+        for(unsigned version=0;version<2;++version) {
+            Hints hints;Table table;
+            for(size_t i=0;i<Consumers.size();++i) {
+                const uint64_t base=bases[version][i],address=base+uint64_t{indices[version][i]}*4;
+                const auto bytes=uint64_t{Shapes[i]}*4;
+                assert(!hints.Observe(Consumers[i],address,Producer+1,base,bytes));
+                assert(!hints.Observe(Consumers[i],base+bytes,Producer,base,bytes));
+                assert(hints.Observe(Consumers[i],address,Producer,base,bytes));
+                const auto t=hints.targets[i];
+                assert(hints.ShapeKnown(base,Shapes[i]) && DirectIndex(t,t.words,t.words));
+                assert(!DirectIndex(t,t.words,t.words-1));
+                assert(table.Arm(i,t,uint32_t(i+42),i+1,1,2));
+                assert(table.Find(t.shader,address,4)->value==i+42);
+                assert(!table.Find(t.shader,address,8));
+                table.Invalidate(address+4,1);
+                assert(table.Find(t.shader,address,4));
+                assert(hints.Observe(t.shader,address+4,Producer,base,bytes));
+                assert(!table.Find(t.shader,address+4,4));
+                table.Invalidate(address+3,1);
+                assert(!table.Find(t.shader,address,4));
+                assert(hints.Observe(t.shader,address+0x100000000ull,Producer,base+0x100000000ull,bytes));
+                assert(table.Arm(i,hints.targets[i],99,9,5,6));
+                assert(table.Find(t.shader,address+0x100000000ull,4)->value==99);
+                table.Invalidate(0,0);
+                assert(!table.Active());
+            }
         }
-        for(const auto& t:Targets) {
-            table.Invalidate(t.Address()+3,1);
-            assert(!table.Find(t.shader,t.Address(),4));
+        namespace Packet=Libs::Graphics::IndirectShRegReadPolicy;
+        for(unsigned offset=0;offset<4096;++offset)for(unsigned n=0;n<=513;++n) {
+            assert(Packet::Eligible(0x10000+offset,n)==(!(offset&3)&&n&&n<=512&&uint64_t(n)*8<=4096-offset));
+            assert(Libs::Graphics::MeasuredIndirectRead::InstanceSpan(0x38,0x10000+offset,4)==!(offset&3));
         }
-        assert(!table.Active());
+        alignas(4096) std::array<uint32_t,1024> raw{},scratch{};
+        for(size_t i=0;i<raw.size();++i)raw[i]=uint32_t(i*3);
+        const uint32_t* ptr=raw.data();
+        assert(!Packet::Snapshot(ptr,16,scratch,[](auto,auto*,auto){return false;}));
+        assert(ptr==raw.data());
+        assert(Packet::Snapshot(ptr,16,scratch,[](auto address,auto* data,auto bytes){
+            std::memcpy(data,reinterpret_cast<const void*>(address),bytes);return true;
+        }));
+        assert(ptr==scratch.data());
+        for(size_t i=0;i<32;++i)assert(ptr[i]==raw[i]);
         std::printf("ReleaseMem and measured producer: %u overwrite cases; five targets passed\n",cases);
     }
     unsigned cases = 0;

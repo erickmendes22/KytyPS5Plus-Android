@@ -233,6 +233,7 @@ public:
     [[nodiscard]] bool TryReadCompletedColorMetadataWord(uint64_t address,uint32_t& word);
     [[nodiscard]] bool TryReadMeasuredIndirectSrt(uint64_t address,void* data,uint64_t bytes, bool ordinary_scalar, bool completed_run=false, bool indirect_record=false);
     [[nodiscard]] bool TryProveDifferentColorMetadataBytes(uint64_t address,uint64_t bytes,uint8_t first);
+    [[nodiscard]] bool TryProveCompletedMetadataSliceNoClear(uint64_t address,uint64_t bytes,uint32_t mask);
     [[nodiscard]] bool TryProveColorMetadataNoClear(uint64_t address,uint64_t bytes,uint32_t decode_mask);
     // Sampled diagnostics only; never submits or reads unresolved GPU data.
     [[nodiscard]] nlohmann::json ObserveColorMetadata(uint64_t address,uint64_t bytes);

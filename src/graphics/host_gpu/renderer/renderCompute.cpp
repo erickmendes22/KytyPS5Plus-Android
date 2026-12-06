@@ -6857,6 +6857,11 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
     const auto& program=*bindings.runtime->program;
     const auto& snapshot=*bindings.runtime->resources;
     if(program.shader_hash!=ExactSmallProducer::Shader || snapshot.user_data.size()!=12)return;
+    const auto words=snapshot.user_data[2];
+    // Reject unobserved shapes before witness setup and logging on the PM4 hot path.
+    const auto destination=Kernel::AddressFold::Fold((uint64_t{snapshot.user_data[5]&0xffffu}<<32u)|snapshot.user_data[4]);
+    if(words!=4 && words!=180 && words!=796 &&
+       !(DemonsSrtHot::Enabled() && MeasuredProducerWords::ShapeKnown(destination,words)))return;
     auto& witness_cache=context.GetBufferCache();
     const auto ticket=witness_cache.BeginHotSamplerWitness(Kernel::AddressFold::Fold(
         (uint64_t{snapshot.user_data[5]&0xffffu}<<32u)|snapshot.user_data[4]));
@@ -6946,11 +6951,11 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
             bindings.buffers[slots[2]],adjustments[2],params)){
             report(false,"measured_params_not_authoritative");return;
         }
-        std::array<uint32_t,Targets.size()> values{};
+        std::array<uint32_t,Consumers.size()> values{};
         ExactSmallProducer::SourceAvailability availability{};
         availability.complete=false;
-        for(size_t i=0;i<Targets.size();++i) {
-            const auto& t=Targets[i];
+        for(size_t i=0;i<Targets().size();++i) {
+            const auto& t=Targets()[i];
             if(t.base!=shape.destination.address || t.words!=shape.words ||
                !DirectIndex(t,params[0],params[1]))continue;
             const uint32_t offset=t.index*4;

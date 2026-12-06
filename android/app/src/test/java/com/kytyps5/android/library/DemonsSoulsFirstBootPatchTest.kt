@@ -216,4 +216,57 @@ class DemonsSoulsFirstBootPatchTest {
             assertFalse(File(out, "demons-souls-first-boot-1.07.json").exists())
         } finally { folder.deleteRecursively() }
     }
+    @Test
+    fun localShadowOnlyPreservesCascadeAndRejectsChangedSignature() {
+        val folder = Files.createTempDirectory("kyty-ds-local-shadow").toFile()
+        try {
+            val executable = File(folder, "eboot.bin")
+            val sites = listOf(
+                0xa0b2e9L to "80b8f0000000014c89ad80feffff0f85",
+                0xa0c1edL to "80b8f00000000175aa496387201a0000",
+                0xa10e46L to "80b8f0000000010f85a00300004889bd",
+                0xaafb75L to "80b8f0000000017538c4c17a10873002",
+                0xaafe48L to "80b8f0000000010f85a8000000c4c17a",
+            )
+            // Sparse ELF with independent executable and read-only segments.
+            val execBase=0x4000L
+            val execSize=0xac0000L
+            val roBase=0xad0000L
+            val roVa=0x24c6000L
+            RandomAccessFile(executable,"rw").use { raf ->
+                raf.setLength(roBase+0x1000L)
+                raf.write(byteArrayOf(0x7f,0x45,0x4c,0x46,2,1))
+                raf.seek(0x20);raf.write(le64(0x40))
+                raf.seek(0x36);raf.write(le16(56));raf.write(le16(2))
+                fun ph(at:Long,flags:Int,base:Long,va:Long,length:Long) {
+                    raf.seek(at);raf.write(le32(1));raf.write(le32(flags))
+                    raf.write(le64(base));raf.write(le64(va));raf.write(le64(va))
+                    raf.write(le64(length));raf.write(le64(length));raf.write(le64(0x1000))
+                }
+                ph(0x40,1,execBase,0,execSize)
+                ph(0x78,4,roBase,roVa,0x1000)
+                for((va,signature) in sites) {
+                    raf.seek(execBase+va)
+                    raf.write(signature.chunked(2).map { it.toInt(16).toByte() }.toByteArray())
+                }
+                raf.seek(roBase+0x21b);raf.write("SpotShadows\u0000".toByteArray())
+            }
+            val result=DemonsSoulsFirstBootPatch.prepare(folder,File(folder,"patches"),
+                firstBoot=false,noLocalLightShadows=true)
+            assertNull(result.error)
+            val mods=JSONObject(requireNotNull(result.path).readText()).getJSONArray("mods")
+            assertEquals(5,mods.length())
+            val emitted=(0 until mods.length()).map {
+                mods.getJSONObject(it).getJSONArray("memory").getJSONObject(0)
+                    .getString("offset").toLong(16)
+            }
+            assertEquals(sites.map { it.first },emitted)
+            RandomAccessFile(executable,"rw").use { raf ->
+                raf.seek(execBase+sites.first().first);raf.writeByte(0)
+            }
+            assertNull(DemonsSoulsFirstBootPatch.prepare(folder,File(folder,"bad"),
+                firstBoot=false,noLocalLightShadows=true).path)
+        } finally { folder.deleteRecursively() }
+    }
+
 }

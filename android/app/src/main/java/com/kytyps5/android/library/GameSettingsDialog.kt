@@ -79,6 +79,7 @@ class GameSettingsDialog(
             minHeight = 42.dp
         }
         val shadows = patch("Sombras: locais, cascata, contato e AO (limita SSR)", current.dsNoSpotShadows)
+        val localShadows = patch("Desativar sombras de luzes locais (mantém sombras solares)", current.dsNoLocalLightShadows)
         val noWater = patch("Água: desativar simulação e passes de superfície", current.dsNoWater)
         val particles = patch("Partículas: reduzir passes e modelos", current.dsNoParticles)
         val cameraDown = patch("Câmera próxima 35°: distância fixa (corrigida)", current.dsCameraDown)
@@ -187,7 +188,7 @@ class GameSettingsDialog(
         with(pages[4]) {
             if(isDs) {
                 addView(label("Patches do jogo",bold=true))
-                listOf(shadows,noWater,particles,cameraDown,staticWater,ssr16,ssrOff,remainingShadows,tessellationDistance,skipHotVolume).forEach { addView(it) }
+                listOf(localShadows,shadows,noWater,particles,cameraDown,staticWater,ssr16,ssrOff,remainingShadows,tessellationDistance,skipHotVolume).forEach { addView(it) }
                 addView(label("Omitir shader 0x15 pode deixar iluminação volumétrica incorreta ou dados antigos. Desligado por padrão; use apenas para teste.",secondary=true))
                 addView(label("A água pode perder detalhes ou superfície visível; Reflexos e sombras restantes têm controles independentes. IBL difusa/GI e névoa atmosférica preservadas.",secondary=true))
             }
@@ -281,6 +282,7 @@ class GameSettingsDialog(
                     demonsSouls1080p = isDs && dsResolution.selectedItemPosition != 0,
                     demonsSouls720p = isDs && dsResolution.selectedItemPosition == 2,
                     dsNoSpotShadows = isDs && shadows.isChecked,
+                    dsNoLocalLightShadows = isDs && localShadows.isChecked,
                     dsNoParticles = isDs && particles.isChecked,
                     dsCameraDown = isDs && cameraDown.isChecked,
                     dsNoWater = isDs && noWater.isChecked,
