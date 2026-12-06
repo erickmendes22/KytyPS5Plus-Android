@@ -2578,6 +2578,7 @@ GpuPipeline::Prefetch RenderExecutor::PrefetchDraw(CommandBuffer& buffer, bool i
 bool RenderExecutor::PrepareDrawRenderState(CommandBuffer& buffer, const DrawCallInfo& draw,
                                             uint32_t            render_target_slice_offset,
 	                                        DrawRenderState& state, bool sample_lookup) {
+	UfcPerf::StageScope stage_scope(UfcPerf::Stage::DrawSetup);
 	const auto& shader_regs       = buffer.GetRegisters().GetShaderRegisters();
 	const auto  color_output_mask = DrawColorOutputMask(buffer.GetRegisters());
 	state.ps_active = buffer.GetShaders().GetPs().ps_regs.data_addr != 0 &&
@@ -3091,6 +3092,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
                                          const DrawIndexBufferSource& index_source,
 	                                     bool primitive_restart_enable,
 	                                     const IndirectDrawArgs* indirect) {
+	UfcPerf::StageScope stage_scope(UfcPerf::Stage::DrawRecord);
 	const PipelineProbe::ScopedRecordPhase record_phase;
     using namespace DemonsPrelightTrace;
     const bool root_trace=DemonsPrelightTrace::Enabled();

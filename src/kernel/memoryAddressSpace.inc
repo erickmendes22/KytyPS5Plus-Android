@@ -281,7 +281,7 @@ public:
 	}
 
 
-	bool TryReadBacking(uint64_t vaddr, void* data, uint64_t size) {
+	bool TryReadBacking(uint64_t vaddr, void* data, uint64_t size, [[maybe_unused]] bool prefer_hint = false) {
 		if (!IsAvailable() || data == nullptr || size == 0 || UINT64_MAX - vaddr < size) {
 			return false;
 		}
@@ -295,10 +295,11 @@ public:
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
 		// The shared lock also guards mapping generation. Hints contain copied
 		// metadata, not an iterator or guest bytes, and cannot survive a remap.
-		static const bool fast = [] {
+		static const bool ds_fast = [] {
 			const char* v = std::getenv("KYTY_DS_LOOKUP_FAST");
 			return v && v[0] == '1' && v[1] == '\0';
 		}();
+		const bool fast = ds_fast || prefer_hint;
 		static thread_local Common::VersionedLookupMemo<MapEntry> hints;
 		if (fast) {
 			if (const auto* entry = hints.FindIf(m_mapping_epoch, [&](const MapEntry& m) {
@@ -941,8 +942,8 @@ public:
             std::span<const uint8_t* const> exact_groups={}) {
 		return m_backing->CompareSrtBacking(plan,expected,exact_groups);
 	}
-	bool TryReadBacking(uint64_t vaddr, void* data, uint64_t size) {
-		return m_backing->TryReadBacking(HostAddress(vaddr, size), data, size);
+	bool TryReadBacking(uint64_t vaddr, void* data, uint64_t size, [[maybe_unused]] bool prefer_hint = false) {
+		return m_backing->TryReadBacking(HostAddress(vaddr, size), data, size, prefer_hint);
 	}
 
 	template <bool copy_private>

@@ -11,13 +11,18 @@ struct Target {
     constexpr uint64_t Address() const { return base+uint64_t{index}*4; }
 };
 inline constexpr uint64_t Producer = 0x22e0328668b00aa3ull;
-inline constexpr std::array<uint64_t,5> Consumers{{
-    0x873eb8affbd8bf12ull,0x8d81d528da05dbb3ull,0x503037057cade3dfull,
-    0xc81ea83ba9cf3225ull,0x357f975113c02969ull
+// Only the three readers with actual accepted small-word certificates in
+// #1012. The 4 MiB attempts did not establish useful admissions; do not
+// repeat expensive producer probes on those shapes. Two live slots per
+// consumer preserve the alternating measured addresses.
+inline constexpr std::array<uint64_t,6> Consumers{{
+    0x503037057cade3dfull,0x503037057cade3dfull,
+    0xc81ea83ba9cf3225ull,0xc81ea83ba9cf3225ull,
+    0x357f975113c02969ull,0x357f975113c02969ull
 }};
-inline constexpr std::array<uint32_t,5> Shapes{{1048576,1048576,24,24,392}};
+inline constexpr std::array<uint32_t,6> Shapes{{24,24,24,24,392,392}};
 constexpr bool CandidateSize(uint64_t bytes) {
-    return bytes==24u*4 || bytes==392u*4 || bytes==1048576u*4;
+    return bytes==24u*4 || bytes==392u*4;
 }
 constexpr bool DirectIndex(const Target& t,uint32_t total,uint32_t period) {
     if(total!=t.words || period!=total || t.index>=total || !CandidateSize(uint64_t{total}*4))return false;
@@ -30,14 +35,18 @@ constexpr bool DirectIndex(const Target& t,uint32_t total,uint32_t period) {
 // validates the full ISA, descriptors, bound inputs, output owner and writer.
 struct Hints {
     std::array<Target,Consumers.size()> targets{};
+    std::array<uint8_t,3> next{};
     bool Observe(uint64_t reader,uint64_t address,uint64_t producer,uint64_t base,uint64_t bytes) {
         if(producer!=Producer || !base || (base&3u) || (address&3u) ||
            !CandidateSize(bytes) || base>UINT64_MAX-bytes || address<base || address-base>bytes-4)return false;
-        for(size_t i=0;i<Consumers.size();++i) {
+        for(size_t i=0;i<Consumers.size();i+=2) {
             if(reader!=Consumers[i] || bytes!=uint64_t{Shapes[i]}*4)continue;
             Target t{base,reader,Shapes[i],uint32_t((address-base)/4)};
             if(!DirectIndex(t,t.words,t.words))return false;
-            targets[i]=t;
+            for(size_t j=i;j<i+2;++j)if(targets[j].base==t.base && targets[j].index==t.index &&
+                                       targets[j].words==t.words)return true;
+            for(size_t j=i;j<i+2;++j)if(!targets[j].base){targets[j]=t;return true;}
+            targets[i+(next[i/2]++&1u)]=t;
             return true;
         }
         return false;

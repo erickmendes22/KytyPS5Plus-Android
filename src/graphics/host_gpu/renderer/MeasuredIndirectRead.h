@@ -8,7 +8,6 @@
 namespace Libs::Graphics::MeasuredIndirectRead {
 inline constexpr uint32_t TargetCount = 9;
 inline constexpr uint32_t IndirectRecordTarget = TargetCount;
-inline constexpr uint32_t IndirectInstanceTarget = TargetCount+1;
 // #984: measured ordinary and branch readers. Identity only scopes attempts;
 // actual ownership and exact writer version certify the returned word.
 constexpr uint32_t TargetIndex(uint32_t opcode, uint64_t shader, uint64_t address,
@@ -65,9 +64,7 @@ constexpr bool RecordSpan(uint32_t opcode,uint64_t address,uint64_t bytes) {
     return opcode==0x38u && address && !(address&3u) && bytes==20 &&
            address<=UINT64_MAX-bytes && bytes<=4096u-(address&4095u);
 }
-constexpr bool InstanceSpan(uint32_t opcode,uint64_t address,uint64_t bytes) {
-    return opcode==0x38u && address && !(address&3u) && bytes==4 && address<=UINT64_MAX-bytes;
-}
+
 template<class Probe,class Wait,class Read>
 bool ClosedRecord(uint64_t writer,uint64_t known,uint64_t current,
                   std::span<uint32_t,5> output,Probe&& probe,Wait&& wait,Read&& read) {

@@ -5,6 +5,8 @@
 #include "graphics/guest_gpu/command_processor/commandProcessor.h"
 #include "graphics/guest_gpu/command_processor/frontOnlyPackets.h"
 #include "graphics/guest_gpu/command_processor/indirectShRegReadPolicy.h"
+#include "graphics/guest_gpu/command_processor/directSgprPacket.h"
+#include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/guest_gpu/command_processor/pm4Dispatch.h"
 #include "graphics/guest_gpu/graphicsRun.h"
 #include "graphics/host_gpu/graphicContext.h"
@@ -2403,6 +2405,7 @@ KYTY_CP_OP_PARSER(CpOpSetContextReg) {
 
 KYTY_CP_OP_PARSER(CpOpSetShaderReg) {
 	KYTY_PROFILER_FUNCTION();
+	UfcPerf::StageScope stage_scope(UfcPerf::Stage::ShaderRegisters);
 
 	auto cmd_offset = buffer[0];
 	if (cmd_offset == Pm4::SH_NOP) {
@@ -2412,6 +2415,39 @@ KYTY_CP_OP_PARSER(CpOpSetShaderReg) {
 	EXIT_NOT_IMPLEMENTED(cmd_offset >= Pm4::SH_NUM);
 
 	auto pfunc = g_hw_sh_func[cmd_offset];
+    static const bool fast_ufc=[] {
+        const auto* v=std::getenv("KYTY_UFC6_PERF");
+        const auto* opt=std::getenv("KYTY_UFC6_DIRECT_SGPR");
+        return v && v[0]=='1' && v[1]=='\0' && (!opt || opt[0]!='0');
+    }();
+    if(fast_ufc) {
+        namespace Packet=HW::DirectSgprPacket;
+        static_assert(Pm4::SPI_SHADER_USER_DATA_PS_0==0xcu && Pm4::SPI_SHADER_USER_DATA_GS_0==0x8cu &&
+            Pm4::SPI_SHADER_USER_DATA_HS_0==0x10cu && Pm4::COMPUTE_USER_DATA_0==0x240u);
+        const auto run=Packet::Decode(cmd_id,cmd_offset,dw);
+        const auto marker=cp.GetUserDataMarker();
+        bool done=false;
+        switch(run.bank) {
+        case Packet::Bank::Ps: if(pfunc==HwShSetPsUserSgpr) {
+            cp.GetShCtx().SetPsUserSgprs(run.slot,run.count,buffer+1,marker);done=true;
+        } break;
+        case Packet::Bank::Gs: if(pfunc==HwShSetGsUserSgpr) {
+            cp.GetShCtx().SetGsUserSgprs(run.slot,run.count,buffer+1,marker);done=true;
+        } break;
+        case Packet::Bank::Hs: if(pfunc==HwShSetHsUserSgpr) {
+            cp.GetShCtx().SetHsUserSgprs(run.slot,run.count,buffer+1,marker);done=true;
+        } break;
+        case Packet::Bank::Cs: if(pfunc==HwShSetCsUserSgpr) {
+            cp.GetShCtx().SetCsUserSgprs(run.slot,run.count,buffer+1,marker);done=true;
+        } break;
+        default: break;
+        }
+        if(done) {
+            cp.SetUserDataMarker(HW::UserSgprType::Unknown);
+            UfcPerf::NoteFastPath(UfcPerf::FastPath::DirectSgprPacket);
+            return run.count+1u;
+        }
+    }
 
 	if (pfunc == nullptr) {
 		auto num_values = KYTY_PM4_LEN(cmd_id) - 2u;

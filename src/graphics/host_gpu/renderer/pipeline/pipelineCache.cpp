@@ -1470,6 +1470,7 @@ struct PipelineCache::ProgramCache {
 			// ShaderParams owns the copied SGPRs for this call.
 			runtime.project_exact_user_data = project_user_data;
 			runtime.read_clean_memory = ReadShaderCleanReplay;
+			runtime.fast_srt_operands = !WalkFan::t_prewalk && !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled();
 			static const bool elide_guards = [] {
 				const char* value = std::getenv("KYTY_DS_SRT_GUARD_ELISION");
 				return !value || std::strcmp(value, "1") == 0;
@@ -1565,6 +1566,14 @@ struct PipelineCache::ProgramCache {
             !WalkFan::t_prewalk && !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled()) {
             runtime.local_exact_memo = true;
             runtime.project_exact_user_data = true;
+            runtime.fast_srt_operands = true;
+            if (!DsCoherentSrtEnabled()) runtime.read_memory = +[](void*,uint64_t address,std::span<uint32_t> words) {
+                if(words.empty())return true;
+                const bool ok=Libs::LibKernel::Memory::TryReadUfcOrdinarySrtBacking(address,words.data(),words.size_bytes());
+                DemonsSrtHot::NoteDispatchOperand(address,words,ok);
+                if(!ok)std::ranges::fill(words,0u);
+                return true;
+            };
             runtime.read_clean_memory = +[](void*, uint64_t addr, std::span<uint32_t> words) {
                 return !words.empty() && Libs::LibKernel::Memory::TryReadUfcExactSrtBacking(
                     addr, words.data(), words.size_bytes());

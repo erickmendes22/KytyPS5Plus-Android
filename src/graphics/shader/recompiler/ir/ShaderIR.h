@@ -11,6 +11,7 @@
 #include "graphics/shader/recompiler/ir/Block.h"
 #include "graphics/shader/recompiler/ir/ResourceSnapshot.h"
 #include "graphics/shader/recompiler/ir/passes/SrtArithmeticProgram.h"
+#include "graphics/shader/recompiler/ir/passes/SrtOperandReplay.h"
 #include "graphics/shader/recompiler/ir/passes/SrtPathReplay.h"
 #include "graphics/shader/recompiler/ir/opcodes/ValueOpcodes.h"
 #include "graphics/shader/shader.h"
@@ -951,6 +952,7 @@ struct ResourcePlan {
     std::vector<std::array<uint32_t,4>> producer_sampler_slots;
     std::vector<uint32_t> producer_sampler_slot_owner;
 	SrtArithmeticProgram               srt_arithmetic;
+	SrtOperandReplay                   srt_operand_replay;
 	std::vector<uint8_t>                sources_outside_blocks;
 	std::unordered_map<const Inst*, std::vector<uint32_t>> control_phi_predecessors;
 	std::vector<SrtRead>                srt_reads;

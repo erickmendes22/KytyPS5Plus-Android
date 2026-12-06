@@ -2252,11 +2252,8 @@ uint64_t BufferCache::GetProducerWritableCandidate(uint64_t address, std::array<
 bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint64_t bytes, bool ordinary_scalar, bool completed_run, bool indirect_record) {
     const auto shader = Common::PerfStats::CurrentTraceShader();
     const auto opcode=Common::PerfStats::CurrentPm4Opcode();
-    const bool indirect_instance=indirect_record && bytes==4;
     const auto target=indirect_record
-        ? (!completed_run && MeasuredIndirectRead::InstanceSpan(opcode,address,bytes)
-            ? MeasuredIndirectRead::IndirectInstanceTarget :
-           MeasuredIndirectRead::RecordSpan(opcode,address,bytes) && !completed_run
+        ? (MeasuredIndirectRead::RecordSpan(opcode,address,bytes) && !completed_run
             ? MeasuredIndirectRead::IndirectRecordTarget : UINT32_MAX)
         : completed_run
             ? (ordinary_scalar ? MeasuredIndirectRead::CompletedRunTarget(opcode,shader,address,bytes) : UINT32_MAX)
@@ -2275,7 +2272,7 @@ bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint6
         writer=WriterTick(address,address+bytes);
     }
     if(!writer || writer>=current ||
-       ((completed_run || indirect_instance) && writer>m_scheduler.GetMasterSemaphore().KnownGpuTick()))return false;
+       (completed_run && writer>m_scheduler.GetMasterSemaphore().KnownGpuTick()))return false;
     ExactSmallProducer::MappingStamp stamp{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) ||
        !stamp.Valid())return false;
@@ -2338,27 +2335,27 @@ bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint6
             std::chrono::steady_clock::now()-begin).count());
     };
     const auto known=m_scheduler.GetMasterSemaphore().KnownGpuTick();
-    const bool accepted=indirect_record && !indirect_instance
+    const bool accepted=indirect_record
         ? MeasuredIndirectRead::ClosedRecord(writer,known,current,std::span<uint32_t,5>(values),
             [&]{return verify(nullptr);},wait,[&](uint32_t* words){return verify(words);})
         : MeasuredIndirectRead::ClosedWord(writer,known,current,values[0],
             [&]{return verify(nullptr);},wait,[&](uint32_t& word){return verify(&word);});
     // Keep residual wait visible; a native read is not automatically free.
     struct Counts { uint64_t attempts=0,hits=0,total_wait_ns=0; };
-    static thread_local std::array<Counts,MeasuredIndirectRead::TargetCount+2> counts{};
+    static thread_local std::array<Counts,MeasuredIndirectRead::TargetCount+1> counts{};
     auto& [attempts,hits,total_wait_ns]=counts[target];
     const auto n=++attempts;
     hits+=accepted;total_wait_ns+=wait_ns;
     if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
         "[DS_{}_CLOSED_READ] attempts={} hits={} wait_ns={} shader={:016x} address=0x{:x} writer={} current={}\n",
-        indirect_instance?"038_INSTANCE":indirect_record?"038":opcode==0x15u?"15":"16",n,hits,total_wait_ns,shader,address,writer,current));
+        indirect_record?"038":opcode==0x15u?"15":"16",n,hits,total_wait_ns,shader,address,writer,current));
     if(!accepted)return false;
     if(wait_ns>=1000000 && (opcode==0x16u || indirect_record)) {
         const auto candidate=MeasuredIndirectRead::candidates.Find(address,bytes,writer);
         MeasuredIndirectRead::candidates.Watch(candidate.shader);
         if(opcode==0x16u && bytes==4)
             MeasuredProducerWords::live.Observe(shader,address,candidate.shader,candidate.address,candidate.bytes);
-        static thread_local std::array<uint64_t,MeasuredIndirectRead::TargetCount+2> slow{};
+        static thread_local std::array<uint64_t,MeasuredIndirectRead::TargetCount+1> slow{};
         const auto event=++slow[target];
         if(event<=16 || (event&(event-1))==0)Log::WriteToConsoleAndLog(fmt::format(
             "[DS_INDIRECT_WRITER_CANDIDATE] op=0x{:x} reader={:016x} address=0x{:x} bytes={} tick={} wait_ns={} word0={:08x} candidate={:016x} begin=0x{:x} size={} evidence=bound_write_not_actual_store\n",

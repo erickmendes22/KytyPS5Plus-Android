@@ -132,7 +132,7 @@ void NoteSpeculative(SpecResult result);
 void NoteStateBind(bool skipped);
 void ReportMaybe();
 enum class Stage : uint8_t { Other, Pipeline, Materialize, SrtWalk, Variant, CoherentRead,
-                             Buffers, Images, Descriptors, IndirectFixup, Flush, Wait, Count };
+                             Buffers, Images, Descriptors, IndirectFixup, Flush, Wait, ShaderRegisters, SrtMemo, DrawSetup, DrawRecord, Count };
 bool DsCostsEnabled();
 bool AstroEnabled();
 bool UfcStageCostsEnabled();
@@ -148,7 +148,9 @@ enum class FastPath : uint8_t {
     SrtCompletedRead, SrtCompletedBytes, SrtCapturedFields, SrtNestedFields, SrtExactWriterWait,
     UniqueImageOwner, MemoCompletedRead, NativeSrtSnapshot,
     InvariantGuardElided, IndirectFillElided, SrtCleanPageProof, CounterGateAdmitted, CounterGateRefused, SrtBatchComparisons, SrtBatchParts, SrtBatchGroups, SrtBatchRefused,
-    MetadataUploadReused, Count
+    MetadataUploadReused, DirectSgprPacket, SrtDecodedOperand,
+    SrtMemoKeyMiss, SrtMemoStale, SrtMemoRefusal, SrtMemoCooldown, SrtMemoAdmission,
+    SrtMemoCaptureRejected, SrtMemoCaptured, SrtMemoHit, Count
 };
 inline thread_local std::array<uint64_t, static_cast<size_t>(FastPath::Count)> sampled_fast_paths {};
 inline void NoteFastPath(FastPath path, uint64_t count = 1) {

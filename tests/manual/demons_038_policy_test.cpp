@@ -7,6 +7,8 @@
 #include "graphics/guest_gpu/command_processor/indirectShRegReadPolicy.h"
 #include "graphics/host_gpu/renderer/MeasuredIndirectRead.h"
 #include <cstring>
+#include "graphics/guest_gpu/command_processor/directSgprPacket.h"
+#include "graphics/shader/recompiler/ir/passes/SrtOperandReplay.h"
 using namespace Libs::Graphics::Demons038;
 static void TestPerformanceAdmission() {
     using namespace Common::PerformanceAdmission;
@@ -54,6 +56,39 @@ static void TestPerformanceAdmission() {
 int main() {
     TestPerformanceAdmission();
     {
+        using namespace Libs::Graphics::HW::DirectSgprPacket;
+        uint64_t cases=0,admitted=0;
+        for(uint32_t off=0;off<0x300;++off)for(uint32_t count=0;count<65;++count)
+        for(uint32_t remaining=0;remaining<70;++remaining)for(uint32_t flag:{0u,1u,2u,0x100u}) {
+            constexpr uint32_t bases[]={0xc,0x8c,0x10c,0x240},lengths[]={32,32,32,16};
+            Bank expected=Bank::None;uint32_t slot=0;
+            for(unsigned b=0;b<4;++b)if(!flag&&count&&off>=bases[b]&&off<bases[b]+lengths[b]&&count<=bases[b]+lengths[b]-off&&remaining>=count+2){expected=static_cast<Bank>(b+1);slot=off-bases[b];}
+            const auto actual=Decode(0xc0007600u|(count<<16)|flag,off,remaining);
+            assert(actual.bank==expected);
+            if(expected!=Bank::None){assert(actual.slot==slot&&actual.count==count);++admitted;}
+            else assert(actual.count==0);
+            ++cases;
+        }
+        std::printf("SET_SH_REG decoder: %llu cases, %llu admitted\n",(unsigned long long)cases,(unsigned long long)admitted);
+        using R=Libs::Graphics::ShaderRecompiler::IR::SrtOperandReplay;
+        R recipes;recipes.recipes.resize(2);assert(recipes.Find(2)==nullptr);
+        auto& op=recipes.recipes[0].operands[0];uint64_t value=99;unsigned calls=0;
+        auto slow=[&](uint64_t& out){++calls;out=17;return true;};
+        auto eval=[&](const Libs::Graphics::ShaderRecompiler::IR::Inst* inst,uint32_t slot,uint64_t& out){++calls;assert(inst&&slot==1);out=27;return true;};
+        assert(R::Read(op,value,eval,slow)&&value==17&&calls==1);
+        op.slot=R::Immediate;op.bits=UINT64_MAX;
+        assert(R::Read(op,value,eval,slow)&&value==UINT64_MAX&&calls==1);
+        op.slot=1;op.inst=reinterpret_cast<const Libs::Graphics::ShaderRecompiler::IR::Inst*>(&recipes);
+        assert(R::Read(op,value,eval,slow)&&value==27&&calls==2);
+        auto fail=[&](const Libs::Graphics::ShaderRecompiler::IR::Inst*,uint32_t,uint64_t&){++calls;return false;};
+        assert(!R::Read(op,value,fail,slow)&&calls==3);
+        for(uint64_t n=0;n<100000;++n){
+            op.slot=R::Immediate;op.bits=n*0x9e3779b97f4a7c15ull;
+            assert(R::Read(op,value,eval,slow)&&value==op.bits);
+        }
+        std::puts("SRT decoded operand: 100000 changing values and failure/reader order passed");
+    }
+    {
         using namespace Common::PerformanceAdmission;
         using namespace Libs::Graphics::MeasuredProducerWords;
         unsigned cases=0;
@@ -68,39 +103,32 @@ int main() {
                 0x1000+b,0x1000+e,w,k,4)==expected);
             ++cases;
         }
-        constexpr uint64_t bases[2][5]={{0x207b00000,0x207b00000,0x20fa6bb20,0x20fa7f500,0x2092e0010},{0x207b00000,0x207b00000,0x20fa6b9a0,0x20fa7f260,0x2092e0010}};
-        constexpr uint32_t indices[2][5]={{31932,35312,4,4,5},{24564,30524,4,4,3}};
-        for(unsigned version=0;version<2;++version) {
-            Hints hints;Table table;
-            for(size_t i=0;i<Consumers.size();++i) {
-                const uint64_t base=bases[version][i],address=base+uint64_t{indices[version][i]}*4;
-                const auto bytes=uint64_t{Shapes[i]}*4;
-                assert(!hints.Observe(Consumers[i],address,Producer+1,base,bytes));
-                assert(!hints.Observe(Consumers[i],base+bytes,Producer,base,bytes));
-                assert(hints.Observe(Consumers[i],address,Producer,base,bytes));
-                const auto t=hints.targets[i];
-                assert(hints.ShapeKnown(base,Shapes[i]) && DirectIndex(t,t.words,t.words));
+        Hints hints;Table table;
+        for(size_t i=0;i<Consumers.size();i+=2){
+            const uint64_t base=0x200000000ull+i*0x10000,bytes=uint64_t{Shapes[i]}*4;
+            assert(!hints.Observe(Consumers[i],base+16,Producer+1,base,bytes));
+            assert(!hints.Observe(Consumers[i],base+16,Producer,base,4194304));
+            assert(!hints.Observe(Consumers[i],base+bytes,Producer,base,bytes));
+            assert(hints.Observe(Consumers[i],base+16,Producer,base,bytes));
+            assert(hints.Observe(Consumers[i],base+20,Producer,base,bytes));
+            for(unsigned n=0;n<4096;++n)assert(hints.Observe(Consumers[i],base+16+(n&1)*4,Producer,base,bytes));
+            for(size_t j=i;j<i+2;++j){
+                auto t=hints.targets[j];assert(t.base==base&&t.index==4+j-i);
                 assert(!DirectIndex(t,t.words,t.words-1));
-                assert(table.Arm(i,t,uint32_t(i+42),i+1,1,2));
-                assert(table.Find(t.shader,address,4)->value==i+42);
-                assert(!table.Find(t.shader,address,8));
-                table.Invalidate(address+4,1);
-                assert(table.Find(t.shader,address,4));
-                assert(hints.Observe(t.shader,address+4,Producer,base,bytes));
-                assert(!table.Find(t.shader,address+4,4));
-                table.Invalidate(address+3,1);
-                assert(!table.Find(t.shader,address,4));
-                assert(hints.Observe(t.shader,address+0x100000000ull,Producer,base+0x100000000ull,bytes));
-                assert(table.Arm(i,hints.targets[i],99,9,5,6));
-                assert(table.Find(t.shader,address+0x100000000ull,4)->value==99);
-                table.Invalidate(0,0);
-                assert(!table.Active());
+                assert(table.Arm(j,t,100+j,1+j,1,2));
+                assert(table.Find(t.shader,t.Address(),4)->value==100+j);
             }
+            table.Invalidate(base+16,4);
+            assert(!table.Find(Consumers[i],base+16,4));
+            assert(table.Find(Consumers[i],base+20,4));
+            assert(hints.Observe(Consumers[i],base+0x100000000ull+16,Producer,base+0x100000000ull,bytes));
+            assert(hints.ShapeKnown(base+0x100000000ull,Shapes[i]));
+            assert(!table.Find(Consumers[i],base+0x100000000ull+16,4));
+            table.Invalidate(0,0);assert(!table.Active());
         }
         namespace Packet=Libs::Graphics::IndirectShRegReadPolicy;
         for(unsigned offset=0;offset<4096;++offset)for(unsigned n=0;n<=513;++n) {
             assert(Packet::Eligible(0x10000+offset,n)==(!(offset&3)&&n&&n<=512&&uint64_t(n)*8<=4096-offset));
-            assert(Libs::Graphics::MeasuredIndirectRead::InstanceSpan(0x38,0x10000+offset,4)==!(offset&3));
         }
         alignas(4096) std::array<uint32_t,1024> raw{},scratch{};
         for(size_t i=0;i<raw.size();++i)raw[i]=uint32_t(i*3);
@@ -112,7 +140,7 @@ int main() {
         }));
         assert(ptr==scratch.data());
         for(size_t i=0;i<32;++i)assert(ptr[i]==raw[i]);
-        std::printf("Baseline four-byte flip overwrite and measured producer: %u overwrite cases; five targets passed\n",cases);
+        std::printf("Baseline four-byte flip overwrite and measured producer: %u overwrite cases; three two-slot consumers passed\n",cases);
     }
     unsigned cases = 0;
     for (unsigned flags = 0; flags < 64; ++flags)

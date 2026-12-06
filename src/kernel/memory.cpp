@@ -1459,6 +1459,20 @@ bool UfcExactSrtSerial() {
     return !back || back->Idle();
 }
 
+// The versioned mapping hint is only metadata, guarded by the original shared lock.
+// Ordinary scalar semantics and the exact reader's ownership checks are unchanged.
+static bool UfcSrtLookupHint() {
+    static const bool enabled=[] {
+        const auto* option=std::getenv("KYTY_UFC6_SRT_LOOKUP");
+        return !option || option[0]!='0';
+    }();
+    return enabled;
+}
+bool TryReadUfcOrdinarySrtBacking(uint64_t address,void* data,uint64_t size) {
+    return g_guest_address_space && g_guest_address_space->TryReadBacking(
+        address,data,size,UfcSrtLookupHint() && size<=4096 && UfcExactSrtSerial());
+}
+
 bool TryReadUfcExactSrtBacking(uint64_t vaddr, void* data, uint64_t size) {
     const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::CoherentRead);
     uint64_t address=0;
@@ -1483,7 +1497,7 @@ bool TryReadUfcExactSrtBacking(uint64_t vaddr, void* data, uint64_t size) {
            [&]{return buffers.HasPendingBackingPublication(address,size);},
            [&]{return images.HasCachedImageOverlap(address,size);}) ||
        scheduler.HasOutstandingPriorityBackingWrite(address,size))return false;
-    if(!TryReadBacking(address,data,size))return false;
+    if(!g_guest_address_space || !g_guest_address_space->TryReadBacking(address,data,size,UfcSrtLookupHint()))return false;
     const bool stable=GetShaderResourceMappingStamp(after,after_mapping)&&backing==after&&mapping==after_mapping&&
         dirty==buffers.GpuDirtyGeneration()&&image==images.ImageRegistrationEpoch()&&
         !buffers.HasPendingBackingPublication(address,size)&&
@@ -1777,9 +1791,7 @@ bool TryReadDs038IndirectBacking(uint64_t address, void* data, uint64_t size, co
         if(const auto* exact=buffers.ExactProducerMirrorBytes(folded,size)) {
             std::memcpy(data,exact,size);return true;
         }
-        // A first-instance probe may use an already completed, exact native writer.
-        // It must never wait: a refused probe keeps the original CPU record path.
-        return buffers.TryReadMeasuredIndirectSrt(folded,data,size,true,false,true);
+        return size==20 && buffers.TryReadMeasuredIndirectSrt(folded,data,size,true,false,true);
     }
     return TryReadExactIndirectBacking(address,data,size,consumer,true);
 }

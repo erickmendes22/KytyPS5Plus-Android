@@ -1864,8 +1864,16 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 	    std::getenv("KYTY_DS_SRT_EXACT"), std::getenv("KYTY_UFC6_PERF"),
 	    std::getenv("KYTY_UFC6_EXACT_SRT"), std::getenv("KYTY_ASTRO_PERF"),
 	    std::getenv("KYTY_ASTRO_SRT_ARITHMETIC"));
-	if (exact_srt && DemonsCausalMatrix::Mode() == DemonsCausalMatrix::Control)
-		CompileSrtArithmeticProgram(plan);
+	if (exact_srt && DemonsCausalMatrix::Mode() == DemonsCausalMatrix::Control) {
+        CompileSrtArithmeticProgram(plan);
+        static const bool decode_operands=[] {
+            const auto* ds=std::getenv("KYTY_DS_PERF");
+            const auto* ufc=std::getenv("KYTY_UFC6_PERF");
+            const auto* option=std::getenv("KYTY_SRT_OPERAND_REPLAY");
+            return ((ds && ds[0]=='1') || (ufc && ufc[0]=='1')) && (!option || option[0]!='0');
+        }();
+        if(decode_operands)CompileSrtOperandReplay(plan);
+    }
 	return plan;
 }
 
