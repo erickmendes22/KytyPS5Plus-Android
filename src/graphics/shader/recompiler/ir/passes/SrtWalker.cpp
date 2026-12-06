@@ -356,7 +356,7 @@ void SetSrtHostRead(SrtHostRead read) {
 SrtRuntime SrtReadCapture::ObservedRuntime() {
 	auto runtime = m_source;
 	runtime.userdata = this;
-	const bool extended = ExtendedScalarRunsEnabled() || m_source.exact_matrix_runs;
+	const bool extended = ExtendedScalarRunsEnabled() || m_source.exact_matrix_runs || m_source.local_exact_memo;
 	runtime.read_scalar_run = extended && m_source.read_scalar_run != nullptr ? ReadScalarRun : nullptr;
 	runtime.read_clean_run = extended && m_source.read_clean_run != nullptr ? ReadCleanRun : nullptr;
 	runtime.read_specialization_memory = m_source.read_specialization_memory != nullptr
