@@ -15,6 +15,11 @@ on:
         required: false
         type: boolean
         default: false
+      signing_preflight:
+        description: "Verify the configured signing key only; do not compile"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   # Native-only validation and signed APK delivery must not cancel each
@@ -28,12 +33,15 @@ permissions:
 
 env:
   NDK_VERSION: 28.2.13676358
+  # Public certificate fingerprint explicitly configured by the repository owner.
+  # Empty preserves the previous identity; never silently generate a replacement.
+  KYTY_MIGRATION_SIGNER_SHA256: ${{ vars.KYTY_MIGRATION_SIGNER_SHA256 }}
 
 jobs:
   apk:
     # Build after the focused synthetic regressions pass. Device measurements
     # require the signed APK and are evaluated after delivery.
-    if: ${{ !contains(github.event.head_commit.message, '[native-only]') && !contains(github.event.head_commit.message, '[signing-preflight]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[native-only]') && !((github.event_name == 'workflow_dispatch' && inputs.signing_preflight) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[signing-preflight]'))) }}
     name: Build APK
     needs: fast-regressions  # Only focused DS/UFC checks gate an installable test APK
     runs-on: ubuntu-24.04
@@ -59,25 +67,31 @@ jobs:
       - name: Signing key
         env:
           KEYSTORE_B64: ${{ secrets.KYTY_KEYSTORE_B64 }}
+          MIGRATION_KEYSTORE_B64: ${{ secrets.KYTY_MIGRATION_KEYSTORE_B64 }}
         run: |
+          set -euo pipefail
+          umask 077
+          if [ -n "$KYTY_MIGRATION_SIGNER_SHA256" ]; then
+            [[ "$KYTY_MIGRATION_SIGNER_SHA256" =~ ^[a-f0-9]{64}$ ]] || { echo "::error::Invalid configured signing fingerprint"; exit 1; }
+            : "${MIGRATION_KEYSTORE_B64:?Missing permanent migration signing secret}"
+            KEYSTORE_B64="$MIGRATION_KEYSTORE_B64"
+          fi
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
             echo "KYTY_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
           fi
 
-      - name: Preserve fallback signing identity
-        id: fallback_signing_cache
-        uses: actions/cache@v4
+      - name: Restore legacy signing identity (only when no permanent secret)
+        if: env.KYTY_MIGRATION_SIGNER_SHA256 == '' && env.KYTY_KEYSTORE_FILE == ''
+        uses: actions/cache/restore@v4
         with:
           path: ~/.android/debug.keystore
           key: kytyps5-plus-signing-v1
 
       - name: Select the cached fallback signing key explicitly
-        if: env.KYTY_KEYSTORE_FILE == ''
+        if: env.KYTY_MIGRATION_SIGNER_SHA256 == '' && env.KYTY_KEYSTORE_FILE == ''
         run: |
           fallback="$HOME/.android/debug.keystore"
-          # Never generate a new signing identity. GitHub caches are scoped to
-          # branches; a new feature branch can miss the stable signing cache.
           if [ ! -f "$fallback" ]; then
             echo "::error::Stable KytyPS5 Plus signing keystore is unavailable. Refusing to create an incompatible APK."
             exit 1
@@ -86,27 +100,39 @@ jobs:
           echo "KYTY_KEYSTORE_FILE=$fallback" >> "$GITHUB_ENV"
           echo "KYTY_USE_FALLBACK_SIGNING=1" >> "$GITHUB_ENV"
 
-      - name: Verify update-compatible signing certificate
+      - name: Verify pinned certificate and prove private signing key
         env:
           KYTY_KEYSTORE_PASSWORD: ${{ secrets.KYTY_KEYSTORE_PASSWORD }}
           KYTY_KEY_ALIAS: ${{ secrets.KYTY_KEY_ALIAS }}
+          KYTY_KEY_PASSWORD: ${{ secrets.KYTY_KEY_PASSWORD }}
+          MIGRATION_STORE_PASSWORD: ${{ secrets.KYTY_MIGRATION_KEYSTORE_PASSWORD }}
+          MIGRATION_ALIAS: ${{ secrets.KYTY_MIGRATION_KEY_ALIAS }}
+          MIGRATION_KEY_PASSWORD: ${{ secrets.KYTY_MIGRATION_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           : "${KYTY_KEYSTORE_FILE:?Missing stable release keystore}"
-          if [ "${KYTY_USE_FALLBACK_SIGNING:-0}" = "1" ]; then
-            cert_password=android
-            cert_alias=androiddebugkey
-          else
-            cert_password="${KYTY_KEYSTORE_PASSWORD:?Missing signing password}"
-            cert_alias="${KYTY_KEY_ALIAS:?Missing signing alias}"
+          if [ -n "$KYTY_MIGRATION_SIGNER_SHA256" ]; then
+            export KYTY_KEYSTORE_PASSWORD="${MIGRATION_STORE_PASSWORD:?Missing migration store password}"
+            export KYTY_KEY_ALIAS="${MIGRATION_ALIAS:?Missing migration alias}"
+            export KYTY_KEY_PASSWORD="${MIGRATION_KEY_PASSWORD:?Missing migration key password}"
+          elif [ "${KYTY_USE_FALLBACK_SIGNING:-0}" = "1" ]; then
+            export KYTY_KEYSTORE_PASSWORD=android KYTY_KEY_ALIAS=androiddebugkey KYTY_KEY_PASSWORD=android
           fi
-          # SHA-256 of DER certificate = Android's APK signing certificate fingerprint.
-          actual=$(keytool -exportcert -keystore "$KYTY_KEYSTORE_FILE" -storepass "$cert_password" -alias "$cert_alias" | sha256sum | awk '{print $1}')
-          expected=8f5f176fc9fc9654de485ac73a8d1873ceb2b61122fd93f9da95717aa1309ee0
+          : "${KYTY_KEYSTORE_PASSWORD:?Missing signing password}"
+          : "${KYTY_KEY_ALIAS:?Missing signing alias}"
+          : "${KYTY_KEY_PASSWORD:?Missing key password}"
+          expected="${KYTY_MIGRATION_SIGNER_SHA256:-8f5f176fc9fc9654de485ac73a8d1873ceb2b61122fd93f9da95717aa1309ee0}"
+          actual=$(keytool -exportcert -keystore "$KYTY_KEYSTORE_FILE" -storepass:env KYTY_KEYSTORE_PASSWORD -alias "$KYTY_KEY_ALIAS" | sha256sum | awk '{print $1}')
           if [ "$actual" != "$expected" ]; then
-            echo "::error::APK update would change its signing certificate: $actual (expected $expected)"
+            echo "::error::APK update would change its configured signing certificate: $actual (expected $expected)"
             exit 1
           fi
+          printf 'signing preflight\n' > "$RUNNER_TEMP/signing-probe.txt"
+          jar cf "$RUNNER_TEMP/signing-probe.jar" -C "$RUNNER_TEMP" signing-probe.txt
+          jarsigner -keystore "$KYTY_KEYSTORE_FILE" -storepass:env KYTY_KEYSTORE_PASSWORD \
+            -keypass:env KYTY_KEY_PASSWORD "$RUNNER_TEMP/signing-probe.jar" "$KYTY_KEY_ALIAS"
+          jarsigner -verify "$RUNNER_TEMP/signing-probe.jar"
+          rm -f "$RUNNER_TEMP/signing-probe.jar" "$RUNNER_TEMP/signing-probe.txt"
           echo "Stable APK update certificate verified: $actual"
 
       - name: Compute native compatibility key
@@ -282,10 +308,21 @@ jobs:
           KYTY_KEYSTORE_PASSWORD: ${{ secrets.KYTY_KEYSTORE_PASSWORD }}
           KYTY_KEY_ALIAS: ${{ secrets.KYTY_KEY_ALIAS }}
           KYTY_KEY_PASSWORD: ${{ secrets.KYTY_KEY_PASSWORD }}
+          MIGRATION_STORE_PASSWORD: ${{ secrets.KYTY_MIGRATION_KEYSTORE_PASSWORD }}
+          MIGRATION_ALIAS: ${{ secrets.KYTY_MIGRATION_KEY_ALIAS }}
+          MIGRATION_KEY_PASSWORD: ${{ secrets.KYTY_MIGRATION_KEY_PASSWORD }}
         run: |
-          if [ "${KYTY_USE_FALLBACK_SIGNING:-0}" = "1" ]; then
+          set -euo pipefail
+          if [ -n "$KYTY_MIGRATION_SIGNER_SHA256" ]; then
+            export KYTY_KEYSTORE_PASSWORD="${MIGRATION_STORE_PASSWORD:?Missing migration store password}"
+            export KYTY_KEY_ALIAS="${MIGRATION_ALIAS:?Missing migration alias}"
+            export KYTY_KEY_PASSWORD="${MIGRATION_KEY_PASSWORD:?Missing migration key password}"
+          elif [ "${KYTY_USE_FALLBACK_SIGNING:-0}" = "1" ]; then
             export KYTY_KEYSTORE_PASSWORD=android KYTY_KEY_ALIAS=androiddebugkey KYTY_KEY_PASSWORD=android
           fi
+          : "${KYTY_KEYSTORE_PASSWORD:?Missing signing password}"
+          : "${KYTY_KEY_ALIAS:?Missing signing alias}"
+          : "${KYTY_KEY_PASSWORD:?Missing key password}"
           if [ "$GITHUB_REF_NAME" = investigate/ds-htile-origin-apk-20261125 ]; then
             P8_CAPTURE_LAYER_ARG="-PkytyP8CaptureLayer=$RUNNER_TEMP/p8-layer/libVkLayer_gfxreconstruct.so"
           fi
@@ -306,7 +343,13 @@ jobs:
           if [ "$GITHUB_REF_NAME" = investigate/ds-htile-origin-apk-20261125 ]; then
             unzip -l KytyPS5-Plus-*.apk | grep lib/arm64-v8a/libVkLayer_gfxreconstruct.so
           fi
-          "$ANDROID_SDK_ROOT/build-tools/$(ls "$ANDROID_SDK_ROOT/build-tools" | sort -V | tail -1)/apksigner" verify --print-certs KytyPS5-Plus-*.apk
+          set -euo pipefail
+          signer_report=$("$ANDROID_SDK_ROOT/build-tools/$(ls "$ANDROID_SDK_ROOT/build-tools" | sort -V | tail -1)/apksigner" verify --print-certs KytyPS5-Plus-*.apk)
+          printf '%s\n' "$signer_report"
+          expected="${KYTY_MIGRATION_SIGNER_SHA256:-8f5f176fc9fc9654de485ac73a8d1873ceb2b61122fd93f9da95717aa1309ee0}"
+          actual=$(printf '%s\n' "$signer_report" | awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}')
+          count=$(printf '%s\n' "$signer_report" | grep -c '^Signer #[0-9][0-9]* certificate SHA-256 digest:')
+          [ "$count" = 1 ] && [ "$actual" = "$expected" ] || { echo "::error::Packaged APK certificate mismatch"; exit 1; }
           sha256sum KytyPS5-Plus-*.apk
           python3 android/ci/check_guest_pointer_abi.py KytyPS5-Plus-*.apk
 
@@ -326,8 +369,8 @@ jobs:
 
   signing-preflight:
     # Explicit recovery check only; normal APK/native policy is unchanged.
-    if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[signing-preflight]') }}
-    name: Verify original signing identity only
+    if: ${{ ((github.event_name == 'workflow_dispatch' && inputs.signing_preflight) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[signing-preflight]'))) }}
+    name: Verify configured signing identity only
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -338,6 +381,7 @@ jobs:
           java-version: '21'
 
       - name: Inspect existing signing cache metadata (read-only)
+        if: env.KYTY_MIGRATION_SIGNER_SHA256 == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -354,25 +398,31 @@ jobs:
       - name: Signing key
         env:
           KEYSTORE_B64: ${{ secrets.KYTY_KEYSTORE_B64 }}
+          MIGRATION_KEYSTORE_B64: ${{ secrets.KYTY_MIGRATION_KEYSTORE_B64 }}
         run: |
+          set -euo pipefail
+          umask 077
+          if [ -n "$KYTY_MIGRATION_SIGNER_SHA256" ]; then
+            [[ "$KYTY_MIGRATION_SIGNER_SHA256" =~ ^[a-f0-9]{64}$ ]] || { echo "::error::Invalid configured signing fingerprint"; exit 1; }
+            : "${MIGRATION_KEYSTORE_B64:?Missing permanent migration signing secret}"
+            KEYSTORE_B64="$MIGRATION_KEYSTORE_B64"
+          fi
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
             echo "KYTY_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
           fi
 
-      - name: Preserve fallback signing identity
-        id: fallback_signing_cache
+      - name: Restore legacy signing identity (only when no permanent secret)
+        if: env.KYTY_MIGRATION_SIGNER_SHA256 == '' && env.KYTY_KEYSTORE_FILE == ''
         uses: actions/cache/restore@v4
         with:
           path: ~/.android/debug.keystore
           key: kytyps5-plus-signing-v1
 
       - name: Select the cached fallback signing key explicitly
-        if: env.KYTY_KEYSTORE_FILE == ''
+        if: env.KYTY_MIGRATION_SIGNER_SHA256 == '' && env.KYTY_KEYSTORE_FILE == ''
         run: |
           fallback="$HOME/.android/debug.keystore"
-          # Never generate a new signing identity. GitHub caches are scoped to
-          # branches; a new feature branch can miss the stable signing cache.
           if [ ! -f "$fallback" ]; then
             echo "::error::Stable KytyPS5 Plus signing keystore is unavailable. Refusing to create an incompatible APK."
             exit 1
@@ -381,48 +431,47 @@ jobs:
           echo "KYTY_KEYSTORE_FILE=$fallback" >> "$GITHUB_ENV"
           echo "KYTY_USE_FALLBACK_SIGNING=1" >> "$GITHUB_ENV"
 
-      - name: Verify update-compatible signing certificate
-        env:
-          KYTY_KEYSTORE_PASSWORD: ${{ secrets.KYTY_KEYSTORE_PASSWORD }}
-          KYTY_KEY_ALIAS: ${{ secrets.KYTY_KEY_ALIAS }}
-        run: |
-          set -euo pipefail
-          : "${KYTY_KEYSTORE_FILE:?Missing stable release keystore}"
-          if [ "${KYTY_USE_FALLBACK_SIGNING:-0}" = "1" ]; then
-            cert_password=android
-            cert_alias=androiddebugkey
-          else
-            cert_password="${KYTY_KEYSTORE_PASSWORD:?Missing signing password}"
-            cert_alias="${KYTY_KEY_ALIAS:?Missing signing alias}"
-          fi
-          # SHA-256 of DER certificate = Android's APK signing certificate fingerprint.
-          actual=$(keytool -exportcert -keystore "$KYTY_KEYSTORE_FILE" -storepass "$cert_password" -alias "$cert_alias" | sha256sum | awk '{print $1}')
-          expected=8f5f176fc9fc9654de485ac73a8d1873ceb2b61122fd93f9da95717aa1309ee0
-          if [ "$actual" != "$expected" ]; then
-            echo "::error::APK update would change its signing certificate: $actual (expected $expected)"
-            exit 1
-          fi
-          echo "Stable APK update certificate verified: $actual"
-
-      - name: Prove the private key can sign
+      - name: Verify pinned certificate and prove private signing key
         env:
           KYTY_KEYSTORE_PASSWORD: ${{ secrets.KYTY_KEYSTORE_PASSWORD }}
           KYTY_KEY_ALIAS: ${{ secrets.KYTY_KEY_ALIAS }}
           KYTY_KEY_PASSWORD: ${{ secrets.KYTY_KEY_PASSWORD }}
+          MIGRATION_STORE_PASSWORD: ${{ secrets.KYTY_MIGRATION_KEYSTORE_PASSWORD }}
+          MIGRATION_ALIAS: ${{ secrets.KYTY_MIGRATION_KEY_ALIAS }}
+          MIGRATION_KEY_PASSWORD: ${{ secrets.KYTY_MIGRATION_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ "${KYTY_USE_FALLBACK_SIGNING:-0}" = "1" ]; then
+          : "${KYTY_KEYSTORE_FILE:?Missing stable release keystore}"
+          if [ -n "$KYTY_MIGRATION_SIGNER_SHA256" ]; then
+            export KYTY_KEYSTORE_PASSWORD="${MIGRATION_STORE_PASSWORD:?Missing migration store password}"
+            export KYTY_KEY_ALIAS="${MIGRATION_ALIAS:?Missing migration alias}"
+            export KYTY_KEY_PASSWORD="${MIGRATION_KEY_PASSWORD:?Missing migration key password}"
+          elif [ "${KYTY_USE_FALLBACK_SIGNING:-0}" = "1" ]; then
             export KYTY_KEYSTORE_PASSWORD=android KYTY_KEY_ALIAS=androiddebugkey KYTY_KEY_PASSWORD=android
+          fi
+          : "${KYTY_KEYSTORE_PASSWORD:?Missing signing password}"
+          : "${KYTY_KEY_ALIAS:?Missing signing alias}"
+          : "${KYTY_KEY_PASSWORD:?Missing key password}"
+          expected="${KYTY_MIGRATION_SIGNER_SHA256:-8f5f176fc9fc9654de485ac73a8d1873ceb2b61122fd93f9da95717aa1309ee0}"
+          actual=$(keytool -exportcert -keystore "$KYTY_KEYSTORE_FILE" -storepass:env KYTY_KEYSTORE_PASSWORD -alias "$KYTY_KEY_ALIAS" | sha256sum | awk '{print $1}')
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::APK update would change its configured signing certificate: $actual (expected $expected)"
+            exit 1
           fi
           printf 'signing preflight\n' > "$RUNNER_TEMP/signing-probe.txt"
           jar cf "$RUNNER_TEMP/signing-probe.jar" -C "$RUNNER_TEMP" signing-probe.txt
           jarsigner -keystore "$KYTY_KEYSTORE_FILE" -storepass:env KYTY_KEYSTORE_PASSWORD \
             -keypass:env KYTY_KEY_PASSWORD "$RUNNER_TEMP/signing-probe.jar" "$KYTY_KEY_ALIAS"
           jarsigner -verify "$RUNNER_TEMP/signing-probe.jar"
-          rm -f "$RUNNER_TEMP/signing-probe.jar" "$RUNNER_TEMP/signing-probe.txt" "$RUNNER_TEMP/release.jks"
+          rm -f "$RUNNER_TEMP/signing-probe.jar" "$RUNNER_TEMP/signing-probe.txt"
+          echo "Stable APK update certificate verified: $actual"
+
+      - name: Remove temporary key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
 
   fast-regressions:
-    if: ${{ !contains(github.event.head_commit.message, '[signing-preflight]') }}
+    if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.signing_preflight) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[signing-preflight]'))) }}
     name: Fast DS/UFC source and unit checks
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -637,7 +686,7 @@ jobs:
 
   native-regressions:
     if: >-
-      ${{ !contains(github.event.head_commit.message, '[signing-preflight]') && ((github.event_name == 'workflow_dispatch' && inputs.full_regressions) ||
+      ${{ !((github.event_name == 'workflow_dispatch' && inputs.signing_preflight) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[signing-preflight]'))) && ((github.event_name == 'workflow_dispatch' && inputs.full_regressions) ||
           (github.event_name == 'push' && contains(github.event.head_commit.message, '[native regressions]')) ||
           github.ref_name == 'investigate/ds-htile-origin-apk-20261125') }}
     name: Full native regression tests (explicit opt-in, nonblocking)
