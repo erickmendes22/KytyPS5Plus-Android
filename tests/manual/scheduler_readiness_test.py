@@ -25,6 +25,8 @@ import tempfile
 
 PREFIX = r"""
 #include "kernel/addressFold.h"
+#include "graphics/host_gpu/renderer/priorityBackingWrite.h"
+namespace PriorityBackingWrite = Libs::Graphics::PriorityBackingWrite;
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
