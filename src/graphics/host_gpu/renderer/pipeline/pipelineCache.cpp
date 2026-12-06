@@ -1503,6 +1503,18 @@ struct PipelineCache::ProgramCache {
 				return Libs::LibKernel::Memory::IsMappedRange(addr, words.size_bytes()) &&
 				       ReadShaderCleanReplay(ctx, addr, words);
 			};
+            if (!diagnostic && MeasuredIndirectRead::NativeLeafConsumer(opcode,params.hash)) {
+                runtime.read_scalar_run=+[](void* ctx,uint64_t addr,std::span<uint32_t> words) {
+                    if(!Libs::LibKernel::Memory::IsMappedRange(addr,words.size_bytes()))return false;
+                    if(ReadShaderCleanReplay(ctx,addr,words))return true;
+                    // Pending words still enter the original walker, which can
+                    // defer GPU-only leaves. Never wait inside this batch proof.
+                    const bool ok=Libs::LibKernel::Memory::TryReadCompletedMeasuredIndirectSrtRunBacking(
+                        addr,words.data(),words.size_bytes());
+                    if(ok)DemonsSrtHot::NoteDispatchOperand(addr,words,true);
+                    return ok;
+                };
+            }
             if (!diagnostic && params.hash==DemonsSrtHot::MatrixReaderShader && opcode==0x35u) {
                 runtime.exact_matrix_runs=true;
                 runtime.read_scalar_run=+[](void* ctx,uint64_t addr,std::span<uint32_t> words) {

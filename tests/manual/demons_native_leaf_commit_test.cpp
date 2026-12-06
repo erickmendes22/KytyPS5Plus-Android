@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/renderer/demonsNativeLeafCommit.h"
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cstdio>
 #include <numeric>
@@ -55,5 +56,21 @@ int main() {
     const auto read_extra=[&](uint64_t,uint32_t& value){++reads;value=123;return true;};
     assert(Finish(std::span<uint32_t>(large),std::span<const Word>(extra),refuse_capture,read_extra)==Result::Restored);
     assert(captures==0&&reads==1&&large.back()==123);
+    // Measured 0x16 selective recovery: one invalidated leaf must not
+    // force the other still-owned leaves to be synchronously restored.
+    for(unsigned mask=0;mask<256;++mask) {
+        std::array<uint32_t,8> actual{},want{},seen{};
+        std::array<Word,8> leaves{};
+        for(unsigned j=0;j<8;++j){leaves[j]={4ull*j,j};want[j]=0xc0010000u+j;}
+        unsigned actual_reads=0;
+        const auto result=FinishSelective(std::span<uint32_t>(actual),std::span<const Word>(leaves),
+            [&](uint64_t address){return !(mask&(1u<<(address/4)));},
+            [&](auto source,auto deferred){std::ranges::copy(source,seen.begin());
+                for(const auto& leaf:deferred)seen[leaf.slot]=want[leaf.address/4];return true;},
+            [&](uint64_t address,uint32_t& out){++actual_reads;out=want[address/4];return true;});
+        assert(actual_reads==static_cast<unsigned>(std::popcount(mask)));
+        if(mask==255){assert(result==Result::Restored&&actual==want);}
+        else{assert(result==Result::Native&&seen==want);}
+    }
     std::printf("cases=%llu native=%llu restored=%llu restored_words=%llu\n",(unsigned long long)cases,(unsigned long long)native,(unsigned long long)restored,(unsigned long long)read_words);
 }

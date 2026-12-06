@@ -1578,6 +1578,18 @@ static bool ReadCompletedShaderResourceBacking(uint64_t vaddr, void* data, uint6
 	return buffers.TryReadShaderBytesBeforePagePublication(folded, data, size, false, mixed_trial);
 }
 
+bool TryReadCompletedMeasuredIndirectSrtRunBacking(uint64_t vaddr, void* data, uint64_t size) {
+    const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::CoherentRead);
+    uint64_t folded=0;
+    if (!data || !g_gpu_resources || !Graphics::GuestGpu::IsGpuThread() ||
+        !Kernel::AddressFold::FoldSpan(vaddr,size,&folded) ||
+        !IsGpuAddressRange(folded,size) ||
+        Graphics::MeasuredIndirectRead::CompletedRunTarget(Common::PerfStats::CurrentPm4Opcode(),
+            Common::PerfStats::CurrentTraceShader(),folded,size)==UINT32_MAX ||
+        !IsMappedRange(vaddr,size)) return false;
+    return GetGpuResources().GetBufferCache().TryReadMeasuredIndirectSrt(folded,data,size,true,true);
+}
+
 bool TryReadCompletedShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size) {
     return ReadCompletedShaderResourceBacking(vaddr,data,size,false);
 }

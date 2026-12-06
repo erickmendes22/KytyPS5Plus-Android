@@ -905,3 +905,12 @@ Scope: performance and optional effect patches, independent of the active visual
 ### #1003 serial 0x38 performance follow-up (2026-12-06)
 
 No change to the active visual causal chain or witness; no causal visual cut claimed. Measured 808 sampled packet records, all split=0 with real instance destination 0x8e. New scoped rule proves exact first-instance backing before GPU admission, otherwise original CPU path. Index type and runtime ownership still INCOMPLETE in existing capture. See elimination ledger for timing, local checks and remaining 0x16/SRT work.
+
+
+
+
+### #1003 integrated follow-up — exact serial 0x16 and SRT
+
+Both sessions in capture 102438(1), SHA256 2fb451aaaee350571ae9dafcc576abbe56423b130039685dbda34ae3f5ad2dd5, show continued exact closed-writer reads. Latest session cumulative sampled reports: 873eb8affbd8bf12 32768/32768 accepted, 10.277 s wait; 503037057cade3df 4096/4096, 3.379 s; 8d81d528da05dbb3 512/512, 0.614 s; 357f975113c02969 strict 1024/1024, 0.394 s. Earlier session confirms the first two hot readers. These are cumulative sampled reports, not independent per-flip gains. 873eb8 already admits native snapshots (15 words at sampled count 4096), so not all of its waits are a missing native snapshot. Preserve every actual CPU descriptor, pointer and branch operand. No full producer/consumer operand graph is retained for all hot reads, so full wait elimination is INCOMPLETE.
+
+Production: extend existing selective native-leaf commit to the five measured ordinary 0x16 readers, retaining still-proven GPU leaves if another leaf must be restored. A completed contiguous 8..64-byte scalar run may use one exact same-writer proof and private copy; reject pending/current writers, cross-page, aliases, unknown owner/version and competing publications; never wait in the grouped callback. Existing scalar/native paths remain for refusal. Grouped proof logs hit/word counts separately from existing closed wait totals; selective path logs restored leaves. Exact DS memo now also requires repeat admission after a complete zero-hit active window, retaining existing hits and fallback; no change to equivalence key. UFC, Astro and DS 0x38 changes retained. Local tests target positive and negative cases; no new visual cause eliminated or FPS gain asserted. Next device capture must report actual run acceptance, restored leaves and per-op wait, and compare matched load. The workflow and signing identity remain unchanged.

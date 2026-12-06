@@ -147,6 +147,8 @@ bool                   TryReadCleanBufferBacking(uint64_t vaddr, void* data, uin
 bool                   TryReadCleanShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size);
 // Exact validation of ordinary scalar reads. No waits, writes or publication.
 bool                   TryReadCompletedShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size);
+// Non-waiting contiguous 0x16 ordinary read of an exact closed producer.
+bool TryReadCompletedMeasuredIndirectSrtRunBacking(uint64_t vaddr, void* data, uint64_t size);
 bool                   TryReadMixedShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size);
 bool GetShaderResourceMappingStamp(uint64_t& backing,uint64_t& virtual_mapping);
 std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderTable(uint64_t vaddr, uint64_t size);

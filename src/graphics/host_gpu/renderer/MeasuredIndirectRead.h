@@ -1,5 +1,8 @@
 #pragma once
 #include <cstdint>
+#include <array>
+#include <cstddef>
+#include <span>
 
 namespace Libs::Graphics::MeasuredIndirectRead {
 inline constexpr uint32_t TargetCount = 9;
@@ -31,6 +34,23 @@ constexpr bool Target(uint32_t opcode,uint64_t shader,uint64_t address,uint64_t 
 constexpr bool NativeLeafConsumer(uint32_t opcode,uint64_t shader) {
     const auto index=TargetIndex(opcode,shader,4,4,true);
     return index<4 || index==7;
+}
+// Only ordinary 0x16 readers already measured on the serial path; never
+// replace strict branches or cross a guest page. A completed run does not wait.
+constexpr uint32_t CompletedRunTarget(uint32_t opcode,uint64_t shader,uint64_t address,uint64_t bytes) {
+    if (bytes < 8 || bytes > 64 || (bytes & 3u) ||
+        address > UINT64_MAX-bytes || bytes > 4096u-(address&4095u) ||
+        !NativeLeafConsumer(opcode,shader)) return UINT32_MAX;
+    return TargetIndex(opcode,shader,address,4,true);
+}
+template<class Read>
+bool CompletedRun(uint64_t writer,uint64_t known,uint64_t current,
+                  std::span<uint32_t> output,Read&& read) {
+    if (!writer || writer>=current || writer>known || output.size()<2 || output.size()>16) return false;
+    std::array<uint32_t,16> staged{};
+    if (!read(staged.data())) return false;
+    for (size_t i=0;i<output.size();++i) output[i]=staged[i];
+    return true;
 }
 constexpr bool NativeLeafWriter(bool scoped,uint64_t writer,uint64_t current,bool exact) {
     return scoped && writer!=0 && writer<=current && exact;

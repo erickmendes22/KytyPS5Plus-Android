@@ -2156,10 +2156,12 @@ uint64_t BufferCache::GetProducerWritableCandidate(uint64_t address, std::array<
     return live->BufferDeviceAddress() + live->Offset(live_address);
 }
 
-bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint64_t bytes, bool ordinary_scalar) {
+bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint64_t bytes, bool ordinary_scalar, bool completed_run) {
     const auto shader = Common::PerfStats::CurrentTraceShader();
     const auto opcode=Common::PerfStats::CurrentPm4Opcode();
-    const auto target=MeasuredIndirectRead::TargetIndex(opcode,shader,address,bytes,ordinary_scalar);
+    const auto target=completed_run
+        ? (ordinary_scalar ? MeasuredIndirectRead::CompletedRunTarget(opcode,shader,address,bytes) : UINT32_MAX)
+        : MeasuredIndirectRead::TargetIndex(opcode,shader,address,bytes,ordinary_scalar);
     if (!data || target==UINT32_MAX ||
         !DemonsSrtHot::Enabled() || !m_targeted_readback || !ShaderWriteRetickEnabled() ||
         !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr ||
@@ -2173,7 +2175,8 @@ bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint6
         const std::shared_lock lock(m_gpu_modified_mutex);
         writer=WriterTick(address,address+bytes);
     }
-    if(!writer || writer>=current)return false;
+    if(!writer || writer>=current ||
+       (completed_run && writer>m_scheduler.GetMasterSemaphore().KnownGpuTick()))return false;
     ExactSmallProducer::MappingStamp stamp{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) ||
        !stamp.Valid())return false;
@@ -2207,6 +2210,24 @@ bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint6
         return !m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) && !HasPendingBackingPublication(address,bytes) &&
             LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) && after==stamp;
     };
+    // A batch can replace only consecutive ordinary loads of one exact,
+    // completed writer. Reuse the full mapping/owner/version verification.
+    if (completed_run) {
+        std::array<uint32_t,16> words{};
+        const bool accepted=MeasuredIndirectRead::CompletedRun(writer,
+            m_scheduler.GetMasterSemaphore().KnownGpuTick(),current,
+            std::span<uint32_t>(words).first(bytes/4),
+            [&](uint32_t* out){return verify(out);});
+        struct RunCounts {uint64_t attempts=0,hits=0,words=0;};
+        static thread_local std::array<RunCounts,MeasuredIndirectRead::TargetCount> run_counts{};
+        auto& count=run_counts[target];
+        const auto n=++count.attempts;
+        if(accepted){++count.hits;count.words+=bytes/4;std::memcpy(data,words.data(),bytes);}
+        if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_16_COMPLETED_RUN] attempts={} hits={} words={} shader={:016x} address=0x{:x} writer={} current={}\n",
+            n,count.hits,count.words,shader,address,writer,current));
+        return accepted;
+    }
     uint32_t value=0;
     uint64_t wait_ns=0;
     const bool accepted=MeasuredIndirectRead::ClosedWord(writer,m_scheduler.GetMasterSemaphore().KnownGpuTick(),current,value,

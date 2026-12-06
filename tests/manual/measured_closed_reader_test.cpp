@@ -29,5 +29,23 @@ int main(){
             ++native_cases;
         }
     }
-    std::printf("exact read=%llu native_leaf=%u failures=0\n",(unsigned long long)reads,native_cases);
+    uint64_t run_cases=0;
+    for(unsigned i=0;i<hashes.size();++i)for(unsigned op:{0x15u,0x16u,0x38u})
+        for(uint64_t offset=0;offset<4096;offset+=4)for(uint64_t bytes=4;bytes<=68;bytes+=4) {
+            const bool expected=op==0x16u&&(i<4||i==7)&&bytes>=8&&bytes<=64&&offset+bytes<=4096;
+            assert((MeasuredIndirectRead::CompletedRunTarget(op,hashes[i],0x207b25000+offset,bytes)!=UINT32_MAX)==expected);
+            ++run_cases;
+        }
+    for(uint64_t w=0;w<16;++w)for(uint64_t k=0;k<16;++k)for(uint64_t c=1;c<16;++c)
+        for(unsigned n=1;n<=17;++n)for(bool accept:{false,true}){
+            std::array<uint32_t,17> output;output.fill(0xdeadbeefu);unsigned calls=0;
+            const bool got=MeasuredIndirectRead::CompletedRun(w,k,c,std::span(output).first(n),[&](uint32_t* dest){
+                ++calls;for(unsigned j=0;j<n;++j)dest[j]=0x34567890u+j;return accept;});
+            const bool eligible=w&&w<c&&w<=k&&n>=2&&n<=16;
+            assert(got==(eligible&&accept)&&calls==unsigned(eligible));
+            for(unsigned j=0;j<output.size();++j)assert(output[j]==(got&&j<n?0x34567890u+j:0xdeadbeefu));
+            ++run_cases;
+        }
+    std::printf("exact read=%llu native_leaf=%u completed_run=%llu failures=0\n",
+        (unsigned long long)reads,native_cases,(unsigned long long)run_cases);
 }
