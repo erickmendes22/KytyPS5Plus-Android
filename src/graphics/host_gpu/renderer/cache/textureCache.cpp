@@ -1934,6 +1934,40 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
             return;
         }
     }
+    // #984: all measured zero-clear fallbacks select one slice. For a
+    // certified partial view, publish the exact old zero keys, then execute
+    // the SAME clear and expanded-key publication as the legacy path.
+    // No backing scan, conditional image adoption, or GPU readback.
+    if(ufc && count==1 && desc.type!=BindingType::VideoOut && !volume_texture &&
+       read_bytes<=65536) {
+        vk::ClearValue clear{};
+        const bool decodes=DecodeColorClear(desc,0,clear.color);
+        if(GpuColorMetadataPolicy::MaterializeCertifiedZeroSlice(decodes,
+            [&]{return m_buffer_cache.TryExpandCertifiedColorZero(read_address,read_bytes,false);},
+            [&]{
+                std::scoped_lock lock{m_lock};
+                const auto& image=m_slot_images[id];
+                const bool depth=image.info.IsDepth();
+                if(depth)clear.depthStencil={clear.color.float32[0],0u};
+                ClearImage(m_scheduler.Current(),id,depth?image.backing.format:view.format,
+                    {depth?vk::ImageAspectFlagBits::eDepth:vk::ImageAspectFlagBits::eColor,
+                     view.base_level,view.level_count,image_first,1},clear);
+            },
+            [&]{
+                static const auto expanded=[] {
+                    std::array<uint8_t,65536> bytes{};bytes.fill(0xff);return bytes;
+                }();
+                m_buffer_cache.InvalidateMemory(read_address,read_bytes);
+                LibKernel::Memory::WriteBacking(read_address,expanded.data(),read_bytes);
+                WalkFan::NoteBackingWrite(Kernel::AddressFold::Fold(read_address),read_bytes);
+            })) {
+            static thread_local uint64_t hits=0;
+            const auto n=++hits;
+            if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
+                "[UFC6_COLOR_CERTIFIED_SLICE] count={} bytes={}\\n",n,read_bytes));
+            return;
+        }
+    }
     // Decode a certified uniform fill once, preserving the original
     // no-clear semantics for all view types. No speculative image adoption.
     if(ufc) {
@@ -2040,7 +2074,7 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
     // Publish zero (not expanded keys) before the original partial-image
     // clear, so even a refresh during ClearImage sees the legacy contents.
     vk::ClearColorValue zero_color{};
-    const bool certified_publication=gpu_metadata_dirty && count<=32 &&
+    const bool certified_publication=gpu_metadata_dirty && count>1 && count<=32 &&
         desc.type!=BindingType::VideoOut && !volume_texture &&
         DecodeColorClear(desc,0,zero_color) &&
         m_buffer_cache.TryExpandCertifiedColorZero(read_address,read_bytes,false);

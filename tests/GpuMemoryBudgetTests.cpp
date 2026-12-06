@@ -268,3 +268,17 @@ int main() {
   std::printf("GpuMemoryBudgetTests: ok\n");
   return 0;
 }
+
+// #984 Astro clean-cache retention cannot weaken critical or low-RAM GC.
+static_assert(Libs::Graphics::GpuBudget::AstroCleanTarget(
+    Libs::Graphics::GpuBudget::ForBudget(4608ull<<20), 3000ull<<20, 3ull<<30)
+    == Libs::Graphics::GpuBudget::ForBudget(4608ull<<20).pressure);
+static_assert(Libs::Graphics::GpuBudget::AstroCleanTarget(
+    Libs::Graphics::GpuBudget::ForBudget(4608ull<<20), 4300ull<<20, 3ull<<30)
+    == Libs::Graphics::GpuBudget::ForBudget(4608ull<<20).trigger);
+static_assert(Libs::Graphics::GpuBudget::AstroCleanTarget(
+    Libs::Graphics::GpuBudget::ForBudget(4608ull<<20), 3000ull<<20, 1500ull<<20)
+    == Libs::Graphics::GpuBudget::ForBudget(4608ull<<20).trigger);
+static_assert(Libs::Graphics::GpuBudget::AstroCleanTarget(
+    Libs::Graphics::GpuBudget::ForBudget(4608ull<<20), 3000ull<<20, std::nullopt)
+    == Libs::Graphics::GpuBudget::ForBudget(4608ull<<20).trigger);

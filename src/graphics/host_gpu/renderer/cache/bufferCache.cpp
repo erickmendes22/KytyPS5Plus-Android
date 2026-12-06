@@ -1393,6 +1393,8 @@ nlohmann::json BufferCache::ObserveColorMetadata(uint64_t guest,uint64_t bytes) 
     }
     uint8_t full_code=0,first_code=0,last_code=0;
     const bool full=TryKnownColorMetadataByte(guest,bytes,full_code);
+    uint8_t legacy_code=0;
+    const bool legacy_full=TryKnownColorMetadataByte(guest,bytes,legacy_code,true);
     const bool first=full || TryKnownColorMetadataByte(guest,1,first_code) ||
         TryReadCleanColorMetadataByte(guest,first_code);
     const bool last=full || TryKnownColorMetadataByte(guest+bytes-1,1,last_code) ||
@@ -1408,7 +1410,7 @@ nlohmann::json BufferCache::ObserveColorMetadata(uint64_t guest,uint64_t bytes) 
         {"pending",HasPendingBackingPublication(address,bytes)},
         {"priority",m_scheduler.HasOutstandingPriorityOperations()},
         {"image_overlap",m_texture_cache.HasCachedImageOverlap(address,bytes)},
-        {"full",full},{"full_code",full_code},{"first_known",first},{"first_code",first_code},
+        {"full",full},{"full_code",full_code},{"legacy_full",legacy_full},{"legacy_code",legacy_code},{"first_known",first},{"first_code",first_code},
         {"last_known",last},{"last_code",last_code},
         {"different_proof",first && last && first_code!=last_code &&
             TryProveDifferentColorMetadataBytes(guest,bytes,first_code)}};

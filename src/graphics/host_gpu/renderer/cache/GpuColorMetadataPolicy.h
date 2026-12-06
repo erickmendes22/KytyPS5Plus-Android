@@ -31,6 +31,16 @@ constexpr bool NeedsAliasLayout(bool current,bool dirty,uint64_t order,
     if(!gpu)return !current;
     return current && !dirty && !alias_dirty && order && alias_order && order>alias_order;
 }
+// Only a complete, live, exact zero certificate may replace the backing
+// read. The legacy order is observable for a partial image: publish the
+// original zero keys, clear the selected image, then expand its keys.
+template<class Publish,class Clear,class Expand>
+constexpr bool MaterializeCertifiedZeroSlice(bool decodes,Publish&& publish,Clear&& clear,Expand&& expand) {
+    if(!decodes || !publish())return false;
+    clear();
+    expand();
+    return true;
+}
 enum class SliceDecision:uint8_t { Unresolved, NoClear, Clear };
 constexpr SliceDecision ClassifySlice(bool full_uniform,bool first_known,bool decodes,bool different=false) {
     if(full_uniform && different)return SliceDecision::Unresolved;

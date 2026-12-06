@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -136,6 +137,25 @@ void TextureCache::CollectWithinBudget(uint64_t tick, uint64_t used_memory) {
 		       title == "PPSA24156";
 	}();
 	const bool ds_pressure_enabled = DsSampledReclaimEnabled();
+    static const bool astro_title=[] {
+        std::string title;
+        return Loader::SystemContentParamSfoGetString("TITLE_ID",&title) &&
+               (title=="PPSA21564" || title=="PPSA21567");
+    }();
+    uint64_t clean_target=m_trigger_gc_memory;
+    if(astro_title && used_memory<m_critical_gc_memory) {
+        // Sample once per second, never parse /proc on every flip.
+        static std::chrono::steady_clock::time_point sampled{};
+        static std::optional<uint64_t> headroom;
+        const auto now=std::chrono::steady_clock::now();
+        if(sampled.time_since_epoch().count()==0 || now-sampled>=std::chrono::seconds(1)) {
+            headroom=Common::ReadProcessMemory().available;
+            sampled=now;
+        }
+        clean_target=GpuBudget::AstroCleanTarget(
+            {m_trigger_gc_memory,m_pressure_gc_memory,m_critical_gc_memory},used_memory,headroom);
+        if(used_memory<clean_target)return;
+    }
 	const auto available = (gt_title || ds_pressure_enabled) ? Common::ReadProcessMemory().available
 	                                : std::optional<uint64_t> {};
 	// DS uses a separate clean-only lane. Do not shorten the GPU-written
@@ -191,7 +211,7 @@ void TextureCache::CollectWithinBudget(uint64_t tick, uint64_t used_memory) {
 		freed += image->AccountedSize();
 		NoteEviction(*image, false);
 		FreeImage(id);
-		if (GpuBudget::CleanRetirementCovers(used_memory, m_trigger_gc_memory, freed)) {
+		if (GpuBudget::CleanRetirementCovers(used_memory, clean_target, freed)) {
 			return;
 		}
 	}

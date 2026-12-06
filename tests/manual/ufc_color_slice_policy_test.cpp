@@ -184,6 +184,20 @@ static void TestUntouchedSrtRegions() {
 }
 
 int main() {
+    // Validate fallback side effects and the exact legacy ordering. The
+    // production helper is called only after the actual buffer proof.
+    for(unsigned bits=0;bits<4;++bits) {
+        unsigned phase=0,publishes=0,clears=0,expands=0;
+        const bool decodes=bits&1,proof=bits&2;
+        const auto admitted=GpuColorMetadataPolicy::MaterializeCertifiedZeroSlice(decodes,
+            [&]{assert(phase==0);++publishes;phase=1;return proof;},
+            [&]{assert(phase==1);++clears;phase=2;},
+            [&]{assert(phase==2);++expands;phase=3;});
+        assert(admitted==(decodes&&proof));
+        assert(publishes==unsigned(decodes));
+        assert(clears==unsigned(admitted)&&expands==unsigned(admitted));
+        assert(phase==(admitted?3u:decodes?1u:0u));
+    }
     TestUntouchedSrtRegions();
     TestProvenPublication();
     TestMeasuredReadbackPolicies();

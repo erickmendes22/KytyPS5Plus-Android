@@ -64,6 +64,18 @@ inline constexpr uint64_t        kWrittenChunkBytes = 8 * MiB;
     return threshold != 0 && live - std::min(live, queued_clean) < threshold;
 }
 
+// Astro Bot #984 has clean image churn below the pressure threshold and
+// substantial host headroom during those intervals. Avoid reclaiming its
+// working set merely to reach the normal 55% target. Never defer critical
+// collection, written-image protection or unknown/low-RAM recovery.
+[[nodiscard]] constexpr uint64_t AstroCleanTarget(Thresholds thresholds,uint64_t live,
+                                                  std::optional<uint64_t> available) {
+    if(!available || *available < 2*GiB || !thresholds.trigger ||
+       thresholds.pressure<=thresholds.trigger || live>=thresholds.critical)
+        return thresholds.trigger;
+    return thresholds.pressure;
+}
+
 // PPSA24156: the two Android REASON_LOW_MEMORY sessions (09:54 / 09:58)
 // exhausted shared RAM while creating hundreds of sampled images. Vulkan
 // vmaCreateImage had not yet returned OOM, so the existing allocation-failure

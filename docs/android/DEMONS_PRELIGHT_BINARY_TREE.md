@@ -702,3 +702,37 @@ Active local contract remains M3/M6: compare the exact same authoritative produc
 Separate title audit (not an additional DS causal branch): UFC6 #984 224738, 54 existing fallback records, 43 observed full zero clears (all exact writer and stable mapping; 146588 us out of 146657 us total sample wait), 11 no-clears (69 us). All 54 overlap images; prior strict uniform proof returned false. This does not prove the underlying producer certificate exists. Final 60 one-second windows: 620 flips / 60.292276 s, 10.283 flips/s, metadata wait 28.149 ms/flip. New partial-image publication must require actual complete zero certificate and retain original clear/expansion ordering. Astro Bot #984 220428: both independently selected lighting patches applied; user reports visual parity and gain, no timing capture. SELF ELF executable starts at file offset 0x3b1f0; confirmed x86-64 RIP-relative references to OcclusionCullingEnable (0xc592f5), GfxRenderStageOcclusionCullingCS (0x745f9df), QueryProcessorCS (0x745fa46), OcclusionQueryWriteResult (0x708a183), GfxRenderStageScreenSpaceReflectionEmpty (0x73f1daa). These are registration/use references, not a verified bypass of culling or SSR. No further eboot patch authorized by these strings alone.
 
 Validation on actual 882472a run 47596840499: fast-regressions success; APK job skipped as explicitly requested; full native regression job still running at Build shader regressions when checked. No APK, no new build-elimination claim. Keep the same branch and do not modify CI trigger policy.
+
+
+## #984 continuation — exact zero slices and bounded clean-cache retention (2026-12-05)
+
+Re-examined the original 223445 (DS), 224738 (UFC) and 220428 (Astro) ZIPs.
+UFC: 43 true uniform-zero clears, 19 distinct metadata addresses, all single-slice,
+all exact current native writers and stable mapping, no CPU dirtiness/pending/priority;
+37 same-tick, 1 one tick old, 5 two ticks old. 146588/146657 us sampled wait (99.953%).
+The old strict proof rejects image overlap. This does not prove an executed
+uniform-fill producer certificate existed. Keep the actual clear and expansion:
+certify complete zero bytes, publish original zero, perform original selected
+image clear, invalidate buffer and publish FF. For the measured single-slice
+partial views this avoids redundant alias classification and backing scans;
+no change to uncertified fallback or conditional alias adoption. The sampled
+witness now separates strict image proof from legacy buffer-only proof.
+The full-image pre-existing exact path remains unchanged.
+
+Astro: #984 reports clean image evictions even below 80% budget and sufficient
+host RAM; later live usage exceeds 4608 MiB, so never relax critical or low-RAM
+collection. Retain clean images until the existing pressure target only for
+Astro with a known >=2 GiB headroom sample, once per second. GPU-authored and
+bound images keep their previous ownership/eviction rules. The memory policy
+is a candidate, not measured FPS. Mesh multipass c4146ff passed native and
+fast regressions in 47598966191; no gameplay verification. Occlusion event
+0x39 still writes an always-visible synthetic counter: do not claim native
+occlusion or patch SSR on string references.
+
+DS: staged 7c76134/a0d1dc7 acquire actual faulting x86 instruction and compare
+store extent with dirty intervals. No proof of bytes overwritten or safe retry
+in #984; never discard preserved bytes. Active V4 contract and old 0x15/0x16
+certificates remain in their demonstrated scope; no new gameplay causal cut.
+New exact-slice order and memory policy tests are included; integrated CI
+and device results not yet obtained at this revision. No APK approval based
+on gameplay, no change to workflow trigger policy.
