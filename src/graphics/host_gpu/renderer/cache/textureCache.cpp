@@ -4290,6 +4290,10 @@ void TextureCache::TrimGtInactiveBackings() {
     if ((!m_gt_prealloc_reclaim && !astro) || !m_scheduler.Active() || m_gc_tick < 12 ||
 	    (m_gt_last_alternate_trim && m_gc_tick - m_gt_last_alternate_trim < 12))
 		return;
+    if(astro) {
+        m_gt_last_alternate_trim=m_gc_tick;
+        if(m_graphics.GetLiveDeviceMemory()<m_pressure_gc_memory)return;
+    }
 	const auto available = Common::ReadProcessMemory().available;
     if(astro) {
         if(!GpuBudget::AstroTrimAlternates(m_graphics.GetLiveDeviceMemory(),m_pressure_gc_memory,available))return;

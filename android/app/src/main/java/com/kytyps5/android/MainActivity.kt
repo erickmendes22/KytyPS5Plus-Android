@@ -674,11 +674,13 @@ class MainActivity : Activity() {
         // title-scoped, managed guest engine config block which is reversible.
         if (game.titleId.equals("PPSA01341", ignoreCase = true)) {
             val firstBoot = perGame.demonsSoulsSkipPrompts && !perGame.demonsSoulsNexusRoute
-            val effects = perGame.dsNoSpotShadows || perGame.dsNoParticles || perGame.dsCameraDown
+            val effects = perGame.dsNoSpotShadows || perGame.dsNoParticles || perGame.dsCameraDown ||
+                perGame.dsNoSsr || perGame.dsNoRemainingShadows
             if (firstBoot || perGame.demonsSouls720p || effects) {
                 val prepared = DemonsSoulsFirstBootPatch.prepare(File(game.path),
                     File(filesDir, "game-patches"), firstBoot, perGame.demonsSouls720p,
-                    perGame.dsNoSpotShadows, perGame.dsNoParticles, cameraDown = perGame.dsCameraDown)
+                    perGame.dsNoSpotShadows, perGame.dsNoParticles, cameraDown = perGame.dsCameraDown,
+                    noSsr = perGame.dsNoSsr, noRemainingShadows = perGame.dsNoRemainingShadows)
                 dsPatchFile = prepared.path
                 if (dsPatchFile == null) {
                     val reason = "Demon's Souls memory patch not applied: " +
@@ -735,7 +737,8 @@ class MainActivity : Activity() {
                 requirePerfFiles = perGame.demonsSouls720p,
                 shadows = perGame.dsNoSpotShadows, particles = perGame.dsNoParticles,
                 water = perGame.dsNoWater, staticWater = perGame.dsStaticWater,
-                ssr16 = perGame.dsSsr16, tessellationDistance = perGame.dsTessellationDistance)
+                ssr16 = perGame.dsSsr16, tessellationDistance = perGame.dsTessellationDistance,
+                noSsr = perGame.dsNoSsr, noRemainingShadows = perGame.dsNoRemainingShadows)
             if (!display.ok) {
                 // Never boot with an old managed fog cut when restoration
                 // cannot be verified; preserve unknown user edits and explain why.

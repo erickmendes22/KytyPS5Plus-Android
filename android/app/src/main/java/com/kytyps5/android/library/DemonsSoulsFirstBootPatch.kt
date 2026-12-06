@@ -43,6 +43,21 @@ object DemonsSoulsFirstBootPatch {
         Site("720p mode-1 display constructor", 0x90b1c0L, 16,
              "c5fb100d48c6be01c5fb100560e0be01", 12, hexBytes("a099be01")),
     )
+    // #988, exact PPSA01341 1.07 SELF. Use the game's normal disabled-state
+    // branches and variant bits; never remove IBL, GI, the depth target or lighting.
+    // RIP-relative compares target the immutable NUL of SpotShadows at 0x24c6226.
+    private val ssrOffSites = listOf(
+        Site("SSR dispatch", 0x9d5143L, 16, "448ba0880700004585e40f8433010000", 0, hexBytes("41bc0000000090")),
+        Site("SSR preparation", 0x9d6052L, 16, "83b888070000010f8584000000488d5d", 0, hexBytes("803dcd01af0101")),
+        Site("IBL variant without SSR", 0x9d6948L, 16, "8b8b880700000fb6b37207000083f001", 0, hexBytes("b90000000090")),
+    )
+    private val remainingShadowSites = listOf(
+        Site("Ambient shadow pass", 0x9cf314L, 16, "4180bd0c010000010f85d8030000488b", 0, hexBytes("803d0b6faf010190")),
+        Site("Ambient shadow consumer", 0x9d15afL, 16, "410fb68d0c0100000fb6d28d0c510fb6", 0, hexBytes("b900000000909090")),
+        Site("Contact shadow variant 1", 0x9e005eL, 16, "4180bf9100000001488b80d80a000048", 0, hexBytes("803dc161ae010190")),
+        Site("Contact shadow variant 2", 0x9e0521L, 16, "4180bf9100000001488b80d80a000048", 0, hexBytes("803dfe5cae010190")),
+        Site("Contact shadow predicate", 0x9e3d1bL, 16, "80b891000000017529c5f857c0c5f82e", 0, hexBytes("803d0425ae0101")),
+    )
     private val sombrasSites = listOf(
         Site("Desativar sombras de luzes locais 1", 0xa0b2e9L, 16, "80b8f0000000014c89ad80feffff0f85", 0, hexBytes("803d36afab0101")),
         Site("Desativar sombras de luzes locais 2", 0xa0c1edL, 16, "80b8f00000000175aa496387201a0000", 0, hexBytes("803d32a0ab0101")),
@@ -129,12 +144,15 @@ object DemonsSoulsFirstBootPatch {
 
     fun prepare(gameDir: File, outputDir: File, firstBoot: Boolean = true,
                 internal720p: Boolean = false, noSpotShadows: Boolean = false,
-                noParticles: Boolean = false, cameraDown: Boolean = false): Result {
+                noParticles: Boolean = false, cameraDown: Boolean = false,
+                noSsr: Boolean = false, noRemainingShadows: Boolean = false): Result {
         val sites = (if (firstBoot) firstBootSites else emptyList()) +
             (if (internal720p) internal720Sites else emptyList()) +
             (if (noSpotShadows) sombrasSites else emptyList()) +
             (if (noParticles) particulasSites else emptyList()) +
-            (if (cameraDown) cameraSites else emptyList())
+            (if (cameraDown) cameraSites else emptyList()) +
+            (if (noSsr) ssrOffSites else emptyList()) +
+            (if (noRemainingShadows) remainingShadowSites else emptyList())
         if (sites.isEmpty()) return Result(error = "No selected Demon's Souls memory patches")
         val candidates = listOf(File(gameDir, "decrypted/eboot.bin"), File(gameDir, "eboot.bin"))
         val errors = mutableListOf<String>()
@@ -146,10 +164,24 @@ object DemonsSoulsFirstBootPatch {
                 RandomAccessFile(eboot, "r").use { raf ->
                     val mapping = Ps5ExecutableMapping.locate(
                         raf, sites.map { Ps5ExecutableMapping.Probe(it.va, hexBytes(it.signature)) } +
-                            (if (cameraDown) cameraWitnesses else emptyList())
+                            (if (cameraDown) cameraWitnesses else emptyList()) + buildList {
+                            if (noSsr) {
+                                add(Ps5ExecutableMapping.Probe(0x94ce97L, hexBytes("488d05271bab01")))
+                                add(Ps5ExecutableMapping.Probe(0x94cebbL, hexBytes("c745bc00000000c745b802000000")))
+                            }
+                            if (noRemainingShadows) {
+                                add(Ps5ExecutableMapping.Probe(0x945e62L, hexBytes("488d05c0b2af01")))
+                                add(Ps5ExecutableMapping.Probe(0x947101L, hexBytes("488d05a124b601")))
+                            }
+                        }
                     )
                     val constants = buildList {
-                        if (noSpotShadows) add(Ps5ExecutableMapping.Probe(0x24c621bL, "SpotShadows\u0000".toByteArray()))
+                        if (noSpotShadows || noSsr || noRemainingShadows) add(Ps5ExecutableMapping.Probe(0x24c621bL, "SpotShadows\u0000".toByteArray()))
+                        if (noSsr) add(Ps5ExecutableMapping.Probe(0x23fe9c5L, "r_ssrMethod\u0000".toByteArray()))
+                        if (noRemainingShadows) {
+                            add(Ps5ExecutableMapping.Probe(0x2441129L, "r_enableAmbientShadowing\u0000".toByteArray()))
+                            add(Ps5ExecutableMapping.Probe(0x24a95a9L, "r_contactShadowsEnabled\u0000".toByteArray()))
+                        }
                         if (noParticles) add(Ps5ExecutableMapping.Probe(0x242e3c0L, "ParticleLighting\u0000".toByteArray()))
                     }
                     if (constants.isNotEmpty()) Ps5ExecutableMapping.locate(raf, constants, 4L)

@@ -86,6 +86,11 @@ object DemonsSoulsDisplayMode {
             listOf(witness(0x94d314, "c78550ffffff01000000c745bc00010000"),
                 witness(0xbfb2f1, "8b8a9c07000041898e14020000"))),
     )
+    private val ssrOff = Control("r_ssrMethod", 0x94ce97, "488d05271bab01", 0x23fe9c5, 0.0,
+        listOf(witness(0x94cebb, "c745bc00000000c745b802000000"),
+            witness(0x9d5143, "448ba0880700004585e40f8433010000"),
+            witness(0x9d6052, "83b888070000010f8584000000488d5d"),
+            witness(0x9d6948, "8b8b880700000fb6b37207000083f001")))
     private val productionWater = listOf(
         Control("r_waterEnableSim", 0x960536, "488d0566bcb801", 0x24ec1a3,
             witnesses = listOf(witness(0xa6a3e9, "80b829090000000f84c3000000"))),
@@ -94,13 +99,16 @@ object DemonsSoulsDisplayMode {
     )
     private fun gamePatchControls(shadows: Boolean, particles: Boolean, water: Boolean,
                                   staticWater: Boolean = false, ssr16: Boolean = false,
-                                  tessellationDistance: Boolean = false): List<Control> =
+                                  tessellationDistance: Boolean = false,
+                                  noSsr: Boolean = false, noRemainingShadows: Boolean = false): List<Control> =
         (if (shadows) productionShadows.map {
             if (ssr16 && it.key == "r_ssrMaxIterations") it.copy(cap = 16.0) else it
         } else if (ssr16) listOf(productionShadows.last().copy(cap = 16.0)) else emptyList()) +
         (if (particles) particleCuts else emptyList()) +
         (if (water) productionWater else if (staticWater) productionWater.take(1) else emptyList()) +
-        (if (tessellationDistance) geometry else emptyList())
+        (if (tessellationDistance) geometry else emptyList()) +
+        (if (noSsr) listOf(ssrOff) else emptyList()) +
+        (if (noRemainingShadows && !shadows) listOf(shadowCuts.last(), productionShadows[3]) else emptyList())
 
     // Legacy profiles are recognized for reversible migration, not presented in the launcher.
     private fun selectedControls(post: Boolean, light: Boolean, geo: Boolean, shadows: Boolean, particles: Boolean): List<Control> =
@@ -133,6 +141,7 @@ object DemonsSoulsDisplayMode {
             "[ \\t]*=[ \\t]*)([^#;\\r\\n]*?)([ \\t]*)(?=[#;]|\\r?$)")
         fun value(old: String?): String {
             val cap = control.cap ?: return "false"
+            if (control.key == "r_ssrMethod" && cap == 0.0) return "0"
             val next = if (old == null) cap else {
                 val n = old.trim().toDoubleOrNull()
                 require(n != null && n.isFinite() && n >= 0.0) { "Unknown numeric value for " + control.key }
@@ -159,9 +168,9 @@ object DemonsSoulsDisplayMode {
     private fun knownConfig(original: String, actual: String): Boolean {
         // Exact recognition of the current profile (including the new native gates)
         // before testing old layouts: order is significant for appended keys.
-        for (mask in 0 until 128) {
+        for (mask in 0 until 512) {
             val selected = gamePatchControls(mask and 2 != 0, mask and 4 != 0, mask and 8 != 0,
-                mask and 16 != 0, mask and 32 != 0, mask and 64 != 0)
+                mask and 16 != 0, mask and 32 != 0, mask and 64 != 0, mask and 128 != 0, mask and 256 != 0)
             if (runCatching { profileConfig(original, mask and 1 != 0, selected) }.getOrNull() == actual)
                 return true
         }
@@ -208,10 +217,11 @@ object DemonsSoulsDisplayMode {
     fun configureGamePatches(gameDir: File, enabled: Boolean, requirePerfFiles: Boolean = false,
                              shadows: Boolean = false, particles: Boolean = false,
                              water: Boolean = false, staticWater: Boolean = false,
-                             ssr16: Boolean = false, tessellationDistance: Boolean = false): Result =
+                             ssr16: Boolean = false, tessellationDistance: Boolean = false,
+                             noSsr: Boolean = false, noRemainingShadows: Boolean = false): Result =
         configureControls(gameDir, enabled, requirePerfFiles,
-            gamePatchControls(shadows, particles, water, staticWater, ssr16, tessellationDistance),
-            "shadowsOff=$shadows particlesOff=$particles waterOff=$water staticWater=$staticWater ssr16=$ssr16 tessellationDistance=$tessellationDistance")
+            gamePatchControls(shadows, particles, water, staticWater, ssr16, tessellationDistance, noSsr, noRemainingShadows),
+            "shadowsOff=$shadows particlesOff=$particles waterOff=$water staticWater=$staticWater ssr16=$ssr16 tessellationDistance=$tessellationDistance noSsr=$noSsr noRemainingShadows=$noRemainingShadows")
 
     /** Retained for regression/migration of deterministic historical configs. */
     internal fun configure(gameDir: File, enabled: Boolean, litePostFx: Boolean = false,

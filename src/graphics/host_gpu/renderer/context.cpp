@@ -307,9 +307,11 @@ void CommandBuffer::EndRendering(PassEnd reason) const {
 		              .colors  = m_render_state.num_color_attachments,
 		              .depth   = m_render_state.depth_stencil_attachment.image_view != nullptr,
 		              .draws   = m_pass_draws,
-		              .indices = m_pass_indices});
+		              .indices = m_pass_indices,
+                      .aux = m_pass_aux});
 	}
 	m_pass_shader  = 0;
+    m_pass_aux=0;
 	m_pass_draws   = 0;
 	m_pass_indices = 0;
 	m_record_shadow.Reset();

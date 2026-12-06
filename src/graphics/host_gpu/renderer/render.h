@@ -177,9 +177,10 @@ public:
 	void MarkGpu(const char* kind, uint64_t hash = 0) const;
 	void MarkGpu(const char* kind, uint64_t hash, const GpuPassInfo& info) const;
 	// Names the render pass in GPU timings after the first draw's shader; counts its draws.
-	void NotePassDraw(uint64_t shader_hash, uint64_t indices) const {
+	void NotePassDraw(uint64_t shader_hash, uint64_t indices, uint64_t aux=0) const {
 		if (m_pass_shader == 0) {
 			m_pass_shader = shader_hash;
+            m_pass_aux = aux;
 		}
 		m_pass_draws++;
 		m_pass_indices += indices;
@@ -243,6 +244,7 @@ private:
 	mutable RenderState m_render_state;
 	mutable bool        m_rendering   = false;
 	mutable uint64_t    m_pass_shader  = 0;
+    mutable uint64_t    m_pass_aux=0;
 	mutable uint32_t    m_pass_draws   = 0;
 	mutable uint64_t    m_pass_indices = 0;
 	mutable uint64_t    m_pass_serial  = 0;

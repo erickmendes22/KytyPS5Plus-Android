@@ -76,12 +76,14 @@ class GameSettingsDialog(
             isChecked = enabled
             minHeight = 42.dp
         }
-        val shadows = patch("Sombras e iluminação: locais, cascata, contato, AO e SSR", current.dsNoSpotShadows)
+        val shadows = patch("Sombras: locais, cascata, contato e AO (limita SSR)", current.dsNoSpotShadows)
         val noWater = patch("Água: desativar simulação e passes de superfície", current.dsNoWater)
         val particles = patch("Partículas: reduzir passes e modelos", current.dsNoParticles)
         val cameraDown = patch("Câmera próxima 35°: distância fixa (corrigida)", current.dsCameraDown)
         val staticWater = patch("Água estática: manter a superfície", current.dsStaticWater)
         val ssr16 = patch("Reflexos SSR: até 16 iterações", current.dsSsr16)
+        val ssrOff = patch("Desativar reflexos de tela (SSR; mantém IBL/GI)", current.dsNoSsr)
+        val remainingShadows = patch("Desativar sombras restantes (contato e AO)", current.dsNoRemainingShadows)
         val tessellationDistance = patch("Tesselação: reduzir detalhes distantes (experimental)", current.dsTessellationDistance)
         val skipHotVolume = patch("Experimental: omitir shader 0x15 b358b440", current.dsSkipHotVolume)
         val env = EditText(activity).apply {
@@ -183,9 +185,9 @@ class GameSettingsDialog(
         with(pages[4]) {
             if(isDs) {
                 addView(label("Patches do jogo",bold=true))
-                listOf(shadows,noWater,particles,cameraDown,staticWater,ssr16,tessellationDistance,skipHotVolume).forEach { addView(it) }
+                listOf(shadows,noWater,particles,cameraDown,staticWater,ssr16,ssrOff,remainingShadows,tessellationDistance,skipHotVolume).forEach { addView(it) }
                 addView(label("Omitir shader 0x15 pode deixar iluminação volumétrica incorreta ou dados antigos. Desligado por padrão; use apenas para teste.",secondary=true))
-                addView(label("A água pode perder detalhes ou superfície visível; os reflexos SSR são limitados pelo patch de sombras. Névoa atmosférica preservada.",secondary=true))
+                addView(label("A água pode perder detalhes ou superfície visível; SSR e sombras restantes têm controles independentes. IBL/GI e névoa atmosférica preservadas.",secondary=true))
             }
             if(presetSwitches.isNotEmpty()) {
                 addView(label("Patches disponíveis",bold=true))
@@ -282,6 +284,8 @@ class GameSettingsDialog(
                     dsNoWater = isDs && noWater.isChecked,
                     dsStaticWater = isDs && staticWater.isChecked,
                     dsSsr16 = isDs && ssr16.isChecked,
+                    dsNoSsr = isDs && ssrOff.isChecked,
+                    dsNoRemainingShadows = isDs && remainingShadows.isChecked,
                     dsTessellationDistance = isDs && tessellationDistance.isChecked,
                     dsSkipHotVolume = isDs && skipHotVolume.isChecked,
                 ).forTitle(game.titleId)

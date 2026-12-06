@@ -38,6 +38,7 @@ class DemonsSoulsDisplayModeTest {
             Triple(0x947101, "488d05a124b601", "r_contactShadowsEnabled"),
             Triple(0x945e62, "488d05c0b2af01", "r_enableAmbientShadowing"),
             Triple(0x94d2fe, "488d0506abab01", "r_ssrMaxIterations"),
+            Triple(0x94ce97, "488d05271bab01", "r_ssrMethod"),
             Triple(0x95d971, "488d051ebfa701", "showParticle"),
             Triple(0x95d9f2, "488d05f8b4b701", "showParticleModels"),
             Triple(0x960536, "488d0566bcb801", "r_waterEnableSim"),
@@ -53,13 +54,75 @@ class DemonsSoulsDisplayModeTest {
             (name + '\u0000').toByteArray().copyInto(image, dataOffset + va + 7 + disp - dataVa)
         }
         for ((va, sig) in listOf(
-            0x9cf314 to "4180bd0c010000010f85d8030000",
+            0x94cebb to "c745bc00000000c745b802000000",
+            0x9d5143 to "448ba0880700004585e40f8433010000",
+            0x9d6052 to "83b888070000010f8584000000488d5d",
+            0x9d6948 to "8b8b880700000fb6b37207000083f001",
+            0x9cf314 to "4180bd0c010000010f85d8030000488b",
+            0x9d15af to "410fb68d0c0100000fb6d28d0c510fb6",
+            0x9e005e to "4180bf9100000001488b80d80a000048",
+            0x9e0521 to "4180bf9100000001488b80d80a000048",
+            0x9e3d1b to "80b891000000017529c5f857c0c5f82e",
             0x94d314 to "c78550ffffff01000000c745bc00010000",
             0xbfb2f1 to "8b8a9c07000041898e14020000",
             0xa6a3e9 to "80b829090000000f84c3000000",
             0xa0f67f to "4180bd28090000010f850c010000",
         )) bytes(sig).copyInto(image, codeOffset + va - codeVa)
+        "SpotShadows\u0000".toByteArray().copyInto(image, dataOffset + 0x24c621b - dataVa)
         return File(root, "eboot.bin").apply { writeBytes(image) }
+    }
+
+    @Test fun exactSsrAndRemainingShadowPatchesAreIndependentAndReversible() {
+        val root = Files.createTempDirectory("ds-988-patches").toFile()
+        try {
+            val eboot = productionFixture(root)
+            val misc = File(root, "misc").apply { mkdirs() }
+            val config = File(misc, "renderconfig_ps5_perf.txt")
+            val original = "+r_ssrMethod = 1\n+r_ssrMaxIterations = 128\n+GIEnableSky = true\n+keep=1\n"
+            config.writeText(original)
+            val expected = listOf(
+            Triple(0x9d5143L, "448ba0880700004585e40f8433010000", "41bc0000000090"),
+            Triple(0x9d6052L, "83b888070000010f8584000000488d5d", "803dcd01af0101"),
+            Triple(0x9d6948L, "8b8b880700000fb6b37207000083f001", "b90000000090"),
+            Triple(0x9cf314L, "4180bd0c010000010f85d8030000488b", "803d0b6faf010190"),
+            Triple(0x9d15afL, "410fb68d0c0100000fb6d28d0c510fb6", "b900000000909090"),
+            Triple(0x9e005eL, "4180bf9100000001488b80d80a000048", "803dc161ae010190"),
+            Triple(0x9e0521L, "4180bf9100000001488b80d80a000048", "803dfe5cae010190"),
+            Triple(0x9e3d1bL, "80b891000000017529c5f857c0c5f82e", "803d0425ae0101"),
+            )
+            for (mask in listOf(1,3,2,0)) {
+                val noSsr = mask and 1 != 0
+                val noShadows = mask and 2 != 0
+                val result = DemonsSoulsDisplayMode.configureGamePatches(root, false,
+                    noSsr = noSsr, noRemainingShadows = noShadows)
+                assertTrue(result.message, result.ok)
+                val text = config.readText()
+                assertEquals(noSsr, text.contains("+r_ssrMethod = 0"))
+                assertEquals(noShadows, text.contains("+r_contactShadowsEnabled = false"))
+                assertEquals(noShadows, text.contains("+r_enableAmbientShadowing = false"))
+                assertTrue(text.contains("+GIEnableSky = true") && text.contains("+r_ssrMaxIterations = 128"))
+                if (mask == 0) { assertEquals(original, text); continue }
+                val prepared = DemonsSoulsFirstBootPatch.prepare(root, root, firstBoot = false,
+                    noSsr = noSsr, noRemainingShadows = noShadows)
+                assertNotNull(prepared.error, prepared.path)
+                val mods = org.json.JSONObject(prepared.path!!.readText()).getJSONArray("mods")
+                val chosen = expected.filterIndexed { i, _ -> if (i < 3) noSsr else noShadows }
+                assertEquals(chosen.size, mods.length())
+                for ((i, entry) in chosen.withIndex()) {
+                    val (va, sig, replacement) = entry
+                    val write = mods.getJSONObject(i).getJSONArray("memory").getJSONObject(0)
+                    assertEquals(va.toString(16), write.getString("offset"))
+                    assertEquals(sig, write.getString("off"))
+                    assertEquals(replacement + sig.substring(replacement.length), write.getString("on"))
+                }
+            }
+            java.io.RandomAccessFile(eboot, "rw").use {
+                it.seek(0x1000L + 0x9d6948L - 0x920000L); it.writeByte(0)
+            }
+            assertNull(DemonsSoulsFirstBootPatch.prepare(root, root, firstBoot = false, noSsr = true).path)
+            assertFalse(DemonsSoulsDisplayMode.configureGamePatches(root, false, noSsr = true).ok)
+            assertEquals(original, config.readText())
+        } finally { root.deleteRecursively() }
     }
 
     @Test fun productionProfilesCutOnlySelectedGroupsAndRestoreLegacyConfigs() {

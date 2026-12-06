@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
 #include "graphics/host_gpu/renderer/MeasuredIndirectRead.h"
+#include "graphics/host_gpu/renderer/DsResetFaultHandoff.h"
 #include "graphics/host_gpu/renderer/ProvenPublication.h"
 #include "graphics/host_gpu/renderer/demonsNativeBufferClear.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
@@ -2145,14 +2146,15 @@ bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint6
     const auto* slot=m_page_table.Find(address>>PageTable::kPageBits);
     if(!slot || !*slot || IsBufferInvalid(*slot))return false;
     const auto id=*slot;
-    ExactSmallProducer::MappingStamp stamp{};
-    if(!LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) ||
-       !stamp.Valid())return false;
     uint64_t writer=0;
     {
         const std::shared_lock lock(m_gpu_modified_mutex);
         writer=WriterTick(address,address+bytes);
     }
+    if(!writer || writer>=current)return false;
+    ExactSmallProducer::MappingStamp stamp{};
+    if(!LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) ||
+       !stamp.Valid())return false;
     // Notifications and disjoint classified callbacks cannot change this word.
     // Unknown priority callbacks still cover the whole address space. Keep
     // the same owner, mapping, writer and pending-publication proofs.
@@ -2566,12 +2568,37 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 			(void)Common::GuestFaultWitness::Capture(vaddr,witness.guest);
 		}
 	}
-	m_scheduler.Context().GetGpu().SendCommandSync(
-	    [this, vaddr, size, is_write, reader, site, witness] {
+    // #988: all 24 pending writer witnesses have one 80-byte record sharing
+    // the reset's page. Keep the bytes and final ownership transfer; only
+    // the CPU faulting thread may wait for the already-required producer.
+    bool handoff_allowed=is_write && reader==Common::PerfStats::kReaderGuestWrite &&
+        site==Common::PerfStats::Wait::SemWriteFault && DemonsSrtHot::Enabled() &&
+        m_targeted_readback && DsResetFaultHandoff::Candidate(vaddr,size);
+    uint64_t handoff=0;
+    auto preserve=[this,vaddr,size,is_write,reader,site,witness,&handoff_allowed,&handoff] {
 		const Common::PerfStats::ScopedWaitSite wait_site(site);
 		if (is_write && !IsRegionRegistered(vaddr, size)) {
 			return;
 		}
+        if(handoff_allowed && !GpuPipeline::Enabled() && GpuPipeline::BackIfCreated()==nullptr &&
+           m_scheduler.Active() && !m_scheduler.Current().IsInvalid()) {
+            StampPendingWrites();
+            uint32_t count=0;uint64_t begin=0,length=0,writer=0;
+            m_memory_tracker.ForEachDownloadRange<false>(vaddr,size,[&](uint64_t address,uint64_t bytes) noexcept {
+                m_gpu_modified_ranges.ForEachInRange(address,bytes,[&](uint64_t a,uint64_t b){
+                    ++count;begin=a;length=b-a;writer=WriterTick(a,b);
+                });
+            });
+            const auto current=m_scheduler.CurrentTick();
+            const auto known=m_scheduler.GetMasterSemaphore().KnownGpuTick();
+            const bool exact=count==1 && HasExactProducerWriter(begin,length,writer);
+            if(DsResetFaultHandoff::Admit(vaddr,size,count,begin,length,writer,known,current,exact) &&
+               !m_scheduler.IsFree(writer)) {
+                if(writer==current)m_scheduler.Flush();
+                handoff=writer;
+                return; // no release, no invalidation or backing publication
+            }
+        }
         if(is_write && m_color_metadata_fills.active)m_color_metadata_fills.Invalidate(vaddr,size);
 		if(is_write && m_sampler_witness.active)InvalidateHotSamplerWitness(vaddr,size,"cpu_write");
         if(is_write && m_native_input_proofs.Active())m_native_input_proofs.InvalidateWords(vaddr,size);
@@ -2658,7 +2685,25 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 			// marked the page CPU-dirty over the GPU's untouched claim.
 			m_memory_tracker.TakeGpuPagesForCpu(vaddr, size);
 		}
-	});
+	};
+    auto& gpu=m_scheduler.Context().GetGpu();
+    gpu.SendCommandSync([&]{preserve();});
+    if(handoff) {
+        const auto tick=handoff;
+        const auto start=std::chrono::steady_clock::now();
+        m_scheduler.GetMasterSemaphore().Wait(tick);
+        const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now()-start).count();
+        static thread_local uint64_t count=0;
+        const auto n=++count;
+        if(n<=16 || (n&255u)==0)Log::WriteToConsoleAndLog(fmt::format(
+            "[DS_RESET_FAULT_HANDOFF] count={} address=0x{:x} writer={} outside_pm4_wait_ns={} preserve=1\\n",
+            n,vaddr,tick,ns));
+        handoff_allowed=false;handoff=0;
+        // Re-evaluate every dirty byte and current owner after PM4 was free.
+        // If another producer intervened, the existing synchronous path wins.
+        gpu.SendCommandSync([&]{preserve();});
+    }
 }
 
 // Port of the PC renderer's DMA-prefault path (GT7 light-probe fix).

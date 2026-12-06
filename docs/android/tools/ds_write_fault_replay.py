@@ -55,6 +55,8 @@ def store_span(code, rip, gpr, fs=0):
                 width = length
             elif opcode == 0x11 and pp in (2, 3) and length == 16:
                 width = 4 if pp == 2 else 8
+            elif opcode == 0x13 and pp in (0, 1) and length == 16:
+                width = 8  # VMOVLPS/VMOVLPD stores
             elif opcode == 0x7f and pp in (1, 2):
                 width = length
             elif opcode == 0xe7 and pp == 1:

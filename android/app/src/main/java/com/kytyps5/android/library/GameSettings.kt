@@ -54,6 +54,8 @@ data class GameSettings(
     val dsNoWater: Boolean = false,
     val dsStaticWater: Boolean = false,
     val dsSsr16: Boolean = false,
+    val dsNoSsr: Boolean = false,
+    val dsNoRemainingShadows: Boolean = false,
     val dsTessellationDistance: Boolean = false,
     val dsSkipHotVolume: Boolean = false,
     val dsNoAmbient: Boolean = false,
@@ -127,6 +129,8 @@ data class GameSettings(
         .put("dsNoWater", dsNoWater)
         .put("dsStaticWater", dsStaticWater)
         .put("dsSsr16", dsSsr16)
+        .put("dsNoSsr", dsNoSsr)
+        .put("dsNoRemainingShadows", dsNoRemainingShadows)
         .put("dsTessellationDistance", dsTessellationDistance)
         .put("dsSkipHotVolume", dsSkipHotVolume)
         .put("dsNoAmbient", dsNoAmbient)
@@ -256,6 +260,8 @@ data class GameSettings(
                     dsNoWater = obj.optBoolean("dsNoWater", false),
                     dsStaticWater = obj.optBoolean("dsStaticWater", false),
                     dsSsr16 = obj.optBoolean("dsSsr16", false),
+                    dsNoSsr = obj.optBoolean("dsNoSsr", false),
+                    dsNoRemainingShadows = obj.optBoolean("dsNoRemainingShadows", false),
                     dsTessellationDistance = obj.optBoolean("dsTessellationDistance", false),
                     dsSkipHotVolume = obj.optBoolean("dsSkipHotVolume", false),
                     dsNoAmbient = obj.optBoolean("dsNoAmbient", false),

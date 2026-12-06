@@ -402,6 +402,7 @@ jobs:
             ufc_color_slice_policy_test
             ufc_984_clear_replay_test
             astro_988_perf_policy_test
+            ds_988_reset_handoff_test
             posix_protected_file_read_test
             producer_mapping_history_test
             srt_batch_compare_test

@@ -68,7 +68,7 @@ std::string LabelName(const char* kind, uint64_t hash, const GpuPassInfo& pass) 
 	}
 	std::string name = buf;
 	if (pass.aux != 0) {
-		std::snprintf(buf, sizeof(buf), " vs 0x%016" PRIx64, pass.aux);
+		std::snprintf(buf, sizeof(buf), " geom 0x%016" PRIx64, pass.aux);
 		name += buf;
 	}
 	return name;
@@ -481,7 +481,11 @@ void GpuTimer::Collect() {
 				const auto ticks = (stamps[1] - stamps[0]) & m_valid_mask;
 				UfcPerf::NoteGpuSample(static_cast<uint64_t>(static_cast<double>(ticks) * m_period_ns));
 			} else {
-                if(m_sample_regions)++m_sample_collected;
+                if(m_sample_regions) {
+                    ++m_sample_collected;
+                    const auto ticks=(stamps.back()-stamps.front())&m_valid_mask;
+                    UfcPerf::NoteGpuSample(static_cast<uint64_t>(static_cast<double>(ticks)*m_period_ns));
+                }
 				Account(recording, stamps);
 			}
 		}
@@ -596,7 +600,7 @@ void GpuTimer::MaybeDump() {
         char sample[320];
         std::snprintf(sample,sizeof(sample),"[ASTRO_GPU%u] dt_s=%.3f p=1/8 eligible=%" PRIu64
             " selected=%" PRIu64 " collected=%" PRIu64 " pool_refused=%" PRIu64
-            " truncated=%" PRIu64 " pending=%zu sampled_cb_ms=%.3f top_sampled_regions (ms/s,count/s):",
+            " truncated=%" PRIu64 " pending=%zu sampled_cb_ms=%.3f top_sampled_regions (observed ms,regions,draws):",
             m_instance,seconds,m_sample_eligible,m_sample_selected,m_sample_collected,
             m_sample_pool_refused,m_sample_truncated,m_pending.size(),m_window_busy_ns/1e6);
         line=sample;
@@ -623,6 +627,10 @@ void GpuTimer::MaybeDump() {
 	for (size_t i = 0; i < std::min(sorted.size(), m_sample_regions?size_t{16}:LogTop()); i++) {
 		const auto& [name, cost] = sorted[i];
 		char part[192];
+        if(m_sample_regions)
+            std::snprintf(part,sizeof(part)," [%s]=%.3fms/%" PRIu64 " regions/%" PRIu64 " draws",
+                name.c_str(),cost.ns/1e6,cost.count,cost.draws);
+        else
 		std::snprintf(part, sizeof(part), " [%s]=%.1f(%.0f)", name.c_str(),
 		              static_cast<double>(cost.ns) / 1e6 / seconds,
 		              static_cast<double>(cost.count) / seconds);

@@ -5010,11 +5010,15 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	}
 	Common::PerfStats::Count(Common::PerfStats::Counter::Draws);
 	m_context.GetCommandScheduler().NoteWork();
+    if(Common::PerfStats::Enabled() || m_context.GetCommandScheduler().Timer().Enabled()) {
+        const auto& named=state.ps_active ? state.ps_input_info.stage : state.vertex_info[0].stage;
+        const auto* vertex=state.vertex_info[0].stage.program;
+        const uint64_t indices=mesh_emulated ? uint64_t{emulated_mesh.index_count} :
+            uint64_t{draw.index_count}*draw.instance_count;
+        buffer.NotePassDraw(named.program?named.program->shader_hash:0,indices,vertex?vertex->shader_hash:0);
+    }
 	if (Common::PerfStats::Enabled()) {
-		const auto& named = state.ps_active ? state.ps_input_info.stage : state.vertex_info[0].stage;
-		const uint64_t indices = mesh_emulated ? uint64_t {emulated_mesh.index_count}
-		                                       : uint64_t {draw.index_count} * draw.instance_count;
-		buffer.NotePassDraw(named.program != nullptr ? named.program->shader_hash : 0, indices);
+        const auto& named=state.ps_active ? state.ps_input_info.stage : state.vertex_info[0].stage;
 		// KYTY_DRAW_LOG=<hash prefixes>: every 8th draw of those pixel (or vertex) shaders, at
 		// most 400 lines: the parameters behind the pass labels ("Kindices" is 0 for indirect).
 		static const std::vector<std::string> draw_log = [] {
