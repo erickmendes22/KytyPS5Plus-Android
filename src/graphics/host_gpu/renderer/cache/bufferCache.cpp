@@ -2053,9 +2053,12 @@ bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint6
         const std::shared_lock lock(m_gpu_modified_mutex);
         writer=WriterTick(address,address+bytes);
     }
+    // Notifications and disjoint classified callbacks cannot change this word.
+    // Unknown priority callbacks still cover the whole address space. Keep
+    // the same owner, mapping, writer and pending-publication proofs.
     const auto verify=[&](uint32_t* word) {
         ExactSmallProducer::MappingStamp before{},after{};
-        if(m_scheduler.CurrentTick()!=current || m_scheduler.HasOutstandingPriorityOperations() ||
+        if(m_scheduler.CurrentTick()!=current || m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) ||
            HasPendingBackingPublication(address,bytes) || IsRegionCpuModified(address,bytes) ||
            !IsRegionGpuModified(address,bytes) || m_texture_cache.HasCachedImageOverlap(address,bytes) ||
            !LibKernel::Memory::IsMappedRange(address,bytes) ||
@@ -2077,7 +2080,7 @@ bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint6
                 std::memcpy(word,view.data()+offset,bytes);
             }
         }
-        return !m_scheduler.HasOutstandingPriorityOperations() && !HasPendingBackingPublication(address,bytes) &&
+        return !m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) && !HasPendingBackingPublication(address,bytes) &&
             LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) && after==stamp;
     };
     uint32_t value=0;

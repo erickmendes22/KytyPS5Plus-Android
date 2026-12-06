@@ -78,6 +78,7 @@ struct GraphicContext {
     vk::DescriptorSetLayout bindless_layout = nullptr;
     vk::DescriptorSet bindless_set = nullptr;
 	bool                               compute_subgroup_size_control_enabled = false;
+	bool                               mesh_subgroup32_control_enabled        = false;
 	bool                               occlusion_query_precise_enabled    = false;
 	bool                               sample_rate_shading_enabled           = false;
 	bool                               sampler_anisotropy_enabled            = false;

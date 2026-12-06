@@ -731,6 +731,10 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 	    (graphics.required_subgroup_size_stages & vk::ShaderStageFlagBits::eCompute) &&
 	    subgroup_size_control.minSubgroupSize <= 64 &&
 	    subgroup_size_control.maxSubgroupSize >= 64;
+	graphics.mesh_subgroup32_control_enabled =
+	    graphics.mesh_shader_enabled && supported_features13.subgroupSizeControl == VK_TRUE &&
+	    static_cast<bool>(graphics.required_subgroup_size_stages & vk::ShaderStageFlagBits::eMeshEXT) &&
+	    subgroup_size_control.minSubgroupSize <= 32u && subgroup_size_control.maxSubgroupSize >= 32u;
 
 	LOGF("Vulkan subgroup: default=%u min=%u max=%u stages=0x%08x supported_stages=0x%08x "
 	     "supported_ops=0x%08x size_control=%s wave64=%s max_compute_shared=%u\n",
@@ -872,7 +876,8 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 	                                           : features12_predecessor;
 	features13.robustImageAccess   = supported_features13.robustImageAccess;
 	features13.subgroupSizeControl =
-	    graphics.compute_subgroup_size_control_enabled ? VK_TRUE : VK_FALSE;
+	    (graphics.compute_subgroup_size_control_enabled || graphics.mesh_subgroup32_control_enabled)
+	        ? VK_TRUE : VK_FALSE;
 
 	LOGF("Vulkan robustness: robustImageAccess=%s robustImageAccess2=%s\n",
 	     features13.robustImageAccess == VK_TRUE ? "true" : "false",

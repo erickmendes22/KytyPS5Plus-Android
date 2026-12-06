@@ -1,4 +1,5 @@
 #include "graphics/host_gpu/renderer/commandScheduler.h"
+#include "graphics/host_gpu/renderer/priorityBackingWrite.h"
 #include "graphics/host_gpu/renderer/submitStats.h"
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include <chrono>
@@ -369,7 +370,7 @@ bool CommandScheduler::HasOutstandingPriorityBackingWrite(uint64_t address, uint
 	if (!Kernel::AddressFold::FoldSpan(address, size, &start) || start > UINT64_MAX - size) return true;
 	const auto end = start + size;
 	const auto overlaps = [start, end](BackingWriteRange write) {
-		return write.begin < write.end && write.begin < end && start < write.end;
+		return PriorityBackingWrite::Overlaps(start, end, write.begin, write.end);
 	};
 	std::lock_guard lock(m_operation_mutex);
 	return (m_priority_active && overlaps(m_priority_active_backing)) ||

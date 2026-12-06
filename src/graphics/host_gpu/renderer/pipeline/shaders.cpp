@@ -745,6 +745,20 @@ vk::Result CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipel
 		                                       .pName  = "main"};
 	}
 
+	// The shader's static key and emitted LocalSize already use the selected
+	// mesh host subgroup. Require that same width in the Vulkan pipeline.
+	vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo mesh_required_subgroup {};
+	if (mesh_native && graphics.mesh_subgroup32_control_enabled &&
+	    vs_input_info.mesh.host_subgroup_size == 32u &&
+	    graphics.subgroup_size != 32u) {
+		mesh_required_subgroup.requiredSubgroupSize = 32u;
+		for (uint32_t i = 0; i < shader_stage_count; ++i) {
+			if (shader_stages[i].stage == vk::ShaderStageFlagBits::eMeshEXT) {
+				shader_stages[i].pNext = &mesh_required_subgroup;
+			}
+		}
+	}
+
 	// Only the captured HS d9596b... exposes an unsigned 32-bit
 	// input and output at Location 0, consumed by the original TES.
 	// This is opt-in, retains the proven three-minimal-stage fallback

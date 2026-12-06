@@ -19,6 +19,7 @@
 #include "graphics/host_gpu/renderer/pipeline/demonsMaterialCoverage.h"
 #include "graphics/host_gpu/renderer/demonsQueueProbe.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineCache.h"
+#include "graphics/host_gpu/renderer/meshNativeWorkgroup.h"
 #include "graphics/host_gpu/renderer/meshMerge.h"
 #include "graphics/shader/recompiler/ir/MeshEmulationLayout.h"
 #include "graphics/host_gpu/renderer/pipeline/shaderDiskCache.h"
@@ -2404,11 +2405,9 @@ static void LogMeshPathChoice(uint64_t mesh_hash, uint64_t pixel_hash, bool emul
 static bool MeshExceedsNativeHostLimits(const GraphicContext& graphics,
                                         const ShaderMeshInputInfo& mesh) {
 	const auto& limits = graphics.mesh_shader_properties;
-	const auto  logical_threads =
-	    mesh.threads_num[0] * mesh.threads_num[1] * mesh.threads_num[2];
-	const auto  wave_size = std::max(mesh.wave_size, 1u);
-	const auto  host_threads = ((logical_threads + wave_size - 1u) / wave_size) *
-	                           std::min(graphics.subgroup_size, wave_size);
+	const auto logical_threads = uint64_t{mesh.threads_num[0]} * mesh.threads_num[1] * mesh.threads_num[2];
+	const auto host_threads = MeshNativeWorkgroup::Threads(logical_threads, mesh.wave_size,
+	                                                      mesh.host_subgroup_size);
 	return host_threads > limits.maxMeshWorkGroupInvocations ||
 	       host_threads > limits.maxMeshWorkGroupSize[0] ||
 	       mesh.max_vertices > limits.maxMeshOutputVertices ||
@@ -2465,7 +2464,15 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		vertex_params[0] = PrepareProgram(vertex_regs, context, user_config, vertex_info[0]);
 		// --gpu-indirect is translated for the plain vertex stage and for emulated mesh stages
 		// (not fast launch); the caller falls back to CPU-read arguments for the others.
-		const auto& stage_info = vertex_info[0];
+		auto& stage_info = vertex_info[0];
+		if (stage_info.logical_stage == ShaderType::Mesh) {
+			auto& mesh = stage_info.mesh;
+			const auto& limits = m_graphics.mesh_shader_properties;
+			const uint64_t logical = uint64_t{mesh.threads_num[0]} * mesh.threads_num[1] * mesh.threads_num[2];
+			mesh.host_subgroup_size = MeshNativeWorkgroup::Select(logical, mesh.wave_size,
+			    m_graphics.subgroup_size, limits.maxMeshWorkGroupInvocations, limits.maxMeshWorkGroupSize[0],
+			    m_graphics.mesh_subgroup32_control_enabled);
+		}
 		const bool auto_mesh_fallback =
 		    stage_info.logical_stage == ShaderType::Mesh && m_graphics.mesh_shader_enabled &&
 		    GetMeshPathPolicy() == MeshPathPolicy::Auto &&
@@ -2480,8 +2487,15 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 				const auto& mesh = stage_info.mesh;
 				const auto& host = m_graphics.mesh_shader_properties;
 				PipelineCacheLog(
-				    "Mesh native limits insufficient: requested vertices={} primitives={} LDS={} dwords"
+				    "Mesh native limits insufficient: shader=0x{:016x} wave={} subgroup={} "
+				    "threads={} host_invocations={} host_x={} require32={} "
+				    "requested vertices={} primitives={} LDS={} dwords"
 				    " (host max vertices={} primitives={} shared={} bytes); using compute emulation",
+				    vertex_params[0].hash, mesh.wave_size, mesh.host_subgroup_size,
+				    MeshNativeWorkgroup::Threads(uint64_t{mesh.threads_num[0]} * mesh.threads_num[1] *
+				        mesh.threads_num[2], mesh.wave_size, mesh.host_subgroup_size),
+				    host.maxMeshWorkGroupInvocations, host.maxMeshWorkGroupSize[0],
+				    m_graphics.mesh_subgroup32_control_enabled,
 				    mesh.max_vertices, mesh.max_primitives, mesh.lds_size_dwords,
 				    host.maxMeshOutputVertices, host.maxMeshOutputPrimitives,
 				    host.maxMeshSharedMemorySize);
@@ -2511,7 +2525,6 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		CheckMeshEmulationLimits(m_graphics, vertex_info[0].mesh);
 	} else if (mesh_active) {
 		auto& mesh              = vertex_info[0].mesh;
-		mesh.host_subgroup_size = m_graphics.subgroup_size;
 		const auto  logical_threads =
 		    mesh.threads_num[0] * mesh.threads_num[1] * mesh.threads_num[2];
 		const auto wave_size = std::max(mesh.wave_size, 1u);
