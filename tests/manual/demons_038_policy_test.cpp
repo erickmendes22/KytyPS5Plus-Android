@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstdio>
 #include <array>
+#include "graphics/host_gpu/renderer/MeasuredProducerWords.h"
 using namespace Libs::Graphics::Demons038;
 static void TestPerformanceAdmission() {
     using namespace Common::PerformanceAdmission;
@@ -49,6 +50,38 @@ static void TestPerformanceAdmission() {
 }
 int main() {
     TestPerformanceAdmission();
+    {
+        using namespace Common::PerformanceAdmission;
+        using namespace Libs::Graphics::MeasuredProducerWords;
+        unsigned cases=0;
+        for(unsigned size:{4u,8u})for(unsigned a=0;a<32;++a)
+        for(unsigned b=0;b<40;++b)for(unsigned e=0;e<40;++e)
+        for(unsigned spans=0;spans<3;++spans)for(unsigned w=0;w<5;++w)
+        for(unsigned k=0;k<5;++k) {
+            const bool expected=a%size==0 && a+size<=32 && spans==1 &&
+                b>=a && e>b && e<=a+size && w>0 && w<=k && w<4;
+            assert(CompletedFlipOverwrite(0x1000+a,0x1000,32,spans,
+                0x1000+b,0x1000+e,w,k,4,size)==expected);
+            ++cases;
+        }
+        Table table;
+        for(size_t i=0;i<Targets.size();++i) {
+            const auto& t=Targets[i];
+            assert(ShapeKnown(t.base,t.words) && DirectIndex(t,t.words,t.words));
+            assert(!DirectIndex(t,t.words,t.words-1) && !DirectIndex(t,t.words-1,t.words));
+            assert(table.Arm(i,uint32_t(i+42),i+1,1,2));
+            assert(table.Find(t.shader,t.Address(),4)->value==i+42);
+            assert(!table.Find(t.shader,t.Address(),8));
+            table.Invalidate(t.Address()+4,1);
+            assert(table.Find(t.shader,t.Address(),4));
+        }
+        for(const auto& t:Targets) {
+            table.Invalidate(t.Address()+3,1);
+            assert(!table.Find(t.shader,t.Address(),4));
+        }
+        assert(!table.Active());
+        std::printf("ReleaseMem and measured producer: %u overwrite cases; five targets passed\n",cases);
+    }
     unsigned cases = 0;
     for (unsigned flags = 0; flags < 64; ++flags)
         for (uint32_t count = 0; count <= 12; ++count)

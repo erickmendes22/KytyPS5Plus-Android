@@ -1,5 +1,6 @@
 #pragma once
 #include "ExactModuloCertificate.h"
+#include "MeasuredProducerWords.h"
 #include "ExactProducerMirror.h"
 #include "ExactProducerSourceMask.h"
 #include "ProducerSamplerDomain.h"
@@ -63,21 +64,22 @@ struct Shape {
     Range source, destination, params;
     uint32_t words = 0, groups = 0;
     [[nodiscard]] bool BranchShape() const {return words==4 && destination.address==HotBranchAddress;}
+    [[nodiscard]] bool Measured() const {return MeasuredProducerWords::ShapeKnown(destination.address,words);}
     [[nodiscard]] bool Valid() const {
-        return (words == 4 || words == 180 || words == 796) && groups == (words + 63u) / 64u &&
+        return (words == 4 || words == 180 || words == 796 || Measured()) && groups == (words + 63u) / 64u &&
                source.bytes == uint64_t{words} * 4 && destination.bytes == source.bytes &&
                params.bytes == 16 && Disjoint(source, destination) &&
                Disjoint(params, destination) && Disjoint(source, params);
     }
 };
-inline Shape Describe(std::span<const uint32_t> sgprs, uint32_t groups) {
+inline Shape Describe(std::span<const uint32_t> sgprs, uint32_t groups,bool allow_measured=false) {
     if (sgprs.size() != 12 || (sgprs[1] >> 16u) != 4 || (sgprs[5] >> 16u) != 4 ||
         (sgprs[9] >> 16u) != 16 || sgprs[3] != 0x00014004u || sgprs[7] != 0x00014004u ||
         sgprs[11] != 0x0004dfacu || sgprs[2] != sgprs[6] || sgprs[10] != 1) return {};
     const auto addr = [&](size_t i) { return (uint64_t{sgprs[i+1] & 0xffffu} << 32u) | sgprs[i]; };
     Shape shape {{addr(0), uint64_t{sgprs[2]}*4}, {addr(4), uint64_t{sgprs[6]}*4},
                  {addr(8), 16}, sgprs[2], groups};
-    return shape.Valid() ? shape : Shape{};
+    return shape.Valid() && (allow_measured || !shape.Measured()) ? shape : Shape{};
 }
 // One serial recorder only. Records contain actual committed input bytes, not
 // guest pointers. No backing publication or page ownership change is allowed.
@@ -194,9 +196,13 @@ struct ReadRecord {
 };
 class ReadTable {
 public:
-    [[nodiscard]] bool Active() const {return m_active!=0;}
+    [[nodiscard]] bool Active() const {return m_active!=0 || m_measured.Active();}
+    [[nodiscard]] const MeasuredProducerWords::Record* FindMeasured(uint64_t shader,uint64_t address,uint64_t bytes) const {
+        return m_measured.Find(shader,address,bytes);
+    }
     void Invalidate(uint64_t address,uint64_t bytes) {
         if(!Active())return;
+        m_measured.Invalidate(address,bytes);
         for(auto& r:m_entries)if(r.writer &&
             (!bytes || bytes>UINT64_MAX-address ||
              (address<r.destination.address+r.destination.bytes && r.destination.address<address+bytes))){
@@ -205,6 +211,7 @@ public:
     }
     void RetireMirrors(uint64_t address,uint64_t bytes) {
         if(!Active())return;
+        m_measured.Invalidate(address,bytes);
         for(auto& r:m_entries)if(r.writer &&
             (!bytes || bytes>UINT64_MAX-address ||
              (address<r.destination.address+r.destination.bytes && r.destination.address<address+bytes)))
@@ -213,6 +220,20 @@ public:
     bool Arm(const Shape& shape,std::span<const uint32_t> source,
              std::span<const uint32_t> params,MappingStamp mapping,uint64_t writer,uint64_t unregister_epoch,
              const SourceAvailability& availability = {}, bool canonical_period796 = false) {
+        if(shape.Measured()) {
+            using namespace MeasuredProducerWords;
+            if(!shape.Valid() || source.size()!=Targets.size() || params.size()!=4 ||
+               !mapping.Valid() || !writer || availability.complete)return false;
+            Invalidate(shape.destination.address,shape.destination.bytes);
+            bool admitted=false;
+            for(size_t i=0;i<Targets.size();++i) {
+                const auto& t=Targets[i];
+                if(t.base==shape.destination.address && t.words==shape.words &&
+                   availability.Has(i) && DirectIndex(t,params[0],params[1]))
+                    admitted|=m_measured.Arm(i,source[i],writer,mapping.backing,mapping.virtual_mapping);
+            }
+            return admitted;
+        }
         const bool branch=shape.BranchShape();
         if(!shape.Valid() || (shape.words==4 && !branch) || source.size()!=shape.words || params.size()!=4 || !availability.Any() ||
            params[0]!=shape.words || params[1]<(branch?1u:2u) || params[1]>shape.words || !mapping.Valid() || !writer)return false;
@@ -292,5 +313,6 @@ public:
 private:
     std::array<ReadRecord,5> m_entries{};
     size_t m_active=0;
+    MeasuredProducerWords::Table m_measured;
 };
 } // namespace Libs::Graphics::ExactSmallProducer

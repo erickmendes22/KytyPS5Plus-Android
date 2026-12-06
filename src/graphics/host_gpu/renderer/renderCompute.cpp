@@ -6884,7 +6884,7 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
             "[DS_EXACT_PRODUCER_ARM] admitted={} count={} reason={} words={} period={} tick={}\n",
             admitted,n,reason,snapshot.user_data[2],period,context.GetCommandScheduler().CurrentTick()));
     };
-    auto shape=ExactSmallProducer::Describe(snapshot.user_data,x);
+    auto shape=ExactSmallProducer::Describe(snapshot.user_data,x,DemonsSrtHot::Enabled());
     if(!shape.Valid() || y!=1 || z!=1 || input.threads_num[0]!=64 ||
        input.threads_num[1]!=1 || input.threads_num[2]!=1 ||
        input.async_compute || input.dispatch_thread_dimensions || !input.group_id[0] ||
@@ -6939,6 +6939,31 @@ static void ArmDsExactSamplerProducer(RenderContext& context,const PreparedBindi
         report(false,"mapping");return;
     }
     auto& cache=context.GetBufferCache();
+    if(shape.Measured()) {
+        using namespace MeasuredProducerWords;
+        std::array<uint32_t,4> params{};
+        if(!cache.CopyExactProducerInput(shape.params.address,shape.params.bytes,
+            bindings.buffers[slots[2]],adjustments[2],params)){
+            report(false,"measured_params_not_authoritative");return;
+        }
+        std::array<uint32_t,Targets.size()> values{};
+        ExactSmallProducer::SourceAvailability availability{};
+        availability.complete=false;
+        for(size_t i=0;i<Targets.size();++i) {
+            const auto& t=Targets[i];
+            if(t.base!=shape.destination.address || t.words!=shape.words ||
+               !DirectIndex(t,params[0],params[1]))continue;
+            const uint32_t offset=t.index*4;
+            if(offset>UINT32_MAX-adjustments[0])continue;
+            if(cache.CopyExactProducerInput(shape.source.address+offset,4,
+                bindings.buffers[slots[0]],adjustments[0]+offset,std::span(values).subspan(i,1)))
+                availability.known.set(i);
+        }
+        const bool admitted=availability.Any() && cache.ArmExactProducer(shape,values,params,
+            mapping,bindings.buffers[slots[1]],adjustments[1],availability);
+        report(admitted,admitted?"measured_exact_words":"measured_source_or_period_guard",params[1]);
+        return;
+    }
     std::array<uint32_t,ExactSmallProducer::MaxWords> source{};
     std::array<uint32_t,4> params{};
     ExactSmallProducer::SourceAvailability availability{};

@@ -2071,7 +2071,9 @@ void CommandProcessor::WriteAtEndOfPipe(uint32_t cache_policy, uint32_t event_wr
 		auto  data = static_cast<uint32_t>(value);
 		EXIT_IF(dst == nullptr);
 		(void)command.Handle();
-		std::memcpy(dst, &data, sizeof(data));
+		if(!m_renderer.GetBufferCache().TryOverwriteCompletedPm4Label(
+		       reinterpret_cast<uint64_t>(dst),&data,sizeof(data)))
+			std::memcpy(dst, &data, sizeof(data));
 
 		if (with_interrupt) {
 			TriggerEopEventAtEndOfPipe(interrupt_context_id);
@@ -2114,7 +2116,9 @@ void CommandProcessor::WriteAtEndOfPipe(uint32_t cache_policy, uint32_t event_wr
 					auto* dst = static_cast<uint64_t*>(dst_gpu_addr);
 					EXIT_IF(dst == nullptr);
 					(void)command.Handle();
-					std::memcpy(dst, &value, sizeof(value));
+					if(!m_renderer.GetBufferCache().TryOverwriteCompletedPm4Label(
+					       reinterpret_cast<uint64_t>(dst),&value,sizeof(value)))
+						std::memcpy(dst, &value, sizeof(value));
 
 					if (with_interrupt) {
 						TriggerEopEventAtEndOfPipe(interrupt_context_id);
@@ -2323,8 +2327,8 @@ void CommandProcessor::Flip(void* dst_gpu_addr, uint32_t value) {
 	}
 
 	EXIT_IF(dst_gpu_addr == nullptr);
-	if(!m_renderer.GetBufferCache().TryOverwriteCompletedFlipLabel(
-	       reinterpret_cast<uint64_t>(dst_gpu_addr),value))
+	if(!m_renderer.GetBufferCache().TryOverwriteCompletedPm4Label(
+	       reinterpret_cast<uint64_t>(dst_gpu_addr),&value,sizeof(value)))
 		std::memcpy(dst_gpu_addr, &value, sizeof(value));
 	auto request = Sync::PrepareVideoOutFlip(command, m_flip.handle, m_flip.index, m_flip.flip_mode,
 	                                         m_flip.flip_arg);
@@ -2351,8 +2355,8 @@ void CommandProcessor::FlipWithInterrupt(uint32_t eop_event_type, uint32_t cache
 		EXIT("unknown event type\n");
 	}
 	EXIT_IF(dst_gpu_addr == nullptr);
-	if(!m_renderer.GetBufferCache().TryOverwriteCompletedFlipLabel(
-	       reinterpret_cast<uint64_t>(dst_gpu_addr),value))
+	if(!m_renderer.GetBufferCache().TryOverwriteCompletedPm4Label(
+	       reinterpret_cast<uint64_t>(dst_gpu_addr),&value,sizeof(value)))
 		std::memcpy(dst_gpu_addr, &value, sizeof(value));
 	auto request = Sync::PrepareVideoOutFlip(command, m_flip.handle, m_flip.index, m_flip.flip_mode,
 	                                         m_flip.flip_arg);
