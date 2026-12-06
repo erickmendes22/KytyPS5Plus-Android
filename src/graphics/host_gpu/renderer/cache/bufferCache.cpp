@@ -1217,7 +1217,7 @@ bool BufferCache::TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, ui
     const auto owner=reinterpret_cast<uintptr_t>(&m_slot_buffers[*id]);
     const auto* record=m_color_metadata_fills.Find(address,1,stamp.backing,stamp.virtual_mapping,owner);
     if (!record || !LibKernel::Memory::IsMappedRange(address,bytes) ||
-        HasPendingBackingPublication(address,bytes) || m_scheduler.HasOutstandingPriorityOperations() ||
+        HasPendingBackingPublication(address,bytes) || m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) ||
         IsRegionCpuModified(address,bytes) || !IsRegionGpuModified(address,bytes) ||
         (!legacy_buffer_only && m_texture_cache.HasCachedImageOverlap(address,bytes))) return false;
     uint8_t value=0;
@@ -1236,13 +1236,13 @@ bool BufferCache::TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, ui
 // native binding. A possible image alias is NOT made authoritative by this.
 void BufferCache::RecordComputeColorZero(uint64_t guest,uint64_t bytes,vk::Buffer bound,uint64_t offset) {
     uint64_t address=0;
-    if(!CanResolveGpuColorMetadata() || GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr ||
+    if(!CanResolveGpuColorMetadata() ||
        !Kernel::AddressFold::FoldSpan(guest,bytes,&address) ||
        !ProvenPublication::WholePages(address,bytes,TRACKER_PAGE_SIZE,65536) ||
-       !m_texture_cache.IsColorMetadataRange(address,bytes) ||
+       !ColorMetadataFillProof::CandidateRange(address,bytes) ||
        !LibKernel::Memory::IsMappedRange(address,bytes) ||
        IsRegionCpuModified(address,bytes) || HasPendingBackingPublication(address,bytes) ||
-       m_scheduler.HasOutstandingPriorityOperations())return;
+       m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes))return;
     const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
     if(!id || !*id || IsBufferInvalid(*id))return;
     auto& owner=m_slot_buffers[*id];
@@ -1266,7 +1266,7 @@ void BufferCache::RecordComputeColorZero(uint64_t guest,uint64_t bytes,vk::Buffe
 // neither refreshed nor adopted.
 bool BufferCache::TryExpandCertifiedColorZero(uint64_t guest,uint64_t bytes) {
     uint64_t address=0;
-    if(!CanResolveGpuColorMetadata() || GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr ||
+    if(!CanResolveGpuColorMetadata() ||
        !Kernel::AddressFold::FoldSpan(guest,bytes,&address) ||
        !ProvenPublication::WholePages(address,bytes,TRACKER_PAGE_SIZE,65536) ||
        !m_texture_cache.IsColorMetadataRange(address,bytes))return false;

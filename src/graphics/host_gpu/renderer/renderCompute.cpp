@@ -43,6 +43,7 @@
 #include "graphics/host_gpu/vulkanDebugLabel.h"
 #include "graphics/host_gpu/renderer/dispatchSplit.h"
 #include "graphics/host_gpu/renderer/computeBufferFillPolicy.h"
+#include "graphics/host_gpu/renderer/measuredMetadataProducer.h"
 #include "graphics/host_gpu/renderer/indirectDispatchPolicy.h"
 #include "graphics/host_gpu/renderer/demonsRollingProbe.h"
 #include "graphics/host_gpu/renderer/demonsAdaptiveCapture.h"
@@ -7460,26 +7461,51 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
     // Keep executing the original shader. A complete uniform store may
     // subsequently certify a real metadata clear without a GPU wait.
     if(m_context.GetBufferCache().CanResolveGpuColorMetadata() &&
-       !descriptor_dispatch.buffer && !use_thread_dimensions && program.info.group_pack<=1 &&
+       !descriptor_dispatch.buffer && program.info.group_pack<=1 &&
        resources.specialization_reads.empty() && !program.info.bda_writes &&
        !program.info.uses_dma && !program.bindings.segmented_buffers &&
-       program.info.images.empty() && program.info.buffers.size()==1 &&
-       resources.uniform_fill.resource==0) {
-        const auto& resource=program.info.buffers[0];
+       program.info.images.empty() &&
+       resources.uniform_fill.kind==ShaderRecompiler::IR::UniformFillKind::Buffer &&
+       resources.uniform_fill.resource<program.info.buffers.size() &&
+       resources.buffers.size()==program.info.buffers.size()) {
+        const auto fill_index=resources.uniform_fill.resource;
+        const auto& resource=program.info.buffers[fill_index];
+        // AnalyzeUniformFill permits read-only scalar inputs. Do not certify a
+        // second writer or an image. The original dispatch always executes.
+        bool only_writer=true;
+        for(size_t i=0;i<program.info.buffers.size();++i) {
+            if(i==fill_index)continue;
+            const auto& other=program.info.buffers[i];
+            if(other.written || other.atomic || (other.read && !other.scalar))only_writer=false;
+        }
+        const auto guest=MeasuredMetadataProducer::GuestDimensions(use_thread_dimensions,
+            {thread_group_x,thread_group_y,thread_group_z},
+            {input_info.dispatch_threads_num[0],input_info.dispatch_threads_num[1],input_info.dispatch_threads_num[2]},
+            {input_info.threads_num[0],input_info.threads_num[1],input_info.threads_num[2]});
         ShaderBufferResource descriptor{};
         uint32_t value=0;
         uint64_t bytes=0;
         const auto slot=resource.descriptor_index;
-        if(resource.written && !resource.atomic && !resource.read &&
+        if(only_writer && guest[0] && resource.written && !resource.atomic && !resource.read &&
            resource.image_alias==ShaderRecompiler::IR::BufferResource::NoImageAlias &&
            resource.chunk_count==1 && slot<bindings.buffers.size() &&
-           ResolveComputeBufferFill(input_info,thread_group_x,thread_group_y,thread_group_z,
+           ResolveComputeBufferFill(input_info,guest[0],guest[1],guest[2],
                                     mode,descriptor,value,bytes) && value==0) {
+            uint64_t dest=0;
+            bool disjoint=Kernel::AddressFold::FoldSpan(descriptor.Base48(),bytes,&dest);
+            for(size_t i=0;disjoint && i<resources.buffers.size();++i) {
+                if(i==fill_index)continue;
+                const auto input=DecodeNativeDescriptor<ShaderBufferResource>(resources.buffers[i]);
+                const auto length=input.GetSize();
+                uint64_t folded=0;
+                if(length && (!Kernel::AddressFold::FoldSpan(input.Base48(),length,&folded) ||
+                    !ExactSmallProducer::Disjoint({dest,bytes},{folded,length})))disjoint=false;
+            }
             const auto& bound=bindings.buffers[slot];
             const auto word=program.bindings.memory_offset_dword+slot/4;
             if(word<bindings.shader_data.size()) {
                 const uint64_t adjustment=(bindings.shader_data[word]>>((slot%4)*8))&255u;
-                if(bound.buffer && bound.range!=VK_WHOLE_SIZE && adjustment<=bound.range &&
+                if(disjoint && bound.buffer && bound.range!=VK_WHOLE_SIZE && adjustment<=bound.range &&
                    bytes<=bound.range-adjustment && adjustment<=UINT64_MAX-bound.offset)
                     m_context.GetBufferCache().RecordComputeColorZero(descriptor.Base48(),bytes,
                         bound.buffer,bound.offset+adjustment);
