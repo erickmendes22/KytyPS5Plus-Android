@@ -2566,14 +2566,18 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 			witness.sequence=Common::GuestFaultWitness::NextId();
 			witness.pc=pc;witness.lr=lr;
 			(void)Common::GuestFaultWitness::Capture(vaddr,witness.guest);
+		} else if(m_targeted_readback && DsResetFaultHandoff::CandidateAddress(vaddr,size)) {
+			// Capture the live guest instruction on the faulting thread, even
+			// when the diagnostic witness is not being sampled.
+			(void)Common::GuestFaultWitness::Capture(vaddr,witness.guest);
 		}
 	}
-    // #988: 23 of 24 pending writer witnesses have one 80-byte record sharing
-    // the reset's page. Keep the bytes and final ownership transfer; only
-    // the CPU faulting thread may wait for the already-required producer.
+    // #989: the same guest reset relocates its timestamp records between
+    // launches. Match its first store and live exact producer, not a fixed
+    // data address. Keep the preservation and final ownership transfer.
     bool handoff_allowed=is_write && reader==Common::PerfStats::kReaderGuestWrite &&
         site==Common::PerfStats::Wait::SemWriteFault && DemonsSrtHot::Enabled() &&
-        m_targeted_readback && DsResetFaultHandoff::Candidate(vaddr,size);
+        m_targeted_readback && DsResetFaultHandoff::Candidate(vaddr,size,witness.guest);
     uint64_t handoff=0;
     auto preserve=[this,vaddr,size,is_write,reader,site,witness,&handoff_allowed,&handoff] {
 		const Common::PerfStats::ScopedWaitSite wait_site(site);
@@ -2592,7 +2596,7 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
             const auto current=m_scheduler.CurrentTick();
             const auto known=m_scheduler.GetMasterSemaphore().KnownGpuTick();
             const bool exact=count==1 && HasExactProducerWriter(begin,length,writer);
-            if(DsResetFaultHandoff::Admit(vaddr,size,count,begin,length,writer,known,current,exact) &&
+            if(DsResetFaultHandoff::Admit(vaddr,size,witness.guest,count,begin,length,writer,known,current,exact) &&
                !m_scheduler.IsFree(writer)) {
                 if(writer==current)m_scheduler.Flush();
                 handoff=writer;
