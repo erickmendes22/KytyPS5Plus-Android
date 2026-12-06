@@ -314,7 +314,8 @@ void BufferCache::DeleteBuffer(BufferId id) {
 }
 
 template <bool async>
-bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size) {
+bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size,
+                                       GuestWriteFaultWitness witness) {
 	std::vector<vk::BufferCopy> copies;
 	uint64_t                    total_size     = 0;
 	const auto                  buffer_address = buffer.CpuAddress();
@@ -338,6 +339,32 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 	    });
 	if (copies.empty()) {
 		return false;
+	}
+
+	// Use the actual existing copy list, not the faulting byte as a proxy for
+	// the page's GPU contents. No new submission, wait or GPU readback.
+	if constexpr (!async) {
+		if(witness.sequence) {
+			static uint32_t emitted=0;
+			if(emitted<128) {
+				++emitted;
+				uint64_t exact_bytes=0;
+				std::string spans;
+				const auto current=m_scheduler.CurrentTick();
+				const auto known=m_scheduler.GetMasterSemaphore().KnownGpuTick();
+				for(size_t i=0;i<copies.size();++i) {
+					const auto begin=buffer_address+copies[i].srcOffset;
+					const auto end=begin+copies[i].size;
+					exact_bytes+=copies[i].size;
+					if(i<8)spans+=fmt::format("{}{:x}+{:x}@{}",i?",":"",begin,
+						copies[i].size,WriterTick(begin,end));
+				}
+				Log::WriteToConsoleAndLog(fmt::format(
+					"[DS_WRITE_FAULT_WITNESS] sequence={} fault=0x{:x} requested={} pc=0x{:x} lr=0x{:x} owner=0x{:x} tick={} known={} dirty_bytes={} spans={} truncated={} ranges={}\\n",
+					witness.sequence,vaddr,size,witness.pc,witness.lr,buffer_address,
+					current,known,exact_bytes,copies.size(),copies.size()>8,spans));
+			}
+		}
 	}
 
 	int64_t  start_ns = 0;
@@ -2461,8 +2488,21 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 	} else if (const auto opcode = Common::PerfStats::CurrentPm4Opcode(); opcode != 0) {
 		reader = opcode;
 	}
+	const auto site=Common::PerfStats::CurrentWaitSite();
+	GuestWriteFaultWitness witness{};
+	if(is_write && reader==Common::PerfStats::kReaderGuestWrite &&
+	   site==Common::PerfStats::Wait::SemWriteFault && DemonsSrtHot::Enabled()) {
+		static thread_local uint64_t count=0;
+		const auto n=++count;
+		if(n<=16 || (n%512)==0) {
+			unsigned long long pc=0,lr=0,fp=0;
+			// Register values belong to the faulting CPU thread, not PM4.
+			Common::HostException::LastFaultRegisters(&pc,&lr,&fp);
+			witness={n,pc,lr};
+		}
+	}
 	m_scheduler.Context().GetGpu().SendCommandSync(
-	    [this, vaddr, size, is_write, reader, site = Common::PerfStats::CurrentWaitSite()] {
+	    [this, vaddr, size, is_write, reader, site, witness] {
 		const Common::PerfStats::ScopedWaitSite wait_site(site);
 		if (is_write && !IsRegionRegistered(vaddr, size)) {
 			return;
@@ -2499,7 +2539,7 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 			});
 		}
 
-		const bool downloaded = DownloadBufferMemory<false>(buffer, vaddr, size);
+		const bool downloaded = DownloadBufferMemory<false>(buffer, vaddr, size,witness);
 		DemonsIndirectWitness::Signal(DemonsIndirectWitness::SignalKind::ReadMemory,
 		    vaddr,size,true,(downloaded?1ull:0ull)|(is_write?2ull:0ull));
 		if (diff) {

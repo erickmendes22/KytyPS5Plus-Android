@@ -330,8 +330,12 @@ private:
 	                                      uint64_t total_size);
 	[[nodiscard]] bool SynchronizeBufferFromImage(Buffer& buffer, uint64_t vaddr, uint64_t size);
 	// Synchronous downloads publish before returning; asynchronous callers wait before reuse.
+	struct GuestWriteFaultWitness {
+		uint64_t sequence=0, pc=0, lr=0;
+	};
 	template <bool async>
-	[[nodiscard]] bool DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size);
+	[[nodiscard]] bool DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size,
+	                                        GuestWriteFaultWitness witness={});
 	// Writer tracking for --targeted-readback (and --perf-stats readback lag): every GPU write to
 	// guest-backed buffer bytes is pending until the next packet boundary, then stamped with the
 	// tick of the command buffer that recorded it. Ticks the GPU has completed may be pruned, so
