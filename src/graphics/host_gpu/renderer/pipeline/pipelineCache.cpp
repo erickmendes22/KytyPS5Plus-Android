@@ -1461,6 +1461,9 @@ struct PipelineCache::ProgramCache {
                 return !words.empty() && Libs::LibKernel::Memory::TryReadUfcExactSrtBacking(
                     addr, words.data(), words.size_bytes());
             };
+            // Contiguous ordinary SRT fields can use one proven backing read.
+            // Refused ownership or mapping proofs fall back to the scalar walker.
+            runtime.read_scalar_run = runtime.read_clean_memory;
             runtime.read_clean_run = runtime.read_clean_memory;
             runtime.compare_clean_batch = Libs::LibKernel::Memory::CompareCleanShaderResourceBatch;
         }
