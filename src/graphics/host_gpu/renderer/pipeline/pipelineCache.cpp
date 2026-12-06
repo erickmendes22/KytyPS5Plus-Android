@@ -3,6 +3,7 @@
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
 #include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 #include "graphics/host_gpu/renderer/ufcPerf.h"
+#include "graphics/host_gpu/renderer/astroIndirectFallback.h"
 #include "graphics/host_gpu/renderer/MeasuredIndirectRead.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/host_gpu/renderer/demonsCounterGate.h"
@@ -74,6 +75,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <fstream>
 #include <fmt/format.h>
 #include <limits>
 #include <mutex>
@@ -403,6 +405,44 @@ void DumpShaderOriginal(const char* stage_name, uint64_t shader_hash,
 	file.Write(code.data(), code.size_bytes());
 }
 
+// Preserve the unmodified target module even when normal shader dumps are off.
+// Fixed slots bound disk usage; an incomplete write is never published as SPIR-V.
+void CaptureAstroNativeWitness(const ShaderRecompiler::CompileOptions& options,
+                               const std::vector<uint32_t>& spirv, uint32_t push_start) {
+    const auto* vertex = options.input_info.vertex;
+    if (options.stage != ShaderType::Mesh || !vertex || vertex->mesh.emulated ||
+        !AstroIndirect::CaptureAllowed(UfcPerf::AstroEnabled(), true, options.shader_hash,
+                                      spirv.size() * sizeof(uint32_t), 0)) return;
+    const bool indirect = vertex->indirect.enabled;
+    if (indirect && !vertex->indirect.native_mesh) return;
+    static std::array<std::atomic_uint32_t, 2> slots{};
+    const auto slot = slots[indirect ? 1u : 0u].fetch_add(1, std::memory_order_relaxed);
+    const auto bytes = spirv.size() * sizeof(uint32_t);
+    if (!AstroIndirect::CaptureAllowed(true, true, options.shader_hash, bytes, slot)) return;
+    const auto path = std::filesystem::path("logs") / "astro-native-indirect" /
+        fmt::format("{}_{}.spv", indirect ? "indirect" : "direct", slot);
+    auto temp = path;
+    temp += ".tmp";
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    if (ec) return;
+    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(spirv.data()), static_cast<std::streamsize>(bytes));
+    out.close();
+    if (out) {
+        std::filesystem::rename(temp, path, ec);
+        if (!ec) {
+            Log::WriteToConsoleAndLog(fmt::format(
+                "[ASTRO_NATIVE_WITNESS] shader={:016x} binary={:016x} file={} bytes={} indirect={} passes={} push_start={} maintenance8={}\n",
+                options.shader_hash, XXH3_64bits(spirv.data(), bytes), path.filename().string(),
+                bytes, indirect, vertex->mesh.passes, push_start, options.maintenance8_enabled));
+            return;
+        }
+    }
+    std::filesystem::remove(temp, ec);
+    Log::WriteToConsoleAndLog("[ASTRO_NATIVE_WITNESS] failed to publish module\n");
+}
+
 bool ValidateShaderSpirv(const char* label, uint64_t shader_hash,
                          const std::vector<uint32_t>& spirv, bool maintenance8_enabled, bool force = false,
                          bool persist_native_indirect_failure = false) {
@@ -424,8 +464,8 @@ bool ValidateShaderSpirv(const char* label, uint64_t shader_hash,
 	}
 	if (persist_native_indirect_failure) {
 		Log::WriteToConsoleAndLog(fmt::format(
-		    "[NATIVE_INDIRECT_VALIDATION_FAILED] shader={:016x} {}\n",
-		    shader_hash, messages.substr(0, 4096)));
+		    "[NATIVE_INDIRECT_VALIDATION_FAILED] shader={:016x} binary={:016x} {}\n",
+		    shader_hash, XXH3_64bits(spirv.data(), spirv.size()*sizeof(uint32_t)), messages.substr(0, 4096)));
 	}
 	spvtools::SpirvTools disassembler(SPV_ENV_VULKAN_1_2);
 	std::string          text;
@@ -924,6 +964,7 @@ struct PipelineCache::ProgramCache {
 			const Common::PerfStats::ScopedTranslatePhase phase(Common::PerfStats::TranslatePhase::Emit);
 			result = ShaderRecompiler::CompileProgram(std::move(translated), options,
 			                                          specialization, push_data_start_dword);
+			CaptureAstroNativeWitness(options, result.spirv, push_data_start_dword);
 			if (recoverable && result.spirv.empty()) {
 				if (native_indirect) Log::WriteToConsoleAndLog(fmt::format(
 				    "[NATIVE_INDIRECT_EMIT_FAILED] shader={:016x}\n", options.shader_hash));
@@ -2749,6 +2790,15 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		    vertex_info[0].indirect.native_mesh && vertex_info[0].indirect.enabled &&
 		    m_program_cache->MeshPassesRejected(vertex_params[0],vertex_info[0])) {
 			vertex_info[0].stage = {};
+			if (AstroIndirect::SkipRejectedPreparation(UfcPerf::AstroEnabled(), false, pixel_active,
+			        true, vertex_params[0].hash, pixel_params.hash)) {
+				// DrawIndirect will retry the original packet on CPU. Do not prepare
+				// the direct programs twice or count this as dropped geometry.
+				pixel_info.stage = {};
+				result = {};
+				result.ready = false;
+				return;
+			}
 			vertex_info[0].indirect = {};
 		}
 		result = {};

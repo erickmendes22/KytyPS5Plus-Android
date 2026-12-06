@@ -2600,7 +2600,9 @@ bool RenderExecutor::PrepareDrawRenderState(CommandBuffer& buffer, const DrawCal
 		TraceDsGraphicsOutcome(false, false, 0, false, state.ps_active);
 		// --async-shaders: a program is still translating on a worker. The draw is dropped for
 		// this frame (its stage pointers are unset) and drawn once the program is installed.
-		Common::PerfStats::CountSkippedDraw();
+		if (!AstroIndirect::PendingNeedsCpuFallback(UfcPerf::AstroEnabled(),
+		        state.indirect.native_mesh, state.vertex_info[0].logical_stage == ShaderType::Mesh,
+		        state.programs.ready)) Common::PerfStats::CountSkippedDraw();
 		return false;
 	}
 	uint32_t mrt_mask = 0;
@@ -6628,7 +6630,7 @@ bool RenderExecutor::DrawIndirect(uint64_t submit_id, CommandBuffer& buffer,
 		ds_cmd.outcome = fallback ? "cpu_fallback" : "prepare_rejected";
 		ResetBindings();
 		if (fallback) {
-			LogIndirectFallback("native mesh shader pending",args,submit_id,
+			LogIndirectFallback("native mesh shader pending or refused",args,submit_id,
 			                    m_context.GetCommandScheduler().CurrentTick());
 			return false;
 		}

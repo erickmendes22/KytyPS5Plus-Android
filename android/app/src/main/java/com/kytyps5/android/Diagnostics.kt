@@ -79,6 +79,17 @@ object Diagnostics {
             // GPU timer summaries are written in --data-dir, not logs/.
             // Export only reports from the current launch, not another game.
             val launchTime=File(logs,"last-launch.txt").lastModified()
+            // Native Astro mesh witnesses are bounded, atomically published modules.
+            for (file in File(logs, "astro-native-indirect").listFiles().orEmpty().filter {
+                it.isFile && Regex("(direct|indirect)_[0-3][.]spv").matches(it.name) &&
+                    launchTime > 0 && it.lastModified() >= launchTime &&
+                    it.length() in 20L..(2L*1024L*1024L) && it.length() % 4L == 0L
+            }.sortedBy { it.name }.take(8)) {
+                zip.putNextEntry(ZipEntry("astro-native-indirect/${file.name}"))
+                file.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+                count++
+            }
             for(file in context.filesDir.listFiles().orEmpty().filter {
                 it.isFile && Regex("_perf_gpu[0-9]+[.]txt").matches(it.name) &&
                     launchTime>0 && it.lastModified()>=launchTime &&

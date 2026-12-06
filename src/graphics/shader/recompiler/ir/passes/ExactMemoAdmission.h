@@ -17,10 +17,22 @@ public:
         m_valid |= bit;
         return seen;
     }
+    // UFC's local exact memo can also avoid collecting one-off keys before
+    // filling eight slots, but only after a complete zero-hit active window.
+    // Existing hits, comparisons and direct materialization remain unchanged.
+    void FinishWindow(bool local_exact, uint32_t hits) {
+        if (!local_exact || hits >= 16) m_cold_local = false;
+        else if (hits == 0) m_cold_local = true;
+    }
+    bool RequireRepeat(bool local_exact, bool full) const {
+        return full || (local_exact && m_cold_local);
+    }
     void Reset() { m_valid = 0; }
+    void ResetPolicy() { Reset(); m_cold_local = false; }
 private:
     std::array<uint64_t, 16> m_recent{};
     uint32_t m_valid = 0;
+    bool m_cold_local = false;
 };
 
 } // namespace Libs::Graphics::ShaderRecompiler::IR

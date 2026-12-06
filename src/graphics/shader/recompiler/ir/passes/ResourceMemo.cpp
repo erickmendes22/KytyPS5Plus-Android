@@ -453,7 +453,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		m_rebase     = rebase;
 		m_exact      = exact;
 		m_exact_attempts = m_exact_hits = m_exact_cooldown = 0;
-		m_exact_admission.Reset();
+		m_exact_admission.ResetPolicy();
 		m_has_observed_keys = false;
 		m_observed_last_slot = NoSlot;
 		m_entries.clear();
@@ -465,6 +465,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 	bool collect = true;
 	if (exact) {
 		if (m_exact_attempts == 64) {
+			m_exact_admission.FinishWindow(local_exact, m_exact_hits);
 			if (m_exact_hits < 16) {
 				m_exact_cooldown = 128;
 				if (m_exact_hits == 0) {
@@ -632,8 +633,10 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 			Bump(g_uncached);
 			return MaterializeResources(plan, runtime, snapshot, specialization);
 		}
-		if (exact && m_index.size() >= std::min<size_t>(8, MaxEntries()) &&
+		const bool full = m_index.size() >= std::min<size_t>(8, MaxEntries());
+		if (exact && m_exact_admission.RequireRepeat(local_exact, full) &&
 		    !m_exact_admission.Observe(m_hash)) {
+			if (local_exact && !full) ::Common::UfcPureSrtStats::ColdSkip();
 			Bump(g_admission_skips);
 			Bump(g_uncached);
 			return MaterializeResources(plan, runtime, snapshot, specialization);
