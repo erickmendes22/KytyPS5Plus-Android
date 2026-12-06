@@ -418,11 +418,13 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 		const char* setting = std::getenv("KYTY_UFC6_PURE_SRT");
 		return title && std::strcmp(title, "1") == 0 && (!setting || std::strcmp(setting, "0") != 0);
 	}();
-	if (!Enabled() && ufc_pure) return MaterializePure(plan, runtime, snapshot, specialization);
+	const bool local_exact = runtime.local_exact_memo && runtime.read_clean_memory &&
+	    plan.resource_tracking_complete && plan.srt_plan_complete;
+	if (!Enabled() && !local_exact && ufc_pure) return MaterializePure(plan, runtime, snapshot, specialization);
 	// Linked call sources read their code through source_reads, outside the log.
 	// F needs the actual address-to-value read log for this draw; rebasing a
 	// previous snapshot would preserve values but make its addresses stale.
-	if (!Enabled() || !plan.source_reads.empty() || DemonsCausalMatrix::Mode()==DemonsCausalMatrix::Trace) {
+	if ((!Enabled() && !local_exact) || !plan.source_reads.empty() || DemonsCausalMatrix::Mode()==DemonsCausalMatrix::Trace) {
 		Bump(g_uncached);
 		return MaterializeResources(plan, runtime, snapshot, specialization);
 	}

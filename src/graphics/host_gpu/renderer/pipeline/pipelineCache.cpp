@@ -3,6 +3,7 @@
 #include "graphics/host_gpu/renderer/demonsMixedPixelPolicy.h"
 #include "graphics/host_gpu/renderer/ExactSmallProducerRead.h"
 #include "graphics/host_gpu/renderer/ufcPerf.h"
+#include "graphics/host_gpu/renderer/MeasuredIndirectRead.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/host_gpu/renderer/demonsCounterGate.h"
 #include "graphics/host_gpu/renderer/demonsSrtRetry.h"
@@ -614,11 +615,12 @@ struct PipelineCache::ProgramCache {
                 }
                 if(DemonsMixedPixel::Consumer(resource_plan.shader_hash) && !producer_sampler_path) {
                     if(TryMixedNative(runtime))return MatchPermutation<HasCalls>(push_data_cursor);
-                } else if(runtime.read_clean_memory && !resource_plan.srt_native_leaf_slots.empty() &&
+                } else if(runtime.read_clean_memory && !runtime.local_exact_memo && !resource_plan.srt_native_leaf_slots.empty() &&
                     resource_plan.shader_hash!=DemonsMaterialScalarPolicy::Shader &&
                     !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled()) {
                     if (DemonsSrtHot::slow_srt_pages.size != 0 ||
-                        DemonsSrtHot::ObservedSlowScalar(resource_plan.shader_hash)) {
+                        DemonsSrtHot::ObservedSlowScalar(resource_plan.shader_hash) ||
+                        MeasuredIndirectRead::NativeLeafConsumer(Common::PerfStats::CurrentPm4Opcode(),resource_plan.shader_hash)) {
                         execution.can_native_word=Libs::LibKernel::Memory::CanCaptureProfiledSrtLeaf;
                         execution.capture_mixed_srt=Libs::LibKernel::Memory::CaptureProfiledShaderWords;
                     }
@@ -629,7 +631,7 @@ struct PipelineCache::ProgramCache {
 					return value == nullptr || std::strcmp(value, "0") != 0;
 				}();
 				// This one shader's reconciliation mutates the current flattened SRT.
-				const bool retain = retain_output && runtime.read_clean_memory != nullptr &&
+				const bool retain = retain_output && !runtime.local_exact_memo && runtime.read_clean_memory != nullptr &&
 				    resource_plan.shader_hash != DemonsMaterialScalarPolicy::Shader;
 				EXIT_IF(!memo.Materialize(resource_plan, execution, resources, specialization,
 				                          retain ? Output::Retain : Output::Copy));
@@ -1447,10 +1449,21 @@ struct PipelineCache::ProgramCache {
                 };
             }
 		}
+		if (!runtime.read_clean_memory && Libs::LibKernel::Memory::UfcExactSrtSerial() &&
+            !WalkFan::t_prewalk && !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled()) {
+            runtime.local_exact_memo = true;
+            runtime.project_exact_user_data = true;
+            runtime.read_clean_memory = +[](void*, uint64_t addr, std::span<uint32_t> words) {
+                return !words.empty() && Libs::LibKernel::Memory::TryReadUfcExactSrtBacking(
+                    addr, words.data(), words.size_bytes());
+            };
+            runtime.read_clean_run = runtime.read_clean_memory;
+            runtime.compare_clean_batch = Libs::LibKernel::Memory::CompareCleanShaderResourceBatch;
+        }
 		if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
 			runtime.workgroup_counts = input_info.workgroup_counts;
 			runtime.indirect_args_address = input_info.indirect_args_address;
-			runtime.allow_write_descriptor_gate = input_info.allow_write_descriptor_gate && runtime.read_clean_memory &&
+			runtime.allow_write_descriptor_gate = !runtime.local_exact_memo && input_info.allow_write_descriptor_gate && runtime.read_clean_memory &&
 			    !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled();
 		}
 		bool source_changed = false;

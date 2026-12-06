@@ -198,6 +198,7 @@ class LaunchArgsTest {
             val args = LaunchArgs.forGame("/games/ufc6", Resolution.HD_720, titleId = title)
             for (flag in listOf(
                 "KYTY_UFC6_PERF=1", "KYTY_UFC6_SUBMIT_BATCH=1",
+                "KYTY_UFC6_PURE_SRT=0", "KYTY_UFC6_EXACT_SRT=1",
                 "KYTY_FAN_AUTO_ON_US=40", "KYTY_FAN_AUTO_OFF_US=18"
             )) {
                 assertEquals(1, args.count { it == flag })

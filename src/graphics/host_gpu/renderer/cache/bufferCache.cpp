@@ -2406,7 +2406,11 @@ Buffer* BufferCache::NativeSrtWordSource(uint64_t guest,uint64_t& address) {
     auto& source=m_slot_buffers[*id];
     const auto shader=Common::PerfStats::CurrentTraceShader();
     const auto writer=WriterTick(address,address+4),current=m_scheduler.CurrentTick();
-    const bool ordered=DemonsMixedPixel::OrderedWriter(shader,writer,current) ||
+    const bool measured=DemonsSrtHot::Enabled() && MeasuredIndirectRead::NativeLeafConsumer(
+        Common::PerfStats::CurrentPm4Opcode(),shader);
+    const bool ordered=measured ? MeasuredIndirectRead::NativeLeafWriter(measured,writer,current,
+        writer!=0 && writer<=current && HasExactProducerWriter(address,4,writer)) :
+        DemonsMixedPixel::OrderedWriter(shader,writer,current) ||
         DemonsMixedPixel::OrderedObservedNativeWord(
             DemonsSrtHot::Enabled() && shader!=DemonsSrtHot::Consumers[0] &&
             (DemonsSrtHot::HotMatrixSnapshotConsumer(shader,Common::PerfStats::CurrentPm4Opcode()) ||

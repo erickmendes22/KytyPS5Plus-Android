@@ -1,4 +1,5 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
+#include "graphics/host_gpu/renderer/MeasuredIndirectRead.h"
 #include "graphics/guest_gpu/command_processor/astroIndirectReadPolicy.h"
 #include "graphics/shader/recompiler/ir/ResourceSnapshot.h"
 #include "graphics/host_gpu/renderer/srtCleanPageProof.h"
@@ -1439,6 +1440,43 @@ bool TryReadCleanShaderResourceRunBacking(uint64_t vaddr, void* data, uint64_t s
     return TryReadBacking(vaddr, data, size);
 }
 
+bool UfcExactSrtSerial() {
+    static const bool enabled = [] {
+        const char* title=std::getenv("KYTY_UFC6_PERF");
+        const char* value=std::getenv("KYTY_UFC6_EXACT_SRT");
+        return title && title[0]=='1' && title[1]=='\0' &&
+            value && value[0]=='1' && value[1]=='\0';
+    }();
+    if (!enabled || !Graphics::GuestGpu::IsGpuThread() ||
+        Graphics::GpuPipeline::OnBack() || Graphics::GpuPipeline::Enabled()) return false;
+    const auto* back=Graphics::GpuPipeline::BackIfCreated();
+    return !back || back->Idle();
+}
+
+bool TryReadUfcExactSrtBacking(uint64_t vaddr, void* data, uint64_t size) {
+    uint64_t address=0;
+    if(!UfcExactSrtSerial()||!data||!g_gpu_resources||!size||size>4096||
+       !Kernel::AddressFold::FoldSpan(vaddr,size,&address)||
+       !IsGpuAddressRange(address,size)||(address&4095u)+size>4096u||
+       !IsMappedRange(vaddr,size))return false;
+    auto& renderer=GetGpuResources();
+    auto& buffers=renderer.GetBufferCache();
+    auto& images=renderer.GetTextureCache();
+    auto& scheduler=renderer.GetCommandScheduler();
+    const auto dirty=buffers.GpuDirtyGeneration();
+    const auto image=images.ImageRegistrationEpoch();
+    uint64_t backing=0,mapping=0,after=0,after_mapping=0;
+    if(!GetShaderResourceMappingStamp(backing,mapping)||
+       buffers.HasGpuDirtyBytes(address,size)||buffers.HasPendingBackingPublication(address,size)||
+       images.HasCachedImageOverlap(address,size)||scheduler.HasOutstandingPriorityBackingWrite(address,size))
+        return false;
+    if(!TryReadBacking(address,data,size))return false;
+    return GetShaderResourceMappingStamp(after,after_mapping)&&backing==after&&mapping==after_mapping&&
+        dirty==buffers.GpuDirtyGeneration()&&image==images.ImageRegistrationEpoch()&&
+        !buffers.HasPendingBackingPublication(address,size)&&
+        !scheduler.HasOutstandingPriorityBackingWrite(address,size);
+}
+
 bool TryReadExactMatrixRunBacking(uint64_t vaddr, void* data, uint64_t size) {
     uint64_t folded=0;
     if(!data || !g_gpu_resources || !Graphics::GuestGpu::IsGpuThread() ||
@@ -1455,9 +1493,10 @@ bool TryReadExactMatrixRunBacking(uint64_t vaddr, void* data, uint64_t size) {
         const ::Common::SrtBatchCompare::Plan& plan,std::span<const uint8_t> expected) {
     using namespace ::Common::SrtBatchCompare;
     const ::Libs::Graphics::UfcPerf::StageScope measured_stage(::Libs::Graphics::UfcPerf::Stage::CoherentRead);
+    const bool ufc=UfcExactSrtSerial();
     if(!plan.valid||!g_gpu_resources||!g_guest_address_space||!g_virtual_ranges||
        !Graphics::GuestGpu::IsGpuThread()||Graphics::GpuPipeline::Enabled()||
-       Graphics::GpuPipeline::BackIfCreated()!=nullptr)return Result::Refused;
+       (!ufc&&Graphics::GpuPipeline::BackIfCreated()!=nullptr))return Result::Refused;
     auto& renderer=GetGpuResources();auto& buffers=renderer.GetBufferCache();
     auto& images=renderer.GetTextureCache();
     const auto generation=buffers.GpuDirtyGeneration();
@@ -1480,7 +1519,13 @@ bool TryReadExactMatrixRunBacking(uint64_t vaddr, void* data, uint64_t size) {
            (address&4095u)+group.bytes>4096u||
            !IsMappedRange(group.address,group.bytes))return Result::Refused;
         const uint8_t* exact=nullptr;
-        if(!ProveSrtCleanPage(renderer,address,group.bytes)) {
+        if(ufc) {
+            if(buffers.HasGpuDirtyBytes(address,group.bytes)||
+               buffers.HasPendingBackingPublication(address,group.bytes)||
+               images.HasCachedImageOverlap(address,group.bytes)||
+               renderer.GetCommandScheduler().HasOutstandingPriorityBackingWrite(address,group.bytes))
+                return Result::Refused;
+        } else if(!ProveSrtCleanPage(renderer,address,group.bytes)) {
             if(buffers.HasGpuDirtyBytes(address,group.bytes)) {
                 Graphics::ExactSmallProducer::MappingStamp stamp{};
                 exact=buffers.ExactProducerMirrorBytes(address,group.bytes,&stamp);
@@ -1495,6 +1540,16 @@ bool TryReadExactMatrixRunBacking(uint64_t vaddr, void* data, uint64_t size) {
         if(generation!=buffers.GpuDirtyGeneration() ||
            image_epoch!=images.ImageRegistrationEpoch() ||
            mapping_epoch!=g_virtual_ranges->MappingGeneration())return false;
+        if(ufc) {
+            if(!UfcExactSrtSerial())return false;
+            for(const auto& group:plan.groups) {
+                uint64_t address=0;
+                if(!Kernel::AddressFold::FoldSpan(group.address,group.bytes,&address)||
+                   buffers.HasPendingBackingPublication(address,group.bytes)||
+                   renderer.GetCommandScheduler().HasOutstandingPriorityBackingWrite(address,group.bytes))
+                    return false;
+            }
+        }
         if(!have_exact)return true;
         Graphics::ExactSmallProducer::MappingStamp current{};
         return GetShaderResourceMappingStamp(current.backing,current.virtual_mapping) &&
@@ -1554,8 +1609,10 @@ bool CanCaptureProfiledSrtLeaf(uint64_t guest) {
     using namespace Graphics::DemonsSrtHot;
     // The SRT walker has already proved the leaf GPU-only. A page's
     // historical host access is not a reason to reject its current native owner.
-    if(Enabled() && HotMatrixSnapshotConsumer(Common::PerfStats::CurrentTraceShader(),
-                                               Common::PerfStats::CurrentPm4Opcode()))
+    if(Enabled() && (HotMatrixSnapshotConsumer(Common::PerfStats::CurrentTraceShader(),
+                                               Common::PerfStats::CurrentPm4Opcode()) ||
+        Graphics::MeasuredIndirectRead::NativeLeafConsumer(Common::PerfStats::CurrentPm4Opcode(),
+            Common::PerfStats::CurrentTraceShader())))
         return CanCaptureNativeShaderWord(guest);
     const auto address = Kernel::AddressFold::Fold(guest);
     const auto use = slow_srt_pages.Lookup(address);
@@ -1587,7 +1644,9 @@ std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureNativeShaderWords(
 std::shared_ptr<const Graphics::NativeSrtSnapshot> CaptureProfiledShaderWords(
         std::span<const uint32_t> flat, std::span<const Graphics::NativeSrtWord> words) {
     using namespace Graphics::DemonsSrtHot;
-    if (HotMatrixSnapshotConsumer(Common::PerfStats::CurrentTraceShader(),Common::PerfStats::CurrentPm4Opcode()))
+    if (HotMatrixSnapshotConsumer(Common::PerfStats::CurrentTraceShader(),Common::PerfStats::CurrentPm4Opcode()) ||
+        (Enabled() && Graphics::MeasuredIndirectRead::NativeLeafConsumer(Common::PerfStats::CurrentPm4Opcode(),
+            Common::PerfStats::CurrentTraceShader())))
         return CaptureNativeShaderWords(flat,words);
     // A later read in the same walk can discover that the CPU needs a page
     // after an earlier leaf on that page was selected for a GPU copy.

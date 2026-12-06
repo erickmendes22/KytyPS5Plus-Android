@@ -230,7 +230,9 @@ object LaunchArgs {
                     // timeline waits, descriptor work and GC. No sampler
                     // signals, per-draw logs, readbacks or GPU instrumentation.
                     "--env", "KYTY_UFC6_PERF=1",
-                    "--env", "KYTY_UFC6_STAGE_COSTS=1",
+                    // Keep continuous counters; deep per-stage timings are opt-in only.
+                    "--env", "KYTY_UFC6_PURE_SRT=0",
+                    "--env", "KYTY_UFC6_EXACT_SRT=1",
                     // U59-derived fix: skip only per-draw fatal scalar-overlap
                     // audit, not actual resource barriers or producer tracking.
                     "--env", "KYTY_UFC6_SKIP_SCALAR_OVERLAP_AUDIT=1",

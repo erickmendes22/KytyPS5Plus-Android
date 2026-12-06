@@ -82,6 +82,8 @@ struct SrtRuntime {
 	// The exact memo may omit user SGPRs outside the extracted resource plan.
 	// Only callers with stable, caller-owned user_data and coherent readers opt in.
 	bool project_exact_user_data = false;
+	// Title-scoped exact replay without enabling the general live memo switch.
+	bool local_exact_memo = false;
 	// Pure, non-waiting replay of already-completed GPU buffer bytes. Only
 	// ordinary scalar log entries may use this callback.
 	SrtMemoryReader read_completed_ordinary = nullptr;

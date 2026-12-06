@@ -25,6 +25,12 @@ constexpr uint32_t TargetIndex(uint32_t opcode, uint64_t shader, uint64_t addres
 constexpr bool Target(uint32_t opcode,uint64_t shader,uint64_t address,uint64_t bytes,bool ordinary=true) {
     return TargetIndex(opcode,shader,address,bytes,ordinary)!=UINT32_MAX;
 }
+constexpr bool NativeLeafConsumer(uint32_t opcode,uint64_t shader) {
+    return TargetIndex(opcode,shader,4,4,true)<4;
+}
+constexpr bool NativeLeafWriter(bool scoped,uint64_t writer,uint64_t current,bool exact) {
+    return scoped && writer!=0 && writer<=current && exact;
+}
 // Never submit an open command buffer. The caller's probe validates the
 // actual owner/version before a wait; read revalidates that same version and
 // copies into a private word. Refusal never changes the caller's output.
