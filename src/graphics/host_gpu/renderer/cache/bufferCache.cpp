@@ -2568,7 +2568,7 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 			(void)Common::GuestFaultWitness::Capture(vaddr,witness.guest);
 		}
 	}
-    // #988: all 24 pending writer witnesses have one 80-byte record sharing
+    // #988: 23 of 24 pending writer witnesses have one 80-byte record sharing
     // the reset's page. Keep the bytes and final ownership transfer; only
     // the CPU faulting thread may wait for the already-required producer.
     bool handoff_allowed=is_write && reader==Common::PerfStats::kReaderGuestWrite &&
