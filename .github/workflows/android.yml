@@ -1,5 +1,7 @@
 name: Android APK
 
+# Owner confirmed the migration backup and installed the signing bundle; validate before APK.
+
 # Test branch also builds on push for this confirmed DS depth-alias integration; full regressions remain opt-in.
 # The most recent signed integrated APK can be retrieved from GitHub Actions artifacts.
 # Other release/experiment branches retain push triggers.
