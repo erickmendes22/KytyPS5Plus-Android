@@ -404,7 +404,8 @@ void DumpShaderOriginal(const char* stage_name, uint64_t shader_hash,
 }
 
 bool ValidateShaderSpirv(const char* label, uint64_t shader_hash,
-                         const std::vector<uint32_t>& spirv, bool maintenance8_enabled, bool force = false) {
+                         const std::vector<uint32_t>& spirv, bool maintenance8_enabled, bool force = false,
+                         bool persist_native_indirect_failure = false) {
 	if (!force && !Config::ShaderValidationEnabled()) {
 		return true;
 	}
@@ -420,6 +421,11 @@ bool ValidateShaderSpirv(const char* label, uint64_t shader_hash,
 	validator_options.SetAllowOffsetTextureOperand(maintenance8_enabled);
 	if (tools.Validate(spirv.data(), spirv.size(), validator_options)) {
 		return true;
+	}
+	if (persist_native_indirect_failure) {
+		Log::WriteToConsoleAndLog(fmt::format(
+		    "[NATIVE_INDIRECT_VALIDATION_FAILED] shader={:016x} {}\n",
+		    shader_hash, messages.substr(0, 4096)));
 	}
 	spvtools::SpirvTools disassembler(SPV_ENV_VULKAN_1_2);
 	std::string          text;
@@ -918,9 +924,13 @@ struct PipelineCache::ProgramCache {
 			const Common::PerfStats::ScopedTranslatePhase phase(Common::PerfStats::TranslatePhase::Emit);
 			result = ShaderRecompiler::CompileProgram(std::move(translated), options,
 			                                          specialization, push_data_start_dword);
-			if (recoverable && result.spirv.empty())return {};
+			if (recoverable && result.spirv.empty()) {
+				if (native_indirect) Log::WriteToConsoleAndLog(fmt::format(
+				    "[NATIVE_INDIRECT_EMIT_FAILED] shader={:016x}\n", options.shader_hash));
+				return {};
+			}
 			if (!ValidateShaderSpirv(options.dump_label, options.shader_hash, result.spirv,
-			                         options.maintenance8_enabled,recoverable)) {
+			                         options.maintenance8_enabled,recoverable,native_indirect)) {
 				if(recoverable)return {};
 				DumpShaderSpirv(stage_name, options.shader_hash, result.spirv);
 				EXIT("%s failed hash=0x%016" PRIx64 ": SPIR-V validation failed\n", options.dump_label,
@@ -1043,8 +1053,13 @@ struct PipelineCache::ProgramCache {
 				vk::ShaderModuleCreateInfo info{};
 				info.codeSize=result.spirv.size()*sizeof(uint32_t);
 				info.pCode=result.spirv.data();
-				if(graphics.device.createShaderModule(&info,nullptr,&module)!=vk::Result::eSuccess || !module)
+				const auto status = graphics.device.createShaderModule(&info,nullptr,&module);
+				if (status != vk::Result::eSuccess || !module) {
+					if (native_indirect) Log::WriteToConsoleAndLog(fmt::format(
+					    "[NATIVE_INDIRECT_MODULE_FAILED] shader={:016x} result={} module_present={}\n",
+					    options.shader_hash, vk::to_string(status), static_cast<bool>(module)));
 					return {};
+				}
 			} else module = CompileSPV(result.spirv, graphics.device);
 		}
 		EXIT_IF(module == nullptr);
@@ -2728,6 +2743,14 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 	auto              first_push_data_cursor = push_data_cursor;
 	const auto        request = [&] {
 	    for(;;) {
+		// Reuse the exact static rejection key before rematerializing the
+		// same failed native variant. Preserve the front/back walk order.
+		if (mesh_active && !mesh_emulated && !WalkFan::t_prewalk &&
+		    vertex_info[0].indirect.native_mesh && vertex_info[0].indirect.enabled &&
+		    m_program_cache->MeshPassesRejected(vertex_params[0],vertex_info[0])) {
+			vertex_info[0].stage = {};
+			vertex_info[0].indirect = {};
+		}
 		result = {};
 		push_data_cursor = first_push_data_cursor;
 		// Every stage is requested even when an earlier one is still translating, so the workers
@@ -2746,7 +2769,11 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		if (vertex_info[0].indirect.native_mesh && vertex_info[0].indirect.enabled) {
 		    // Retain the original native shader and return the packet to CPU readback.
 		    vertex_info[0].stage={};vertex_info[0].indirect={};
-		    Log::WriteToConsoleAndLog(fmt::format("[ASTRO_NATIVE_INDIRECT_REFUSED] shader={:016x} reason=compile_or_validation\n",vertex_params[0].hash));
+		    // The actual emit/validator/module failure was logged at its source.
+		    static std::atomic<uint64_t> native_refusals{0};
+		    const auto n = native_refusals.fetch_add(1, std::memory_order_relaxed) + 1;
+		    if (n <= 16 || (n & 255u) == 0)
+			    Log::WriteToConsoleAndLog(fmt::format("[ASTRO_NATIVE_INDIRECT_REFUSED] shader={:016x} count={} reason=compile_or_validation\n",vertex_params[0].hash,n));
 		    first_push_data_cursor=first_cursor();
 		    continue;
 		}

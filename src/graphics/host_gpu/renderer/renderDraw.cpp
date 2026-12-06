@@ -14,6 +14,7 @@
 #include "graphics/host_gpu/renderer/rpStats.h"
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "graphics/guest_gpu/command_processor/demons038Policy.h"
+#include "graphics/host_gpu/renderer/astroIndirectFallback.h"
 
 #include "common/assert.h"
 #include "common/common.h"
@@ -6621,8 +6622,16 @@ bool RenderExecutor::DrawIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	    index_source.size == uint64_t{args.index_buffer_size} * index_source.guest_element_size &&
 	    !m_context.GetTextureCache().HasCachedImageOverlap(args.args_addr,20);
 	if (!PrepareDrawRenderState(buffer, draw, 0, state)) {
-        ds_cmd.outcome="prepare_rejected";
+		const bool fallback = AstroIndirect::PendingNeedsCpuFallback(
+		    UfcPerf::AstroEnabled(), state.indirect.native_mesh,
+		    state.vertex_info[0].logical_stage == ShaderType::Mesh, state.programs.ready);
+		ds_cmd.outcome = fallback ? "cpu_fallback" : "prepare_rejected";
 		ResetBindings();
+		if (fallback) {
+			LogIndirectFallback("native mesh shader pending",args,submit_id,
+			                    m_context.GetCommandScheduler().CurrentTick());
+			return false;
+		}
 		return true;
 	}
 	const auto& vertex = state.vertex_info[0];
