@@ -17,6 +17,22 @@ std::vector<Write> Make(unsigned mask) {
     return result;
 }
 int main() {
+    // Independent guest RVAs from the unique off-signature positions in the supplied
+    // SELF (executable PT_LOAD p_vaddr=0, physical base=0x401d0). They are NOT
+    // derived from Sites[].address. Matches() must admit one common source base.
+    constexpr uint64_t common_base=0x3c1d0ull;
+    constexpr std::array<uint64_t,25> rvas{{
+        0x4a272fe,0x4a27cc4,0x4a280d5,0x4a29bd5,0x4a29e0e,0x4a3131c,
+        0x4a31260,0x758e4a2,0x758ef4d,0x3e27899,0x73e90dc,0x7cbd5d3,
+        0x2c40621,0x3e27f92,0x7cbd5fd,0x7a0d535,0x7a0d550,0x7a0d5f2,
+        0x7a0d6f1,0x7a0d711,0x6cc42e8,0x6cc43e0,0x6cc430b,0x6cc43d7,0x21f9081
+    }};
+    static_assert(rvas.size()==Sites.size());
+    for(size_t i=0;i<Sites.size();++i)
+        assert(Sites[i].address==rvas[i]+common_base);
+    auto mixed=Make(EmitterSpot|0x3fu);
+    mixed.back().source_address=0x021f9081ull;
+    assert(!Validate("PPSA23566","eboot.bin","@ufc6-effects-combined-v4",2,mixed));
     struct Profile { std::string_view version; std::size_t mods; unsigned masks[3]; };
     const Profile profiles[] = {
         {"@ufc6-crowd-signatures-v1",1,{0x0f,0,0}},

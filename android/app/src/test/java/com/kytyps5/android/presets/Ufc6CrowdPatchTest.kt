@@ -97,7 +97,7 @@ class Ufc6CrowdPatchTest {
         assertEquals("@ufc6-emitter-spot-signatures-v1",patch.getString("version"))
         val writes=patch.getJSONArray("mods").getJSONObject(0).getJSONArray("memory")
         assertEquals(1,writes.length())
-        assertEquals("0x021f9081",writes.getJSONObject(0).getString("offset"))
+        assertEquals("0x02235251",writes.getJSONObject(0).getString("offset"))
         assertEquals("80b9a50800000175b7",writes.getJSONObject(0).getString("off"))
         assertEquals("80b9a508000001ebb7",writes.getJSONObject(0).getString("on"))
         assertEquals(setOf("noemitspots","nocrowdprep"),
@@ -112,6 +112,12 @@ class Ufc6CrowdPatchTest {
             val combined=JSONObject(PresetGamePatchCombiner(dir).combine(title,sources).readText())
             assertEquals("@ufc6-effects-combined-v4",combined.getString("version"))
             assertEquals(2,combined.getJSONArray("mods").length())
+            val combinedMods=combined.getJSONArray("mods")
+            val light=combinedMods.getJSONObject(0).getJSONArray("memory")
+            val crowd=combinedMods.getJSONObject(1).getJSONArray("memory")
+            assertEquals("0x02235251",light.getJSONObject(0).getString("offset"))
+            assertEquals(6,crowd.length())
+            assertEquals("0x04a634ce",crowd.getJSONObject(0).getString("offset"))
         } finally { dir.deleteRecursively() }
     }
     private val root = File("src/main/assets/presets")

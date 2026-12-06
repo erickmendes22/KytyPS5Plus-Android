@@ -46,7 +46,9 @@ inline constexpr std::array<Site,25> Sites {{
     {0x06d005a7ull, "410fb6442441884341", "b80000000090884341"},
     // EmitterSpotLightsEnable (+0x8a5): take the existing disabled branch.
     // Do not modify the separately reflected global, punctual, or quad light gates.
-    {0x021f9081ull, "80b9a50800000175b7", "80b9a508000001ebb7"},
+    // Coordinate convention: guest RVA 0x021f9081 + common UFC source base 0x3c1d0.
+    // The mixed RVA/source-address plan otherwise rejects every selected mod.
+    {0x02235251ull, "80b9a50800000175b7", "80b9a508000001ebb7"},
 }};
 inline constexpr unsigned Shadowmaps = 0xffe00u;
 inline constexpr unsigned RefereeRig = 0x300000u, SidelineRig = 0xc00000u;
