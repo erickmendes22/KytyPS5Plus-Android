@@ -66,7 +66,11 @@ int main() {
         const auto result=FinishSelective(std::span<uint32_t>(actual),std::span<const Word>(leaves),
             [&](uint64_t address){return !(mask&(1u<<(address/4)));},
             [&](auto source,auto deferred){std::ranges::copy(source,seen.begin());
-                for(const auto& leaf:deferred)seen[leaf.slot]=want[leaf.address/4];return true;},
+                for(const auto& leaf:deferred) {
+                    seen[leaf.slot]=want[leaf.address/4];
+                }
+                return true;
+            },
             [&](uint64_t address,uint32_t& out){++actual_reads;out=want[address/4];return true;});
         assert(actual_reads==static_cast<unsigned>(std::popcount(mask)));
         if(mask==255){assert(result==Result::Restored&&actual==want);}
