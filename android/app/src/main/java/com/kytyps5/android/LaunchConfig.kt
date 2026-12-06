@@ -58,6 +58,15 @@ enum class ShadowScale(val label: String, val factor: String, val storageValue: 
  * these flags starting at argv[1]; SDL prepends argv[0] itself.
  */
 object LaunchArgs {
+    // Managed by the new patch switches, never by a stale manually saved value.
+    internal val post1010PatchKeys = setOf(
+        "KYTY_POST1010_DS16",
+        "KYTY_POST1010_DS_PREFILTER",
+        "KYTY_POST1010_UFC63",
+        "KYTY_POST1010_LAZY_SRT",
+        "KYTY_POST1010_LAZY_DRAW",
+        "KYTY_POST1010_COLD_MEMO",
+    )
     /** Intent extra carrying the Array<String> handed to the emulator by GameActivity.getArguments(). */
     const val EXTRA_GAME_ARGS = "com.kytyps5.android.extra.GAME_ARGS"
 
@@ -131,12 +140,12 @@ object LaunchArgs {
         val isDs = titleId.equals("PPSA01341", ignoreCase = true)
         val isUfc = titleId.equals("PPSA23566", ignoreCase = true)
         if (isDs || isUfc) {
-            args += arrayOf("--env", "KYTY_POST1010_DS16=" + if ((isDs) && perGame.dsExact16) "1" else "0")
-            args += arrayOf("--env", "KYTY_POST1010_DS_PREFILTER=" + if ((isDs) && perGame.dsProducerPrefilter) "1" else "0")
-            args += arrayOf("--env", "KYTY_POST1010_UFC63=" + if ((isUfc) && perGame.ufcClean63) "1" else "0")
-            args += arrayOf("--env", "KYTY_POST1010_LAZY_SRT=" + if ((isDs || isUfc) && perGame.post1010LazySrt) "1" else "0")
-            args += arrayOf("--env", "KYTY_POST1010_LAZY_DRAW=" + if ((isDs || isUfc) && perGame.post1010LazyDraw) "1" else "0")
-            args += arrayOf("--env", "KYTY_POST1010_COLD_MEMO=" + if ((isUfc) && perGame.ufcColdMemo) "1" else "0")
+            if ((isDs) && perGame.dsExact16) args += arrayOf("--env", "KYTY_POST1010_DS16=1")
+            if ((isDs) && perGame.dsProducerPrefilter) args += arrayOf("--env", "KYTY_POST1010_DS_PREFILTER=1")
+            if ((isUfc) && perGame.ufcClean63) args += arrayOf("--env", "KYTY_POST1010_UFC63=1")
+            if ((isDs || isUfc) && perGame.post1010LazySrt) args += arrayOf("--env", "KYTY_POST1010_LAZY_SRT=1")
+            if ((isDs || isUfc) && perGame.post1010LazyDraw) args += arrayOf("--env", "KYTY_POST1010_LAZY_DRAW=1")
+            if ((isUfc) && perGame.ufcColdMemo) args += arrayOf("--env", "KYTY_POST1010_COLD_MEMO=1")
         }
         return args
     }
@@ -509,7 +518,7 @@ data class LaunchOptions(
                 hudMode = game.hudMode ?: globalHudMode,
                 touchControls = game.touchControls ?: globalTouch,
                 // Apply before SDL/native libraries load as well as in the native arguments.
-                env = game.forTitle(titleId).envVars +
+                env = game.forTitle(titleId).envVars.filterNot { it.key.uppercase() in LaunchArgs.post1010PatchKeys } +
                     (if (titleId.equals("PPSA01341", ignoreCase = true))
                         listOf(EnvVar("KYTY_PACKED_INTERP", "0")) else emptyList()),
                 renderScale = GameResolutionPolicy.resolveRenderScale(titleId, game.renderScale, globalRenderScale),

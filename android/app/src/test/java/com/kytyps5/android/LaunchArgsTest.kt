@@ -13,9 +13,15 @@ class LaunchArgsTest {
             val opts = LaunchOptions.resolve(Resolution.HD_720, false, true, GameSettings.DEFAULT, titleId = title)
             val normal = LaunchArgs.forSettings("/g", title, opts, GameSettings.DEFAULT)
             for (key in keys) {
-                assertEquals(0, normal.count { it == "$key=1" })
-                assertEquals(if(title=="PPSA21564") 0 else 1, normal.count { it == "$key=0" })
+                // No disabled flag is emitted: preserve the original production profile.
+                assertEquals(0, normal.count { it.startsWith("$key=") })
             }
+            val stale = GameSettings(envVars = keys.map { EnvVar(it, "1") } + EnvVar("TU_DEBUG","sysmem"))
+            val staleOptions = LaunchOptions.resolve(Resolution.HD_720, false, true, stale, titleId = title)
+            assertEquals(0, staleOptions.env.count { it.key in keys })
+            assertEquals(1, staleOptions.env.count { it.key == "TU_DEBUG" && it.value == "sysmem" })
+            val staleArgs = LaunchArgs.forSettings("/g", title, staleOptions, stale)
+            for (key in keys) assertEquals(0, staleArgs.count { it.startsWith("$key=") })
             val choices = listOf(GameSettings(dsExact16 = true), GameSettings(dsProducerPrefilter = true), GameSettings(ufcClean63 = true), GameSettings(post1010LazySrt = true), GameSettings(post1010LazyDraw = true), GameSettings(ufcColdMemo = true))
             for (i in choices.indices) {
                 val selected = choices[i]
@@ -31,6 +37,9 @@ class LaunchArgsTest {
             }
         }
         assertEquals(setOf("nocrowd"), com.kytyps5.android.presets.GamePresets.selectedUfcCrowd(setOf("nocrowd", "noemitspots")))
+        assertEquals(false, GameSettings.fromJson("""{"dsNoLocalLightShadows":true}""").dsNoLocalLightShadows)
+        val local = GameSettings(dsNoLocalLightShadows = true)
+        assertEquals(local, GameSettings.fromJson(local.toJson()))
     }
 
     @Test fun ufcResolutionOverrideIsExplicitAndDoesNotChangeOtherTitles() {

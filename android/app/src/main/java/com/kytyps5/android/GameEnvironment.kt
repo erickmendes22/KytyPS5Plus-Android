@@ -31,12 +31,6 @@ object GameEnvironment {
     // must not retain CPU, descriptor, fan policy or profiling settings
     // when launching a different game, particularly Demon's Souls.
     internal val ufc6PlacementKeys = setOf(
-        "KYTY_POST1010_DS16",
-        "KYTY_POST1010_DS_PREFILTER",
-        "KYTY_POST1010_UFC63",
-        "KYTY_POST1010_LAZY_SRT",
-        "KYTY_POST1010_LAZY_DRAW",
-        "KYTY_POST1010_COLD_MEMO",
         "KYTY_CPU_PLACE", "KYTY_UFC6_HD_OUTPUT",
         "KYTY_UFC6_DESCRIPTOR_REUSE", "KYTY_UFC6_PERF",
         "KYTY_UFC6_SUBMIT_BATCH",
@@ -60,7 +54,7 @@ object GameEnvironment {
     fun apply(lines: Array<String>?) {
         val vars = EnvVars.parse(lines?.joinToString("\n").orEmpty()).vars
         val (unset, set) = EnvVars.plan(appliedKeys, vars)
-        (unset + silentHillPresetKeys + granTurismoPresetKeys + ufc6PlacementKeys + demonsSoulsPresetKeys).distinct().forEach { key ->
+        (unset + silentHillPresetKeys + granTurismoPresetKeys + ufc6PlacementKeys + demonsSoulsPresetKeys + LaunchArgs.post1010PatchKeys).distinct().forEach { key ->
             try {
                 Os.unsetenv(key)
             } catch (e: ErrnoException) {
