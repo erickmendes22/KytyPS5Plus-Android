@@ -1269,31 +1269,41 @@ bool BufferCache::TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, ui
 
 // Record only an executed, statically proven complete zero fill of the actual
 // native binding. A possible image alias is NOT made authoritative by this.
-void BufferCache::RecordComputeColorZero(uint64_t guest,uint64_t bytes,vk::Buffer bound,uint64_t offset) {
+void BufferCache::RecordComputeColorZero(uint64_t guest,uint64_t bytes,vk::Buffer bound,uint64_t offset,
+                                        uint64_t recorded_tick,uint64_t shader) {
     uint64_t address=0;
-    if(!CanResolveGpuColorMetadata() ||
+    if(!CanResolveGpuColorMetadata() || !recorded_tick || recorded_tick!=m_scheduler.CurrentTick() ||
        !Kernel::AddressFold::FoldSpan(guest,bytes,&address) ||
-       !ProvenPublication::WholePages(address,bytes,TRACKER_PAGE_SIZE,65536) ||
-       !ColorMetadataFillProof::CandidateRange(address,bytes) ||
+       !GuestRange{address,bytes}.Valid() ||
+       !ColorMetadataFillProof::ProducerRange(address,bytes) ||
        !LibKernel::Memory::IsMappedRange(address,bytes) ||
        IsRegionCpuModified(address,bytes) || HasPendingBackingPublication(address,bytes) ||
        m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes))return;
     const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
     if(!id || !*id || IsBufferInvalid(*id))return;
     auto& owner=m_slot_buffers[*id];
-    const auto tick=m_scheduler.CurrentTick();
-    if(!owner.IsInBounds(address,bytes) || owner.Handle()!=bound || owner.Offset(address)!=offset ||
-       !HasExactProducerWriter(address,bytes,tick))return;
+    if(!owner.IsInBounds(address,bytes) || owner.Handle()!=bound || owner.Offset(address)!=offset)return;
     ExactSmallProducer::MappingStamp stamp{},after{};
     if(!LibKernel::Memory::GetShaderResourceMappingStamp(stamp.backing,stamp.virtual_mapping) ||
-       !stamp.Valid() || !LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) ||
-       stamp!=after)return;
-    m_color_metadata_fills.RecordFill(address,bytes,0u,tick,stamp.backing,stamp.virtual_mapping,
+       !stamp.Valid())return;
+    // The existing preparation tick is not necessarily the actual dispatch
+    // tick. Only this proven full producer, on its real native binding and
+    // with every byte still tracked GPU-dirty, may correct its writer stamp.
+    if(!HasExactProducerWriter(address,bytes,recorded_tick)) {
+        const std::unique_lock lock(m_gpu_modified_mutex);
+        if(!m_gpu_modified_ranges.Contains(address,bytes))return;
+        SetWriteTick(address,address+bytes,recorded_tick);
+    }
+    if(!HasExactProducerWriter(address,bytes,recorded_tick) ||
+       !LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) ||
+       stamp!=after || m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes))return;
+    m_color_metadata_fills.RecordFill(address,bytes,0u,recorded_tick,stamp.backing,stamp.virtual_mapping,
                                     reinterpret_cast<uintptr_t>(&owner));
     static thread_local uint64_t hits=0;
     const auto n=++hits;
     if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
-        "[UFC6_COLOR_COMPUTE_CERT] count={} bytes={} tick={}\n",n,bytes,tick));
+        "[UFC6_COLOR_COMPUTE_CERT] count={} shader={:016x} address={:x} bytes={} tick={}\\n",
+        n,shader,address,bytes,recorded_tick));
 }
 
 // Match legacy buffer-only read/expansion without reading the proven zero

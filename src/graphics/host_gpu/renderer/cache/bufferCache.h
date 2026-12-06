@@ -224,7 +224,8 @@ public:
 	[[nodiscard]] bool IsRegionGpuModified(uint64_t vaddr, uint64_t size);
     [[nodiscard]] bool TryKnownColorMetadataByte(uint64_t address, uint64_t bytes, uint8_t& code,
                                                   bool legacy_buffer_only=false);
-    void RecordComputeColorZero(uint64_t address,uint64_t bytes,vk::Buffer bound,uint64_t offset);
+    void RecordComputeColorZero(uint64_t address,uint64_t bytes,vk::Buffer bound,uint64_t offset,
+                               uint64_t recorded_tick,uint64_t shader);
     [[nodiscard]] bool TryExpandCertifiedColorZero(uint64_t address,uint64_t bytes,bool expand=true);
     [[nodiscard]] bool TryReadCleanColorMetadataByte(uint64_t address, uint8_t& code);
     [[nodiscard]] bool TryReadCleanColorMetadataWord(uint64_t address,uint32_t& word);

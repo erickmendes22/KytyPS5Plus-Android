@@ -18,6 +18,13 @@ constexpr bool CandidateRange(uint64_t address, uint64_t bytes) {
     return address && bytes && bytes <= 65536 && !(address & 4095u) &&
            !(bytes & 4095u) && bytes <= UINT64_MAX-address;
 }
+// A proven complete producer can enclose a smaller, page-aligned metadata
+// slice. Its descriptor need not itself match the slice geometry.
+constexpr bool ProducerRange(uint64_t address,uint64_t bytes) {
+    if(!address || !bytes || (address|bytes)&3u || bytes>(1u<<20) || bytes>UINT64_MAX-address)return false;
+    const auto prefix=(4096u-(address&4095u))&4095u;
+    return bytes>=prefix+4096u;
+}
 constexpr bool Disjoint(uint64_t a,uint64_t b,uint64_t bytes) {
     return bytes && bytes <= UINT64_MAX-a && bytes <= UINT64_MAX-b &&
            (a+bytes <= b || b+bytes <= a);

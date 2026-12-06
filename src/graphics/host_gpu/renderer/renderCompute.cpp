@@ -7438,6 +7438,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 		}
 	}
 
+	const auto ufc_recorded_tick=m_context.GetCommandScheduler().CurrentTick();
 	vk_buffer.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline.pipeline);
 	buffer.MarkGpu("misc");
 	{
@@ -7508,7 +7509,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
                 if(disjoint && bound.buffer && bound.range!=VK_WHOLE_SIZE && adjustment<=bound.range &&
                    bytes<=bound.range-adjustment && adjustment<=UINT64_MAX-bound.offset)
                     m_context.GetBufferCache().RecordComputeColorZero(descriptor.Base48(),bytes,
-                        bound.buffer,bound.offset+adjustment);
+                        bound.buffer,bound.offset+adjustment,ufc_recorded_tick,program.shader_hash);
             }
         }
     }
