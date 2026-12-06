@@ -3159,6 +3159,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	// draws its output as an indexed triangle list.
 	const bool mesh_emulated =
 	    mesh_active && state.vertex_info[0].stage.program->info.mesh_emulation;
+	const bool mesh_native_indirect = mesh_active && !mesh_emulated && indirect != nullptr;
 	uint32_t   mesh_groups = 0;
 	if (mesh_active) {
 		const auto& mesh = state.vertex_info[0].mesh;
@@ -3181,7 +3182,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		mesh_groups        = (primitives - 1u) / mesh.primitives_per_group + 1u;
 		const auto& limits = m_context.GetGraphics().mesh_shader_properties;
 		if (indirect != nullptr) {
-			EXIT_IF(!mesh_emulated || mesh.fast_launch || !draw.IsIndexed());
+			EXIT_IF((!mesh_emulated && !state.indirect.native_mesh) || mesh.fast_launch || !draw.IsIndexed());
 		} else if (mesh_emulated) {
 			const auto& compute = m_context.GetGraphics().GetPhysicalDeviceProperties().limits;
 			if (mesh_groups > compute.maxComputeWorkGroupCount[0] ||
@@ -4450,6 +4451,12 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
         {"first_vertex",emit.first_vertex},{"base_vertex",emit.vertex_offset},{"first_instance",emit.first_instance},
         {"vertices",ds_vertex_count},{"sky_pair",ds_vertex_sky_pair}});
 	IndirectDrawFixup::Records indirect_records;
+	IndirectDrawFixup::MeshRecords native_mesh_records;
+	if (mesh_native_indirect) {
+		const auto& mesh = state.vertex_info[0].mesh;
+		native_mesh_records = m_indirect_fixup->RecordNativeMesh(buffer, *indirect, indirect_sources,
+		    mesh.InputPrimitiveSize(), mesh.InputPrimitiveStep(), mesh.primitives_per_group);
+	}
 	if (indirect != nullptr && !mesh_active) {
 		const auto* vertex_program = state.vertex_info[0].stage.program;
 		indirect_records = m_indirect_fixup->Record(buffer, *indirect, indirect_sources,
@@ -4911,7 +4918,11 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		    mesh_active, state.ps_input_info.object_primitive_id);
 		if (draw_dwords != 0) {
 			auto draw_data = mesh_draw_data;
-			if (!mesh_active) {
+			if (mesh_native_indirect) {
+				draw_data = {};
+				draw_data[0] = static_cast<uint32_t>(native_mesh_records.record);
+				draw_data[1] = static_cast<uint32_t>(native_mesh_records.record >> 32u);
+			} else if (!mesh_active) {
 				draw_data    = {};
 				draw_data[0] = buffer.GetUserConfig().GetObjectId();
 			}
@@ -5062,6 +5073,9 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 			if (mesh_emulated && indirect != nullptr) {
 				vk_buffer.drawIndexedIndirect(emulated_mesh.draw_buffer, emulated_mesh.draw_offset, 1,
 				                              5 * sizeof(uint32_t));
+			} else if (mesh_native_indirect) {
+				vk_buffer.drawMeshTasksIndirectEXT(native_mesh_records.buffer, native_mesh_records.dispatch_offset,
+				                                   1, 3 * sizeof(uint32_t));
 			} else if (indirect != nullptr) {
 				m_indirect_fixup->Draw(vk_buffer, indirect_records, indirect->indexed);
 			} else if (mesh_emulated) {
@@ -6570,6 +6584,16 @@ bool RenderExecutor::DrawIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	const DrawCallInfo draw {debug_op, args.max_count, 1, 0};
 	auto& state = ReusableDrawRenderState();
 	state.indirect = args.sgprs;
+	// The observed Astro record is a single GPU-produced indexed draw. Do not
+	// switch other titles, multi-draw, restart or partial index-buffer cases.
+	static const bool native_mesh_enabled = [] {
+		const char* v = std::getenv("KYTY_ASTRO_NATIVE_INDIRECT");
+		return !v || v[0] != '0';
+	}();
+	state.indirect.native_mesh = UfcPerf::AstroEnabled() && native_mesh_enabled &&
+	    args.indexed && args.max_count == 1 && args.count_addr == 0 && args.stride == 20 &&
+	    !primitive_restart && index_source.size != 0 &&
+	    index_source.size == uint64_t{args.index_buffer_size} * index_source.guest_element_size;
 	if (!PrepareDrawRenderState(buffer, draw, 0, state)) {
         ds_cmd.outcome="prepare_rejected";
 		ResetBindings();

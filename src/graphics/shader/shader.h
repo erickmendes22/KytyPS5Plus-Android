@@ -145,6 +145,7 @@ struct ShaderIndirectDrawInfo {
 	bool   enabled       = false;
 	int8_t vertex_sgpr   = -1; // absolute SGPR receiving the base vertex, -1 if none
 	int8_t instance_sgpr = -1; // absolute SGPR receiving the base instance, -1 if none
+	bool native_mesh = false; // permit the native mesh indirect ABI for this packet
 };
 
 // Fields a vertex shader also writes, unpacked from its parameter exports, for a pixel shader

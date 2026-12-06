@@ -2557,9 +2557,11 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 				    host.maxMeshSharedMemorySize);
 			}
 		}
+		stage_info.indirect = {};
 		if (stage_info.logical_stage == ShaderType::Vertex ||
-		    (stage_info.logical_stage == ShaderType::Mesh && stage_info.mesh.emulated &&
-		     !stage_info.mesh.fast_launch)) {
+		    (stage_info.logical_stage == ShaderType::Mesh && !stage_info.mesh.fast_launch &&
+		     (stage_info.mesh.emulated || (indirect.native_mesh &&
+		      !stage_info.fetch_embedded && stage_info.start_instance_sgpr < 0)))) {
 			vertex_info[0].indirect = indirect;
 		}
 		vertex_info[0].mesh.merge = !m_graphics.bindless_enabled && MeshMergeApplies(vertex_info[0]);

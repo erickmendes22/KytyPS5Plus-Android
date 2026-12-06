@@ -77,6 +77,8 @@ public:
 	// The same for an emulated mesh draw (one indexed record).
 	[[nodiscard]] MeshRecords RecordMesh(CommandBuffer& buffer, const IndirectDrawArgs& args,
 	                                     const Sources& sources, const MeshShape& shape);
+	[[nodiscard]] MeshRecords RecordNativeMesh(CommandBuffer& buffer, const IndirectDrawArgs& args,
+	    const Sources& sources, uint32_t primitive_size, uint32_t primitive_step, uint32_t primitives_per_group);
 	// A guest VkDispatchIndirectCommand the GPU wrote, clamped to the host workgroup limits
 	// (maxComputeWorkGroupCount) into a host record; a clamp drops work and is logged once the
 	// feedback arrives. `site` is the guest record address (for the log).
@@ -123,6 +125,7 @@ private:
 		uint32_t reserved = 0; // mesh: reserved workgroup slots, 0 for draws
 		bool     mesh     = false;
 		bool     dispatch = false; // RecordDispatchClamp: the word is 1 if it clamped
+		bool     native_mesh = false;
 		const char* writer_path = nullptr;
 		uint64_t writer_shader = 0;
 		uint64_t writer_tick = 0;

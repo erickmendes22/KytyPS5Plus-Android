@@ -371,10 +371,10 @@ inline bool MeshEmulated(const EmitterState& state) {
 	        (state.input_info.vertex != nullptr && state.input_info.vertex->mesh.emulated));
 }
 
-// --gpu-indirect emulated mesh draw: draw parameters come from a GPU-written record
+// --gpu-indirect mesh draw: draw parameters come from a GPU-written record
 // (PushData::MeshIndirect*), not from push data.
 inline bool MeshIndirectRecord(const EmitterState& state) {
-	return MeshEmulated(state) && state.input_info.vertex != nullptr &&
+	return state.program.stage == ShaderType::Mesh && state.input_info.vertex != nullptr &&
 	       state.input_info.vertex->indirect.enabled;
 }
 

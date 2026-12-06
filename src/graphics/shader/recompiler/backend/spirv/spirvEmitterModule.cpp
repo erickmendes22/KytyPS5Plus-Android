@@ -1197,7 +1197,7 @@ void DefineModule(EmitterState& state) {
 	if (state.program.info.buffer_u16) {
 		state.builder.RequireCapability(spv::CapabilityStorageBuffer16BitAccess);
 	}
-	if (state.program.info.uses_dma || state.loop_guard_log_address != 0 || state.debug_log_address != 0 ||
+	if (state.program.info.uses_dma || MeshIndirectRecord(state) || state.loop_guard_log_address != 0 || state.debug_log_address != 0 ||
 	    state.retrace_address != 0) {
 		state.builder.RequireCapability(spv::CapabilityInt64);
 		state.builder.RequireCapability(spv::CapabilityPhysicalStorageBufferAddresses);
@@ -1288,7 +1288,7 @@ void DefineModule(EmitterState& state) {
 		state.builder.RequireExtension("SPV_KHR_fragment_shader_barycentric");
 	}
 	state.builder.RequireExtension("SPV_KHR_float_controls");
-	state.builder.AddMemoryModel(state.program.info.uses_dma || MeshEmulated(state) ||
+	state.builder.AddMemoryModel(state.program.info.uses_dma || MeshEmulated(state) || MeshIndirectRecord(state) ||
 	                                     state.loop_guard_log_address != 0 || state.debug_log_address != 0 || state.retrace_address != 0
 	                                 ? spv::AddressingModelPhysicalStorageBuffer64
 	                                 : spv::AddressingModelLogical,

@@ -47,6 +47,7 @@ constexpr uint32_t ModeMesh           = 1;
 constexpr uint32_t ModeDispatchClamp  = 2;
 constexpr uint32_t ModeDsBufferClear = 3;
 constexpr uint32_t ModeWriteDescriptorGate = 4;
+constexpr uint32_t ModeNativeMesh = 5;
 
 // Mirrors the push constants of indirect_draw_fixup.comp.
 struct FixupParams {
@@ -270,9 +271,9 @@ IndirectDrawFixup::Output IndirectDrawFixup::Dispatch(CommandBuffer& buffer, uin
 	vk::MemoryBarrier after {};
 	after.srcAccessMask = vk::AccessFlagBits::eShaderWrite;
 	after.dstAccessMask = vk::AccessFlagBits::eIndirectCommandRead | vk::AccessFlagBits::eShaderRead;
-	command.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader,
-	                        vk::PipelineStageFlagBits::eDrawIndirect |
-	                            vk::PipelineStageFlagBits::eComputeShader,
+	vk::PipelineStageFlags consumers = vk::PipelineStageFlagBits::eDrawIndirect | vk::PipelineStageFlagBits::eComputeShader;
+	if (fixup.mode == ModeNativeMesh) consumers |= vk::PipelineStageFlagBits::eMeshShaderEXT;
+	command.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, consumers,
 	                        {}, 1, &after, 0, nullptr, 0, nullptr);
 	return {.buffer = output.buffer, .offset = output.offset, .address = output.address};
 }
@@ -464,12 +465,21 @@ void IndirectDrawFixup::PollFeedback() {
 		}
 		const size_t offset = slot * FeedbackBytes;
 		const bool geometry = !feedback.dispatch && !feedback.mesh && feedback.reserved == 2u;
-		const size_t bytes = ((feedback.dispatch && feedback.reserved == 1u) || geometry)
+		const size_t bytes = ((feedback.dispatch && feedback.reserved == 1u) || geometry || feedback.native_mesh)
 		                         ? FeedbackBytes : sizeof(uint32_t);
 		std::array<uint32_t, 4> words {};
 		m_feedback_buffer->Invalidate(offset, bytes);
 		std::memcpy(words.data(), m_feedback_buffer->Mapped().data() + offset, bytes);
 		const uint32_t requested = words[0];
+		if (feedback.native_mesh) {
+			static std::atomic<uint32_t> reports{0};
+			const auto n = reports.fetch_add(1, std::memory_order_relaxed);
+			if (n < 32 || n % 128 == 0 || requested != 0) Log::WriteToConsoleAndLog(fmt::format(
+			    "[ASTRO_NATIVE_INDIRECT] frame={} args=0x{:x} flags={} index_count={} instance_count={} first_index={}\n",
+			    feedback.frame, feedback.site, requested, words[1], words[2], words[3]));
+			feedback = {};
+			continue;
+		}
 		if (feedback.dispatch) {
 			static std::atomic<uint32_t> clamp_count {0};
 			const bool clamped = requested != 0;
@@ -635,6 +645,40 @@ IndirectDrawFixup::MeshRecords IndirectDrawFixup::RecordMesh(CommandBuffer& buff
 	        .record          = output.address,
 	        .dispatch_offset = output.offset + MeshDispatchOffset,
 	        .draw_offset     = output.offset + MeshDrawOffset};
+}
+
+IndirectDrawFixup::MeshRecords IndirectDrawFixup::RecordNativeMesh(CommandBuffer& buffer,
+    const IndirectDrawArgs& args, const Sources& sources, uint32_t primitive_size,
+    uint32_t primitive_step, uint32_t primitives_per_group) {
+    EXIT_IF(!args.indexed || args.max_count != 1 || args.count_addr != 0 ||
+        !primitive_size || !primitive_step || !primitives_per_group);
+    const auto& limits = m_context.GetGraphics().mesh_shader_properties;
+    PollFeedback();
+    uint32_t slot = 0;
+    FixupParams params {};
+    params.source = sources.args;
+    params.index_base = args.index_base_addr;
+    params.feedback = AcquireFeedback(slot);
+    params.stride_words = 5;
+    params.max_count = 1;
+    params.index_limit = args.index_buffer_size;
+    params.indexed = 1;
+    params.mode = ModeNativeMesh;
+    params.element_bytes = args.index_type_and_size == 1u ? 4u : 2u;
+    params.primitive_size = primitive_size;
+    params.primitive_step = primitive_step;
+    params.primitives_per_group = primitives_per_group;
+    params.max_slots = limits.maxMeshWorkGroupTotalCount;
+    params.max_groups = limits.maxMeshWorkGroupCount[0];
+    params.max_instances = limits.maxMeshWorkGroupCount[1];
+    const auto output = Dispatch(buffer, MeshOutputBytes, &params, 1);
+    if (params.feedback) {
+        CommitFeedback(slot, args.args_addr, true, 0);
+        m_feedback[slot].native_mesh = true;
+    }
+    return {.buffer = output.buffer, .record = output.address,
+            .dispatch_offset = output.offset + MeshDispatchOffset,
+            .draw_offset = output.offset + MeshDrawOffset};
 }
 
 void IndirectDrawFixup::Draw(vk::CommandBuffer pass, const Records& records, bool indexed) const {

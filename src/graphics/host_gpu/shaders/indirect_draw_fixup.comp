@@ -69,10 +69,20 @@ void EmitMesh() {
                                  : (indices - params.primitive_size) / params.primitive_step + 1u;
     uint groups = primitives == 0u ? 0u
                                    : (primitives - 1u) / params.primitives_per_group + 1u;
+    const uint raw_groups = groups;
     groups = min(groups, params.max_groups);
     const uint64_t requested = uint64_t(groups) * instances;
     if (params.feedback != 0ul) {
-        FeedbackWord(params.feedback).word = uint(min(requested, uint64_t(0xffffffffu)));
+        if (params.mode == 5u) {
+            HostWords report = HostWords(params.feedback);
+            report.words[0] = uint(indices != source.words[0]) | (uint(raw_groups != groups) << 1u) |
+                (uint(instances != source.words[1]) << 2u) | (uint(requested > params.max_slots) << 3u);
+            report.words[1] = source.words[0];
+            report.words[2] = source.words[1];
+            report.words[3] = first;
+        } else {
+            FeedbackWord(params.feedback).word = uint(min(requested, uint64_t(0xffffffffu)));
+        }
     }
     if (requested > params.max_slots) {
         instances = params.max_slots / groups;
@@ -125,7 +135,7 @@ void main() {
     if (draw >= params.max_count) {
         return;
     }
-    if (params.mode == 1u) {
+    if (params.mode == 1u || params.mode == 5u) {
         EmitMesh();
         return;
     }
