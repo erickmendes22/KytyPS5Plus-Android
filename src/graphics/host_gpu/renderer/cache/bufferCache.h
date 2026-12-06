@@ -227,7 +227,7 @@ public:
     [[nodiscard]] bool TryExpandCertifiedColorZero(uint64_t address,uint64_t bytes);
     [[nodiscard]] bool TryReadCleanColorMetadataByte(uint64_t address, uint8_t& code);
     [[nodiscard]] bool TryReadCleanColorMetadataWord(uint64_t address,uint32_t& word);
-    [[nodiscard]] bool TryReadMeasuredIndirectSrt(uint64_t address,void* data,uint64_t bytes);
+    [[nodiscard]] bool TryReadMeasuredIndirectSrt(uint64_t address,void* data,uint64_t bytes, bool ordinary_scalar);
     [[nodiscard]] bool TryProveDifferentColorMetadataBytes(uint64_t address,uint64_t bytes,uint8_t first);
     [[nodiscard]] bool TryProveColorMetadataNoClear(uint64_t address,uint64_t bytes,uint32_t decode_mask);
     // Sampled diagnostics only; never submits or reads unresolved GPU data.

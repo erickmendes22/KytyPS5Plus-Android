@@ -1303,10 +1303,10 @@ bool TryReadShaderResourceBacking(uint64_t vaddr, void* data, uint64_t size,
 			const Graphics::UfcPerf::ScopedDownloadOrigin origin(
 			    read_mode == ShaderResourceRead::OrdinaryScalar ?
 			        Graphics::UfcPerf::DownloadOrigin::SrtScalar : Graphics::UfcPerf::DownloadOrigin::SrtPublish);
-			// Branch and specialization readers retain their usual page publication.
-			if (size == 4 && read_mode == ShaderResourceRead::OrdinaryScalar &&
-			    Common::PerfStats::CurrentPm4Opcode() == 0x16u &&
-			    buffers.TryReadMeasuredIndirectSrt(vaddr, data, size)) return true;
+			// Only measured scalar/branch consumers with a closed, exact native
+			// writer may bypass page publication. Every other read retains fallback.
+			if (size == 4 && buffers.TryReadMeasuredIndirectSrt(vaddr,data,size,
+			    read_mode == ShaderResourceRead::OrdinaryScalar)) return true;
 			if (read_mode == ShaderResourceRead::OrdinaryScalar &&
 			    buffers.TryReadShaderBytesBeforePagePublication(vaddr, data, size)) return true;
 			static std::atomic_uint32_t dirty_buffer {0};

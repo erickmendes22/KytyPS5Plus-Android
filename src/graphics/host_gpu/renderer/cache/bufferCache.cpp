@@ -2035,9 +2035,11 @@ uint64_t BufferCache::GetProducerWritableCandidate(uint64_t address, std::array<
     return live->BufferDeviceAddress() + live->Offset(live_address);
 }
 
-bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint64_t bytes) {
+bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint64_t bytes, bool ordinary_scalar) {
     const auto shader = Common::PerfStats::CurrentTraceShader();
-    if (!data || !MeasuredIndirectRead::Target(Common::PerfStats::CurrentPm4Opcode(), shader, address, bytes) ||
+    const auto opcode=Common::PerfStats::CurrentPm4Opcode();
+    const auto target=MeasuredIndirectRead::TargetIndex(opcode,shader,address,bytes,ordinary_scalar);
+    if (!data || target==UINT32_MAX ||
         !DemonsSrtHot::Enabled() || !m_targeted_readback || !ShaderWriteRetickEnabled() ||
         !GuestGpu::IsGpuThread() || GpuPipeline::Enabled() || GpuPipeline::BackIfCreated()!=nullptr ||
         !m_scheduler.Active() || m_scheduler.Current().IsInvalid()) return false;
@@ -2097,13 +2099,13 @@ bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint6
         [&](uint32_t& word){return verify(&word);});
     // Keep residual wait visible; a native read is not automatically free.
     struct Counts { uint64_t attempts=0,hits=0,total_wait_ns=0; };
-    static thread_local std::array<Counts,2> counts{};
-    auto& [attempts,hits,total_wait_ns]=counts[shader==0x503037057cade3dfull?0:1];
+    static thread_local std::array<Counts,7> counts{};
+    auto& [attempts,hits,total_wait_ns]=counts[target];
     const auto n=++attempts;
     hits+=accepted;total_wait_ns+=wait_ns;
     if(n<=8 || (n&(n-1))==0)Log::WriteToConsoleAndLog(fmt::format(
-        "[DS_16_CLOSED_READ] attempts={} hits={} wait_ns={} shader={:016x} address=0x{:x} writer={} current={}\n",
-        n,hits,total_wait_ns,shader,address,writer,current));
+        "[DS_{}_CLOSED_READ] attempts={} hits={} wait_ns={} shader={:016x} address=0x{:x} writer={} current={}\n",
+        opcode==0x15u?"15":"16",n,hits,total_wait_ns,shader,address,writer,current));
     if(!accepted)return false;
     std::memcpy(data,&value,sizeof(value));
     return true;
