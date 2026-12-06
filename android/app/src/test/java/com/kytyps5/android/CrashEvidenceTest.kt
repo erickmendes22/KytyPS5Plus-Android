@@ -11,6 +11,25 @@ class CrashEvidenceTest {
         assertFalse(CrashEvidence.matches(CrashEvidence.Exit(12, 99, 2, 9), 12, 100))
         assertFalse(CrashEvidence.matches(CrashEvidence.Exit(12, 300, 2, 9), 12, 100, 250))
     }
+    @Test fun onlyCurrentGameLaunchExportsFullTrace() {
+        val c = CrashEvidence
+        val report = "Date: date\nStarted wall ms: 100\nPID: 42\nArguments:\nPID: 99\n"
+        val launch = c.launchIdentity(report, 150)!!
+        assertEquals(CrashEvidence.LaunchIdentity(42, 100), launch)
+        assertEquals(CrashEvidence.LaunchIdentity(42, 120), c.launchIdentity("PID: 42\nArguments:\n", 120))
+        assertNull(c.launchIdentity("PID: 42\n", 0))
+        assertNull(c.launchIdentity("PID: 42\nStarted wall ms: invalid\n", 120))
+        assertNull(c.launchIdentity("PID: 42\nPID: 43\n", 120))
+        assertNull(c.launchIdentity("PID: 0\n", 120))
+        val exits = listOf(CrashEvidence.Exit(42,300,5,11), CrashEvidence.Exit(42,99,5,11),
+            CrashEvidence.Exit(43,150,5,11), CrashEvidence.Exit(42,200,5,11), CrashEvidence.Exit(42,400,5,11))
+        assertEquals(3, c.currentExitIndex(exits, launch, 350))
+        assertNull(c.currentExitIndex(exits, launch, 199))
+        assertNull(c.currentExitIndex(exits, null, 350))
+        assertNull(c.currentExitIndex(exits, launch, 90))
+        assertEquals(0, c.currentExitIndex(exits, CrashEvidence.LaunchIdentity(42,300), 350))
+    }
+
     @Test fun selfTestAndZeroGuestPcAreNotAFaultOrInternalKill() {
         val origin = coverage + "PROBE_PASS syscall=0x81\nFEX_SAVED_GUEST_STATE rip=0x0\n"
         val result = CrashEvidence.conclusion(CrashEvidence.Exit(12, 200, 2, 9), origin)

@@ -1,4 +1,5 @@
 #include "loader/gamePatch.h"
+#include "loader/astroPatchIdentity.h"
 #include "loader/demonsSoulsIdle.h"
 #include "loader/guestHostFunction.h"
 #include "graphics/host_gpu/hostMemory.h"
@@ -384,6 +385,11 @@ bool ApplyPending(Program* program) {
 
 	for (const auto& name: g_pending_plan->mod_names) {
 		::printf("Successfully applied cheat: %s\n", name.c_str());
+	}
+	if (g_pending_plan->title_id == "PPSA21564") {
+		::printf("[ASTRO_PATCH_ID] mods=%zu writes=%zu enabled_writes_fnv64=%016llx\n",
+		         g_pending_plan->mod_names.size(), g_pending_plan->writes.size(),
+		         static_cast<unsigned long long>(Loader::AstroPatchIdentity::Fingerprint(g_pending_plan->writes)));
 	}
 	g_applied_cave_pages = std::move(g_pending_plan->cave_pages);
 	g_pending_plan.reset();

@@ -1,4 +1,7 @@
 #include "graphics/host_gpu/renderer/astroIndirectFallback.h"
+#include "graphics/host_gpu/renderer/astroGraphicsReadiness.h"
+#include "loader/astroPatchIdentity.h"
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>
@@ -82,9 +85,42 @@ void TestRetiredHostPlanRoots() {
     VisitHostPlanValueRoots(empty,[](Ref& v){assert(!v.IsIdentity());});
     std::puts("Astro host-plan retirement: all non-owning roots, retained plan and backend metadata preserved");
 }
+void TestGraphicsReadiness() {
+    using namespace Libs::Graphics::AstroGraphics;
+    constexpr std::array<std::string_view,7> titles{"PPSA21564", "PPSA21567", "PPSA01341", "PPSA23566", "PPSA24156", "", "ppsa21564"};
+    unsigned cases=0;
+    for(const auto title:titles)for(bool android:{false,true})for(bool coverage:{false,true}){
+        const auto policy=ForTitle(title,android);
+        const bool expected=android&&title=="PPSA21564";
+        assert(policy.complete==expected);
+        assert(policy.AllowAsyncPrograms()==!expected);
+        assert(policy.BlockGraphicsPipeline(coverage)==(expected||coverage));
+        assert(policy.BlockEmulatedMeshPipeline()==expected);
+        cases+=4;
+    }
+    std::printf("Astro readiness policy: %u assertions passed\n",cases);
+}
+void TestPatchIdentity() {
+    using Loader::AstroPatchIdentity::Fingerprint;
+    struct Write { uint64_t source_address, target_address; std::vector<uint8_t> off,on; };
+    const std::vector<Write> writes{{0x711d0b3,0x1234,{0x0f,0xb6},{0xb8,0x00}},{0x73eb993,0x5678,{0x45,0x84},{0x45,0x31}}};
+    const auto id=Fingerprint(writes);
+    auto changed=writes;
+    changed[0].target_address=0x9999; assert(Fingerprint(changed)==id);
+    changed=writes;changed.pop_back();assert(Fingerprint(changed)!=id);
+    changed=writes;changed[0].source_address++;assert(Fingerprint(changed)!=id);
+    changed=writes;changed[0].off[0]^=1;assert(Fingerprint(changed)!=id);
+    changed=writes;changed[0].on[0]^=1;assert(Fingerprint(changed)!=id);
+    changed=writes;changed[0].on.push_back(0);assert(Fingerprint(changed)!=id);
+    changed=writes;std::reverse(changed.begin(),changed.end());assert(Fingerprint(changed)!=id);
+    changed=writes;assert(Fingerprint(changed)==id);
+    std::puts("Astro applied-write identity: 8 assertions passed");
+}
 } // namespace
 
 int main() {
+    TestGraphicsReadiness();
+    TestPatchIdentity();
     TestRetiredHostPlanRoots();
     using namespace Libs::Graphics::AstroIndirect;
     unsigned cases = 0;

@@ -2292,9 +2292,17 @@ PipelineCache::PipelineCache(GraphicContext& graphics)
       m_program_cache(std::make_unique<ProgramCache>(graphics, *m_workers)),
       m_next_driver_cache_save(std::chrono::steady_clock::now() + DriverCacheSaveInterval) {
 	EXIT_NOT_IMPLEMENTED(!Common::Thread::IsMainThread());
+#if defined(__ANDROID__)
+	m_graphics_readiness = AstroGraphics::ForTitle(PipelineCacheTitleId(), true);
+#endif
 	PipelineCacheLog("Shader workers: {} ({})", m_workers->ThreadCount(),
-	                 m_workers->Async() ? "async shaders: draws skip pipelines that are not ready"
+	                 m_workers->Async() ? (m_graphics_readiness.complete
+	                     ? "background workers; required graphics complete before drawing"
+	                     : "async shaders: draws skip pipelines that are not ready")
 	                                    : "synchronous");
+	if (m_graphics_readiness.complete) {
+		PipelineCacheLog("[ASTRO_GRAPHICS_POLICY] program_drop=0 graphics_pipeline_drop=0 mesh_pipeline_drop=0 cache_preserved=1");
+	}
 	InitializeDriverCache();
 #if defined(__ANDROID__)
 	m_gt_no_live_cache_checkpoint = PipelineCacheTitleId() == "PPSA24156";
@@ -2851,15 +2859,16 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 	    for(;;) {
 		result = {};
 		push_data_cursor = first_push_data_cursor;
-		// Every stage is requested even when an earlier one is still translating, so the workers
-		// translate them in parallel; the draw is skipped until all are installed.
+		// Astro must execute first-use producers as well as recurring draws. Other
+		// titles retain the existing asynchronous pickup policy.
+		const bool allow_async = m_graphics_readiness.AllowAsyncPrograms();
 		if (pixel_active) {
-			result.pixel = m_program_cache->Get(pixel_params, pixel_info, push_data_cursor, true);
+			result.pixel = m_program_cache->Get(pixel_params, pixel_info, push_data_cursor, allow_async);
 			result.ready = result.ready && static_cast<bool>(result.pixel);
 		}
 		for (uint32_t i = 0; i < (tess_active ? 3u : 1u); i++) {
 			result.vertex[i] =
-			    m_program_cache->Get(vertex_params[i], vertex_info[i], push_data_cursor, true);
+			    m_program_cache->Get(vertex_params[i], vertex_info[i], push_data_cursor, allow_async);
 			result.ready = result.ready && static_cast<bool>(result.vertex[i]);
 		}
 		if(!mesh_active || mesh_emulated ||
@@ -2952,6 +2961,16 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 			}
 		}
 		request();
+	}
+	// A non-ready result after blocking is not a pending compiler job.
+	// Preserve the existing refusal/fallback semantics and identify it.
+	if (m_graphics_readiness.complete && !result.ready && WalkFan::t_walk_sink == nullptr) {
+		static std::atomic_uint32_t refused{0};
+		const auto n = refused.fetch_add(1, std::memory_order_relaxed) + 1u;
+		if (n <= 16u || (n & (n - 1u)) == 0u)
+			PipelineCacheLog("[ASTRO_GRAPHICS_UNREADY] count={} vertex={:016x} pixel={:016x} vertex_ready={} pixel_ready={}",
+			                 n, vertex_params[0].hash, pixel_active ? pixel_params.hash : 0ull,
+			                 static_cast<bool>(result.vertex[0]), !pixel_active || static_cast<bool>(result.pixel));
 	}
 	return result;
 }
@@ -3254,7 +3273,7 @@ PipelineCache::Pipeline* PipelineCache::GetGraphicsPipeline(
 		job->programs      = programs;
 		job->static_params = key.static_params;
 		return job;
-	}, /*blocking=*/coverage_replay,
+	}, /*blocking=*/m_graphics_readiness.BlockGraphicsPipeline(coverage_replay),
 	   coverage_replay ? nullptr : &command.GetContext().GetCommandScheduler(),
 	   /*optional_probe=*/coverage_replay);
 }
@@ -3302,7 +3321,7 @@ PipelineCache::TryGetMeshEmulationPipeline(const ShaderVertexInputInfo& mesh_inp
 		     mesh_input.stage.program->shader_hash, mesh_input.mesh.threads_num[0],
 		     mesh_input.mesh.max_vertices, mesh_input.mesh.max_primitives);
 		return job;
-	}, /*blocking=*/false);
+	}, /*blocking=*/m_graphics_readiness.BlockEmulatedMeshPipeline());
 }
 
 PipelineCache::Pipeline&

@@ -26,6 +26,7 @@ object Diagnostics {
     private const val MAX_EXITS = 8
 
     fun saveLaunch(context: Context, path: String, args: Array<String>) {
+        val started = System.currentTimeMillis()
         CrashDiagnostics.preserveNativeBeforeLaunch(context)
         CrashDiagnostics.start(context, path)
         try {
@@ -35,7 +36,8 @@ object Diagnostics {
                 appendLine("KytyPS5 Plus launch diagnostics")
                 appendLine("Package: ${context.packageName}")
                 appendLine("Version: ${context.packageManager.getPackageInfo(context.packageName, 0).versionName}")
-                appendLine("Date: ${Date()}")
+                appendLine("Date: ${Date(started)}")
+                appendLine("Started wall ms: $started")
                 appendLine("PID: ${Process.myPid()}")
                 appendLine("Game: $path")
                 appendLine("Arguments:")
@@ -59,6 +61,10 @@ object Diagnostics {
         var count = 0
         ZipOutputStream(stream.buffered()).use { zip ->
             val logs = File(context.filesDir, "logs")
+            val launchFile = File(logs, "last-launch.txt")
+            val launchTime = launchFile.lastModified()
+            val launchReport = runCatching { launchFile.readText() }.getOrNull()
+            val launchIdentity = launchReport?.let { CrashEvidence.launchIdentity(it, launchTime) }
             val files = logs.listFiles()
                 ?.filter {
                     it.isFile && it.length() > 0 &&
@@ -70,7 +76,9 @@ object Diagnostics {
             for (file in files) {
                 if (file.length() <= MAX_LOG_BYTES) {
                     zip.putNextEntry(ZipEntry("logs/${file.name}"))
-                    file.inputStream().use { it.copyTo(zip) }
+                    if (file == launchFile && launchReport != null)
+                        zip.write(launchReport.toByteArray(Charsets.UTF_8))
+                    else file.inputStream().use { it.copyTo(zip) }
                     zip.closeEntry()
                     count++
                 }
@@ -78,7 +86,6 @@ object Diagnostics {
 
             // GPU timer summaries are written in --data-dir, not logs/.
             // Export only reports from the current launch, not another game.
-            val launchTime=File(logs,"last-launch.txt").lastModified()
             // Native Astro mesh witnesses are bounded, atomically published modules.
             for (file in File(logs, "astro-native-indirect").listFiles().orEmpty().filter {
                 it.isFile && Regex("(direct|indirect)_[0-3][.]spv").matches(it.name) &&
@@ -130,7 +137,15 @@ object Diagnostics {
             zip.closeEntry()
             count++
 
+            // Keep all history in process-exits.txt, but only open the trace
+            // for the most recent game launch. Never copy an unrelated old
+            // native tombstone into every performance diagnostic.
+            val currentExit = CrashEvidence.currentExitIndex(
+                exits.map { CrashEvidence.Exit(it.pid, it.timestamp, it.reason, it.status) },
+                launchIdentity, System.currentTimeMillis(),
+            )
             for ((index, info) in exits.withIndex()) {
+                if (index != currentExit) continue
                 try {
                     val trace = info.traceInputStream ?: continue
                     trace.use {

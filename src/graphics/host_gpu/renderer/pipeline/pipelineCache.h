@@ -5,6 +5,7 @@
 #include "common/assert.h"
 #include "common/common.h"
 #include "graphics/host_gpu/renderer/pipeline/shaderWorkerPool.h"
+#include "graphics/host_gpu/renderer/astroGraphicsReadiness.h"
 #include "graphics/host_gpu/renderer/renderTarget.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/shader/shader.h"
@@ -213,6 +214,7 @@ private:
 	uint64_t                          m_pipeline_use_clock = 0;
 	void ReclaimGraphicsPipelines();
 	GraphicContext&                   m_graphics;
+	AstroGraphics::ReadinessPolicy    m_graphics_readiness {};
 	std::unique_ptr<ShaderWorkerPool> m_workers;
 	std::unique_ptr<ProgramCache>     m_program_cache;
 	vk::PipelineCache             m_driver_cache = nullptr;
