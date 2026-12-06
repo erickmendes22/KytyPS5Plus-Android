@@ -6502,7 +6502,7 @@ static const char* IndirectDrawUnsupported(RenderContext& context, const Command
 	const bool large_preserved = bytes>MaxIndexBytes && args.ds_split_child &&
 	    args.index_buffer_size==Demons038::HistoricalIndexCapacity && bytes==Demons038::HistoricalIndexBytes &&
 	    Demons038::LargeIndexEligible(true,args.index_buffer_size,bytes,
-	        LibKernel::Memory::ClampRangeSize(args.index_base_addr,bytes)==bytes,
+	        args.index_base_addr != 0 && LibKernel::Memory::IsMappedRange(args.index_base_addr,bytes),
 	        context.GetBufferCache().CanPreserveDeferredBuffer(args.index_base_addr,bytes));
 	if (args.index_base_addr == 0 || bytes == 0 || (bytes > MaxIndexBytes && !large_preserved)) {
 		return "index buffer size";
