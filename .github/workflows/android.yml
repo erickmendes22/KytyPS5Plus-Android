@@ -346,6 +346,10 @@ jobs:
           gh api --paginate --method GET "repos/${GITHUB_REPOSITORY}/actions/caches" \
             -f key=kytyps5-plus-signing-v1 -f per_page=100 \
             --jq '{total_count, matches: [.actions_caches[] | {key,ref,version,created_at,last_accessed_at,size_in_bytes}]}'
+          # Also check alternate historical backup names, without exposing cache contents.
+          gh api --paginate --method GET "repos/${GITHUB_REPOSITORY}/actions/caches" \
+            -f per_page=100 \
+            --jq '{total_count, alternate_signing_candidates: [.actions_caches[] | select(.key | test("sign|keystore|debug.?key|release.?key|cert|backup|jks|p12"; "i")) | {key,ref,version,created_at,last_accessed_at,size_in_bytes}]}'
 
       - name: Signing key
         env:
