@@ -7450,6 +7450,30 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 	}
 
 	const auto ufc_recorded_tick=m_context.GetCommandScheduler().CurrentTick();
+	if (UfcPerf::AstroEnabled() && m_context.GetGpu().GetFrameNum() < 4) {
+		static thread_local uint32_t startup_cs = 0;
+		const auto n = ++startup_cs;
+		const bool measured = sh_ctx.GetCs().cs_regs.data_addr == 0x500690f00ull &&
+		    thread_group_x == 152 && thread_group_y == 86 && thread_group_z == 1;
+		if (n <= 96 || measured) {
+			std::string descriptors;
+			if (measured) {
+				for (const auto& b : resources.buffers) {
+					descriptors += " b=";
+					for (auto w : b.dwords) descriptors += fmt::format("{:08x},", w);
+				}
+				for (const auto& i : resources.images) {
+					descriptors += " i=";
+					for (auto w : i.dwords) descriptors += fmt::format("{:08x},", w);
+				}
+			}
+			Log::WriteToConsoleAndLog(fmt::format(
+			    "[ASTRO_DRIVER_CS] n={} tick={} submit={} address=0x{:x} shader={:016x} groups={}x{}x{} local={}x{}x{} wave={} mode={} measured={}{}\n",
+			    n, ufc_recorded_tick, submit_id, sh_ctx.GetCs().cs_regs.data_addr, program.shader_hash,
+			    thread_group_x, thread_group_y, thread_group_z, input_info.threads_num[0],
+			    input_info.threads_num[1], input_info.threads_num[2], program.wave_size, mode, measured, descriptors));
+		}
+	}
 	vk_buffer.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline.pipeline);
 	buffer.MarkGpu("misc");
 	{

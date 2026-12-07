@@ -6,6 +6,7 @@
 #include "graphics/host_gpu/renderer/ufcPerf.h"
 #include "common/srtArithmeticPolicy.h"
 #include "graphics/host_gpu/renderer/astroIndirectFallback.h"
+#include "graphics/host_gpu/renderer/astroMeshOutputPolicy.h"
 #include "graphics/host_gpu/renderer/MeasuredIndirectRead.h"
 #include "graphics/host_gpu/renderer/demonsSrtHotPolicy.h"
 #include "graphics/host_gpu/renderer/demonsCounterGate.h"
@@ -2747,6 +2748,7 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		// --gpu-indirect is translated for the plain vertex stage and for emulated mesh stages
 		// (not fast launch); the caller falls back to CPU-read arguments for the others.
 		auto& stage_info = vertex_info[0];
+		bool astro_compat_emulate = false;
 		if (stage_info.logical_stage == ShaderType::Mesh) {
 			auto& mesh = stage_info.mesh;
 			const auto& limits = m_graphics.mesh_shader_properties;
@@ -2771,6 +2773,23 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 					mesh.passes=plan.passes;
 				}
 			}
+			const bool astro_auto = m_graphics.IsMesaTurnip() && m_graphics.mesh_shader_enabled &&
+			    GetMeshPathPolicy() == MeshPathPolicy::Auto && AstroFanValidationEnabled();
+			const auto compat = AstroMeshOutputPolicy::Choose(astro_auto, vertex_params[0].hash,
+			    logical, mesh.wave_size, mesh.max_vertices, mesh.max_primitives, mesh.passes,
+			    mesh.host_subgroup_size, limits.maxMeshWorkGroupInvocations, limits.maxMeshWorkGroupSize[0],
+			    m_graphics.mesh_subgroup32_control_enabled);
+			if (astro_auto && AstroMeshOutputPolicy::Measured(vertex_params[0].hash,
+			    mesh.max_vertices, mesh.max_primitives, mesh.passes)) {
+				static std::atomic_bool reported{false};
+				if (!reported.exchange(true, std::memory_order_relaxed))
+					PipelineCacheLog("[ASTRO_DRIVER_MESH] driver={} shader={:016x} logical={} wave={} old_host={} selected_host={} emulated={} require32={} max_inv={} max_x={} bounds=1",
+					    VulkanDriver::DriverCacheIdentity(), vertex_params[0].hash, logical, mesh.wave_size,
+					    mesh.host_subgroup_size, compat.host, compat.emulate, m_graphics.mesh_subgroup32_control_enabled,
+					    limits.maxMeshWorkGroupInvocations, limits.maxMeshWorkGroupSize[0]);
+			}
+			mesh.host_subgroup_size = compat.host;
+			astro_compat_emulate = compat.emulate;
 		}
 		const bool auto_mesh_fallback =
 		    stage_info.logical_stage == ShaderType::Mesh && m_graphics.mesh_shader_enabled &&
@@ -2779,7 +2798,7 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		vertex_info[0].mesh.emulated =
 		    stage_info.logical_stage == ShaderType::Mesh &&
 		    (!m_graphics.mesh_shader_enabled || GetMeshPathPolicy() == MeshPathPolicy::Emulated ||
-		     auto_mesh_fallback);
+		     auto_mesh_fallback || astro_compat_emulate);
 		if (auto_mesh_fallback) {
 			static std::atomic_uint32_t reported {0};
 			if (reported.fetch_add(1, std::memory_order_relaxed) < 24) {

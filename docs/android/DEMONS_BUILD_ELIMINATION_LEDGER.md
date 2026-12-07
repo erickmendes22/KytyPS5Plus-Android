@@ -1144,3 +1144,8 @@ User confirms DS grouped effects restored. No further DS/UFC code changes and no
 
 
 - Astro #1021 (223138): user reports persistent visual defect. No DS V4 branch reopened. Eight actual Astro sessions, 611 guest-CPU read-fault witnesses, no recorded consumed lighting bytes; fan equality not a GPU authority proof. Native-only local buffer scalar authority correction and test are documented in ASTRO_1019_FAN_VALIDATION.md. Not an APK or a visual causal closure.
+
+
+## Astro driver follow-up (225412)
+
+PPSA21564 on GameHub Turnip 26.3 DD GMEM PWR_MAX failed at vkQueueSubmit ErrorDeviceLost, while V39 with identical patch identity reached gameplay. Archived modules show 256 vs 128 physical mesh invocations and unguarded native output allocation/index fields. Correct measured native mesh output ABI and capability-based width/fallback, retain previous scalar buffer reconciliation, and log actual startup compute witness. See ASTRO_225412_DRIVER_COMPAT.md. Local counterexamples only; actual crash and visual symptom not yet closed. DS confirmed restored, UFC unchanged; no DS V4 branch eliminated. User explicitly requests APK, normal workflow.

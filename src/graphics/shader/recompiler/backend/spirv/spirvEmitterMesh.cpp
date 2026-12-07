@@ -1,5 +1,6 @@
 #include "graphics/shader/recompiler/backend/spirv/spirvEmitterInstructions.h"
 #include "graphics/shader/meshBoundsCheck.h"
+#include "graphics/host_gpu/renderer/astroMeshOutputPolicy.h"
 
 #include <bit>
 #include <cstdlib>
@@ -692,7 +693,10 @@ void EmitMeshEntryPoint(EmitterState& state) {
 		state.mesh_merge_record = 0;
 		EmitMeshMergeSetup(state);
 	}
-	if (MeshEmulated(state) && MeshDefinedOutputs()) {
+	const auto& mesh = state.input_info.vertex->mesh;
+	const bool checked_native = !MeshEmulated(state) && AstroMeshOutputPolicy::Measured(
+	    state.program.shader_hash, mesh.max_vertices, mesh.max_primitives, state.mesh_passes);
+	if ((MeshEmulated(state) && MeshDefinedOutputs()) || checked_native) {
 		EmitMeshEmulationDefaults(state);
 	}
 	if (state.mesh_segment_funcs.empty()) {
@@ -711,10 +715,19 @@ void EmitMeshEntryPoint(EmitterState& state) {
 	}
 	// All guest waves finish before the uniform Vulkan allocation and output stores.
 	EmitBarrier(state);
-	const auto vertices   = MeshLoad(state, state.mesh_allocation, spv::StorageClassWorkgroup,
+	auto vertices   = MeshLoad(state, state.mesh_allocation, spv::StorageClassWorkgroup,
 	                                 TypeU32(state), ConstantU32(state, 0));
-	const auto primitives = MeshLoad(state, state.mesh_allocation, spv::StorageClassWorkgroup,
+	auto primitives = MeshLoad(state, state.mesh_allocation, spv::StorageClassWorkgroup,
 	                                 TypeU32(state), ConstantU32(state, 1));
+	if (checked_native) {
+		vertices = EmitGlsl<GLSLstd450UMin, IR::Type::U32>(
+		    state, vertices, ConstantU32(state, AstroMeshOutputPolicy::MaxVertices));
+		primitives = EmitGlsl<GLSLstd450UMin, IR::Type::U32>(
+		    state, primitives, ConstantU32(state, AstroMeshOutputPolicy::MaxPrimitives));
+		const auto no_vertices = Binary(state, spv::OpIEqual, TypeBool(state),
+		    vertices, ConstantU32(state, 0));
+		primitives = Select(state, TypeU32(state), no_vertices, ConstantU32(state, 0), primitives);
+	}
 	if (MeshEmulated(state)) {
 		EmitMeshEmulationStores(state, vertices, primitives);
 		state.lane_half = 0;
@@ -763,7 +776,20 @@ void EmitMeshEntryPoint(EmitterState& state) {
 				vertex[component] = state.builder.AllocateId();
 				state.builder.AddFunction(
 				    spv::OpBitFieldUExtract, TypeU32(state), vertex[component], packed,
-				    ConstantU32(state, component * 10u), ConstantU32(state, 9));
+				    ConstantU32(state, component * 10u),
+				    ConstantU32(state, checked_native ? AstroMeshOutputPolicy::IndexBits : 9u));
+			}
+			const auto null_bit =
+			    EmitBinaryU32(state, spv::OpBitwiseAnd, packed, ConstantU32(state, 0x80000000u));
+			auto culled = Binary(state, spv::OpINotEqual, TypeBool(state), null_bit,
+			    ConstantU32(state, 0));
+			if (checked_native) {
+				for (const auto corner : vertex) {
+					const auto invalid = Binary(state, spv::OpUGreaterThanEqual, TypeBool(state), corner, vertices);
+					culled = Binary(state, spv::OpLogicalOr, TypeBool(state), culled, invalid);
+				}
+				for (auto& corner : vertex)
+					corner = Select(state, TypeU32(state), culled, ConstantU32(state, 0), corner);
 			}
 			const auto triangle = state.builder.AllocateId();
 			state.builder.AddFunction(spv::OpCompositeConstruct, TypeU32Vector(state, 3), triangle,
@@ -772,11 +798,6 @@ void EmitMeshEntryPoint(EmitterState& state) {
 			    MeshElement(state, state.mesh_primitives, spv::StorageClassOutput,
 			                TypeU32Vector(state, 3), index);
 			state.builder.AddFunction(spv::OpStore, triangle_pointer, triangle);
-			const auto null_bit =
-			    EmitBinaryU32(state, spv::OpBitwiseAnd, packed, ConstantU32(state, 0x80000000u));
-			const auto culled = state.builder.AllocateId();
-			state.builder.AddFunction(spv::OpINotEqual, TypeBool(state), culled, null_bit,
-			                          ConstantU32(state, 0));
 			state.builder.AddFunction(spv::OpStore,
 			                          MeshElement(state, state.mesh_cull, spv::StorageClassOutput,
 			                                      TypeBool(state), index),
