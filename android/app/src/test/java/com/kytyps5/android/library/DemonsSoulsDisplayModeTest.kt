@@ -254,7 +254,7 @@ class DemonsSoulsDisplayModeTest {
         } finally { root.deleteRecursively() }
     }
 
-    @Test fun groupedMenuKeepsWaterSurfaceAndIndependentShadowReflectionSettings() {
+    @Test fun groupedMenuRestoresFullWaterCutAndSsr16WithLegacyMigration() {
         val root = Files.createTempDirectory("ds-grouped-patches").toFile()
         try {
             productionFixture(root)
@@ -262,7 +262,13 @@ class DemonsSoulsDisplayModeTest {
             val config = File(misc, "renderconfig_ps5_perf.txt")
             val original = "+r_waterEnableGeo = true\n+r_ssrMethod = 1\n+r_ssrMaxIterations = 128\n+GIEnableSky = true\n+fog_enable = true\n+r_tessellationFadeOutStart = 100\n"
             config.writeText(original)
-            assertTrue(DemonsSoulsDisplayMode.configureGamePatches(root,false,shadows=true,water=true,ssr16=true).ok)
+            // Recreate #1018's exact installed all-on graphical profile.
+            // The fixture's original SSR key exists, so restoring 128 removes
+            // the historical shadow cap without changing its key/order.
+            assertTrue(DemonsSoulsDisplayMode.configureGamePatches(root,false,shadows=true,
+                particles=true,staticWater=true,tessellationDistance=true,noSsr=true,noRemainingShadows=true).ok)
+            assertTrue(config.readText().contains("+r_ssrMaxIterations = 32"))
+            config.writeText(config.readText().replace("+r_ssrMaxIterations = 32", "+r_ssrMaxIterations = 128"))
             for(mask in (0 until 16).reversed()) {
                 val perf=mask and 1 != 0; val shadows=mask and 2 != 0
                 val reflections=mask and 4 != 0; val details=mask and 8 != 0
@@ -276,7 +282,8 @@ class DemonsSoulsDisplayModeTest {
                 assertEquals(reflections,text.contains("+r_ssrMethod = 0"))
                 assertEquals(details,text.contains("+showParticle = false"))
                 assertTrue(text.contains("+r_tessellationFadeOutStart = "+if(details) "60" else "100"))
-                assertTrue(text.contains("+r_waterEnableGeo = true") && text.contains("+r_ssrMaxIterations = 128"))
+                assertTrue(text.contains("+r_waterEnableGeo = "+if(reflections) "false" else "true"))
+                assertTrue(text.contains("+r_ssrMaxIterations = "+if(reflections) "16" else "128"))
                 assertTrue(text.contains("+GIEnableSky = true") && text.contains("+fog_enable = true"))
                 assertFalse(DemonsSoulsDisplayMode.configureGroupedGamePatches(root,perf,
                     shadows=shadows,reflectionsWater=reflections,details=details).changed)

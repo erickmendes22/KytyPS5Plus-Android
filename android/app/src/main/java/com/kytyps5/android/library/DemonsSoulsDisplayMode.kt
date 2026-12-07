@@ -177,15 +177,27 @@ object DemonsSoulsDisplayMode {
         }
 
     private fun groupedControls(shadows: Boolean, reflectionsWater: Boolean, details: Boolean): List<Control> =
+        gamePatchControls(shadows, details, reflectionsWater, ssr16 = reflectionsWater,
+            tessellationDistance = details, noSsr = reflectionsWater,
+            noRemainingShadows = shadows, coupleShadowSsr = false)
+
+    // #1018 installed static-water groups with no SSR cap. Recognize those
+    // exact managed files during migration, but never apply that profile anew.
+    private fun legacyGroupedControls(shadows: Boolean, reflectionsWater: Boolean, details: Boolean): List<Control> =
         gamePatchControls(shadows, details, false, staticWater = reflectionsWater,
             tessellationDistance = details, noSsr = reflectionsWater,
             noRemainingShadows = shadows, coupleShadowSsr = false)
 
     private fun knownConfig(original: String, actual: String): Boolean {
         for (mask in 0 until 16) {
-            val selected = groupedControls(mask and 2 != 0, mask and 4 != 0, mask and 8 != 0)
-            if (runCatching { profileConfig(original, mask and 1 != 0, selected) }.getOrNull() == actual)
-                return true
+            val shadows = mask and 2 != 0
+            val reflections = mask and 4 != 0
+            val details = mask and 8 != 0
+            for (selected in listOf(groupedControls(shadows, reflections, details),
+                                    legacyGroupedControls(shadows, reflections, details))) {
+                if (runCatching { profileConfig(original, mask and 1 != 0, selected) }.getOrNull() == actual)
+                    return true
+            }
         }
         // Exact recognition of the current profile (including the new native gates)
         // before testing old layouts: order is significant for appended keys.
@@ -242,8 +254,9 @@ object DemonsSoulsDisplayMode {
         }
     }
 
-    /** Four visible groups; camera is memory-only. Shadows do not
-     * change SSR iterations, and the water surface remains enabled. */
+    /** Four visible groups; camera is memory-only. The reflection/water
+     * group restores full water removal and the 16-iteration SSR cap.
+     * Shadows alone never change SSR iterations. */
     fun configureGroupedGamePatches(gameDir: File, enabled: Boolean, requirePerfFiles: Boolean = false,
                                     shadows: Boolean = false, reflectionsWater: Boolean = false,
                                     details: Boolean = false): Result =

@@ -79,7 +79,7 @@ class GameSettingsDialog(
             minHeight = 42.dp
         }
         val shadows = patch("Desativar sombras", current.dsNoSpotShadows)
-        val reflectionsWater = patch("Desativar reflexos e simplificar água", current.dsNoSsr)
+        val reflectionsWater = patch("Desativar reflexos e água", current.dsNoSsr)
         val details = patch("Reduzir detalhes e partículas", current.dsNoParticles)
         val cameraDown = patch("Câmera otimizada", current.dsCameraDown)
         val env = EditText(activity).apply {
@@ -168,7 +168,7 @@ class GameSettingsDialog(
                 addView(label("Patches disponíveis",bold=true))
                 val groups = listOf(
                     shadows to "Reduz a qualidade da iluminação para melhorar o desempenho.",
-                    reflectionsWater to "Remove reflexos e mantém a superfície da água estática.",
+                    reflectionsWater to "Remove reflexos e desativa a simulação e a superfície da água para melhorar o desempenho.",
                     details to "Simplifica efeitos e detalhes de objetos distantes.",
                     cameraDown to "Aproxima e inclina a câmera para reduzir a quantidade de cenário renderizado e melhorar o FPS.",
                 )

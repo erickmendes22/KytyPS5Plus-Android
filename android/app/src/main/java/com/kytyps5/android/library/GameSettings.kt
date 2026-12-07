@@ -74,7 +74,7 @@ data class GameSettings(
     /** Four user-facing groups. Retain legacy fields for reversible migration. */
     fun withDsPatchGroups(shadows: Boolean, reflectionsWater: Boolean, details: Boolean, camera: Boolean): GameSettings =
         copy(dsNoSpotShadows = shadows, dsNoRemainingShadows = shadows, dsNoLocalLightShadows = false,
-            dsNoSsr = reflectionsWater, dsStaticWater = reflectionsWater, dsNoWater = false, dsSsr16 = false,
+            dsNoSsr = reflectionsWater, dsStaticWater = false, dsNoWater = reflectionsWater, dsSsr16 = reflectionsWater,
             dsNoParticles = details, dsTessellationDistance = details, dsCameraDown = camera,
             dsSkipHotVolume = false)
 
