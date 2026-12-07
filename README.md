@@ -19,22 +19,118 @@ per-game settings and integrated Turnip driver management.
 
 ## Features
 
-- **FEXCore x86-64 translation** on Android ARM64, with native Vulkan rendering.
-- **Landscape interface** with folder-based game discovery and per-game settings.
-- **Astro Bot compatibility and performance options** for PPSA21564 v01.007.000:
-  automatic stable pass-resolution limit and separate optional non-tiled lighting
-  and GI switches. Earlier combined no-RT and HD output-buffer presets are retired.
-- **Resolution and internal render scale** settings, with per-game overrides
-  and an optional GPU Turbo setting.
-- **Mainline Turnip V32 bundled** and selected by default on supported Adreno 8xx
-  devices. Driver ZIP import, online downloads and per-game driver selection are available.
-- **Customizable touch controls** with editable layouts, plus physical controller support.
-- **Full, compact and minimal performance HUD** modes.
-- **Scrollable in-game menu**, opened with the menu button or a leftward swipe
-  from the right edge.
-- **Diagnostic ZIP export**, including session logs and Android process-exit reports.
-- **Storage access requested on first opening only**, with manual permission access
-  available afterward.
+The features below describe the **0.2.0 development version** on the
+[active Android branch](https://github.com/erickmendes22/KytyPS5Plus-Android/tree/investigate/ds-htile-origin-apk-20261125).
+Individual options depend on the game version, Vulkan driver and hardware.
+
+### Emulation and performance
+
+- **Native Android ARM64 execution environment:** FEXCore JIT translates x86-64
+  guest CPU code; the KytyPS5 renderer translates PS5 GPU commands to Vulkan.
+- **Android/Adreno renderer adaptations:** shader translation, resource and
+  descriptor caching, memory coherency, GPU/CPU synchronization and indirect
+  draw handling. Title-specific profiles reduce redundant PM4 work and
+  avoid unnecessary GPU readbacks where the existing safety checks allow it.
+- **Mesh shader selection:** automatic, emulated or native; native operation
+  depends on supported Vulkan features and shader limits.
+- **Mesh merge** and **Vulkan state cache** options to reduce redundant
+  emulated draw/state work.
+- **GPU Turbo:** optional maximum GPU clock on compatible hardware; higher
+  power use and temperature are possible.
+- Automatic title-specific emulation settings and compatibility workarounds,
+  kept separate from user-selectable graphics patches.
+
+### Resolution and image enhancement
+
+| Feature | Available settings |
+| --- | --- |
+| Output resolution | 720p or 1080p |
+| Internal Vulkan render resolution | Native (1080p reference), 720p, 540p, 360p, 270p |
+| Shadow scaling | Native or match internal scale (experimental, eligible targets only) |
+| Upscaling | Bilinear, nearest neighbor, AMD FSR 1, Snapdragon GSR |
+| Sharpening | RCAS, off or adjustable strength |
+| Anti-aliasing | Off or SMAA |
+| Post-processing | Off, bloom, denoise, filmic, sharpen, vignette, debanding, CRT |
+| Frame generation | Off, up to 2×, 3× or 4× presentation multiplier |
+
+Output resolution and internal render scale are independent. The internal
+resolution labels use 1920×1080 as the reference; other guest targets scale
+proportionally where supported. Games that manage their own rendering
+resolution may have title-specific controls instead.
+Frame generation can increase the number of displayed frames; it does **not**
+increase the native game simulation or emulation FPS. Image effects and
+upscalers can add GPU cost.
+
+### Game-specific patches and compatibility profiles
+
+| Game / supported title ID | Available controls and automatic optimizations |
+| --- | --- |
+| **Demon's Souls — PPSA01341** | Four grouped graphics controls: disable expensive shadows; disable reflections and water (includes SSR and water-related changes); reduce details and particles; optimized camera. Game-specific resolution modes: original, performance (900p internal / 1080p presentation), experimental 720p internal. Automatic CPU/SRT, coherent-memory, indirect-draw and driver compatibility settings remain separate from the graphics controls. |
+| **UFC 6 — PPSA23566** | Four grouped controls: disable audience; disable referee and ringside characters; reduce shadow quality; reduce model-detail distance (LOD). Automatic PM4, resource-read and metadata handling optimizations; output resolution can be selected while the game manages its own internal resolution. |
+| **Astro Bot — PPSA21564 (01.007.000)** | Stable pass-resolution limit applied automatically, with two independent optional lighting controls: disable GI and disable tiled lighting. The superseded HD output-buffer option and combined no-RT preset are retired. Disabling GI may produce incorrect colors; non-tiled lighting is a separate choice. |
+| **Astro Bot — PPSA21567** | Optional half-rate ray-traced lighting path, independent of the host render-resolution setting. |
+| **Neptunia — PPSA02721** | Optional depth-of-field and experimental cascaded shadow-map resolution patches (768×768 or 1536×1536). |
+| **PPSA10112** | Optional effects controls for depth of field, ambient occlusion, bloom, fog, motion blur, dynamic shadows, screen-space reflections and the ray-tracing setting. |
+| **PPSA24156** | Experimental memory-saving depth/HDR effect-buffer options and Turnip geometry-compatibility option. |
+| **Wolverine — PPSA03671** | Automatic title-specific bindless image, memory and rendering workarounds. |
+
+These are implemented settings and compatibility paths, not a list of
+fully playable games. Patches are title/version-specific, may affect visual
+quality and do not guarantee an FPS gain. Experimental options are marked
+as such; the core's fixed optimizations do not require a user toggle.
+See the [development source](https://github.com/erickmendes22/KytyPS5Plus-Android/blob/investigate/ds-htile-origin-apk-20261125/android/app/src/main/java/com/kytyps5/android/presets/GamePresets.kt)
+and [title patch assets](https://github.com/erickmendes22/KytyPS5Plus-Android/tree/investigate/ds-htile-origin-apk-20261125/android/app/src/main/assets/presets)
+for supported versions and details.
+
+### GPU drivers
+
+- **Mainline Turnip V32** bundled with checksum verification and automatically
+  selected on supported Adreno 8xx devices where appropriate.
+- Use the system Vulkan driver or import compatible AdrenoTools/Turnip ZIPs.
+- Integrated online driver browser with curated repositories, GPU suitability
+  recommendations, download/checksum verification, installation and removal.
+- Global driver selection and independent per-game overrides.
+- Advanced per-game environment-variable editor, including Turnip/Mesa
+  presets (sysmem/GMEM, UBWC, LRZ, VSync and shader-cache settings).
+
+### Library and launcher
+
+- Landscape-oriented library with large game covers, launch buttons and
+  per-game settings; fixed landscape orientation through game startup.
+- Folder-based game discovery, recursive scan and refresh, including local
+  device storage and SD cards when accessible.
+- **Integrated PS5 PKG extraction:** select a supported package and extract
+  it into the game library. This does not imply support for every encrypted
+  retail package or system software.
+- Global defaults and five per-game settings categories: graphics,
+  post-processing, performance, controls, and patches/driver variables.
+- **Launcher language selection:** automatic (system), English, Brazilian
+  Portuguese, Spanish, French, German, Italian, Japanese and Simplified
+  Chinese. This changes the launcher and in-game menus, not the game's
+  own language.
+- First-run storage permission prompt, manual permission management and
+  scan diagnostics.
+
+### Controls, HUD and in-game menu
+
+- Physical controller support and customizable virtual touch controls.
+- Move, resize, hide/show and adjust opacity of controls; save an individual
+  game layout or a global default, with reset controls.
+- **Draggable performance HUD** with saved position and three display modes:
+  full (FPS, frame time, CPU, GPU, battery temperature, RAM, app memory,
+  swap and battery level where available), compact and minimal (FPS).
+- Scrollable in-game menu via the menu button or right-edge swipe: resume,
+  toggle/edit touch controls, change HUD visibility/style, reset HUD
+  position and exit back to the library.
+
+### Diagnostics and builds
+
+- Export a diagnostic ZIP from the launcher, including native session logs
+  and available Android process-exit information.
+- Title-specific performance diagnostics and regression tests for renderer,
+  shader, memory and patch paths; no gameplay performance guarantee.
+- Android ARM64 APK workflow with unit tests, native dependency auditing and
+  signing checks.
 
 ## Requirements
 
@@ -45,11 +141,10 @@ per-game settings and integrated Turnip driver management.
 
 ## Getting started
 
-1. Install **KytyPS5-Plus-0.2.0.apk** from this fork's releases or build artifacts.
+1. Install a completed, signed **0.2.0** Android APK from this fork's build artifacts or releases when available.
 2. On first opening, allow **All files access** when prompted. If you decline,
    you can grant it later using the permission button under the library options.
-3. Tap **Choose game folder** at the top of the library actions and select the
-   folder containing your game or game folders.
+3. Choose the folder containing your games, or use **Install PKG** in version 0.2.0 to extract a supported PS5 package into the library.
 4. Open a game's settings to adjust resolution, render scale, driver or presets,
    then select the game to launch it.
 5. During gameplay, use the menu button or swipe left from the right edge to
@@ -186,6 +281,7 @@ and [causal investigation notes](https://github.com/erickmendes22/KytyPS5Plus-An
   [DXVK](https://github.com/doitsujin/dxvk) — technical ideas studied in the
   original Android port (GPU label deferral, sequencing and invariant positions);
   credited as design references, not as copied implementations.
+- GameNative and Winlator — visual inspiration for the performance HUD, which is independently implemented in the Android launcher.
 - [GoldHEN](https://github.com/GoldHEN) — reference for the game-patch JSON
   format accepted by the loader.
 
