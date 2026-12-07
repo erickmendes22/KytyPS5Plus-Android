@@ -114,7 +114,11 @@ class PresetInstaller(
 
     /** Ids of presets with files placed for [titleId]. */
     fun appliedPresetIds(titleId: String): List<String> =
-        File(stateRoot, titleId).listFiles { f -> f.isFile && f.name.endsWith(STATE_SUFFIX) }
+        File(stateRoot, titleId).listFiles { f ->
+            // The merged launch document is not a preset state record, including
+            // copies left by earlier app versions. Never try to restore/remove it as one.
+            f.isFile && f.name.endsWith(STATE_SUFFIX) && f.name != COMBINED_GAME_PATCH_FILE
+        }
             ?.map { it.name.removeSuffix(STATE_SUFFIX) }?.sorted().orEmpty()
 
     private fun removeFile(state: AppliedState, file: AppliedFile) {
@@ -208,6 +212,7 @@ class PresetInstaller(
     companion object {
         /** Under the app's files directory, beside (not inside) the title's data folders. */
         const val STATE_DIR_NAME = "_GamePresets"
+        internal const val COMBINED_GAME_PATCH_FILE = "combined-game-patch.json"
         private const val STATE_SUFFIX = ".json"
         private const val BACKUP_SUFFIX = ".backup"
         private const val LAUNCH_SUFFIX = ".launch"

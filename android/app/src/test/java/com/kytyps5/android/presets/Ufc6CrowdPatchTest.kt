@@ -94,6 +94,8 @@ class Ufc6CrowdPatchTest {
                     }
                     assertEquals(expectedWrites,writes)
                     if(files.size>=2)assertEquals("@ufc6-effects-combined-v3",json.getString("version"))
+                    // Repeated launches must never count the merged output as an orphaned preset.
+                    assertEquals(selected,installer.appliedPresetIds(title).toSet())
                 }
                 val plan=PresetLaunchArgs.plan(resolved.map { item ->
                     item.copy(gamePatchPath=if(item.presetId==files.firstOrNull()?.presetId)merged?.absolutePath else null)
@@ -106,9 +108,12 @@ class Ufc6CrowdPatchTest {
                 assertEquals(env,plan.args.indices.filter { plan.args[it]=="--env" }.map { plan.args[it+1] }.toSet())
                 assertEquals(if(expectedWrites>0)1 else 0,plan.args.count { it=="--game-patch" })
             }
-            assertTrue(installer.reconcile(title,launch,emptySet(),
+            val cleared=installer.reconcile(title,launch,emptySet(),
                 launchBytes={ preset,path -> catalog.launchFileBytes(preset,path) },
-                bytes={ preset,path -> catalog.fileBytes(preset,path) }).applied.isEmpty())
+                bytes={ preset,path -> catalog.fileBytes(preset,path) })
+            assertTrue(cleared.errors.toString(),cleared.errors.isEmpty())
+            assertTrue(cleared.applied.isEmpty())
+            assertTrue(installer.appliedPresetIds(title).isEmpty())
         } finally { dir.deleteRecursively() }
     }
 

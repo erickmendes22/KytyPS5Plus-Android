@@ -84,7 +84,7 @@ internal class PresetGamePatchCombiner(private val filesDir: File) {
             version = if (rig) "@ufc6-effects-combined-v3" else if (shadow) "@ufc6-effects-combined-v2" else "@ufc6-effects-combined-v1"
         }
         val target = File(File(File(filesDir, PresetInstaller.STATE_DIR_NAME), titleId),
-            "combined-game-patch.json")
+            PresetInstaller.COMBINED_GAME_PATCH_FILE)
         target.parentFile?.mkdirs()
         val output = JSONObject().put("id", titleId).put("version", version)
             .put("process", process).put("mods", merged).toString(2) + "\n"
