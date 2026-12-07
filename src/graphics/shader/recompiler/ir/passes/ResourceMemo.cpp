@@ -1,4 +1,3 @@
-#include "common/post1010Patches.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMemo.h"
 #include "common/ufcPureSrtStats.h"
 #include "common/srtArithmeticPolicy.h"
@@ -478,9 +477,7 @@ bool ResourceMemo::Materialize(const ResourcePlan& plan, const SrtRuntime& runti
 			if (m_exact_hits < 16) {
 				// UFC cold plans with zero hits take the ordinary exact walk longer;
 				// periodically retry; never penalize a window with any useful entry.
-				m_exact_cooldown = ::Common::Post1010::ColdCooldown(
-                    ::Common::Post1010::ColdMemo(), local_exact, m_exact_hits,
-                    ::Common::SrtArithmeticPolicy::ColdCooldown(local_exact, m_exact_hits));
+				m_exact_cooldown = ::Common::SrtArithmeticPolicy::ColdCooldown(local_exact, m_exact_hits);
 				if (m_exact_hits == 0) {
 					m_entries.clear(); m_index.clear(); m_hand = 0;
 					m_exact_admission.Reset();

@@ -10,7 +10,7 @@ import org.junit.Test
 
 class Ufc6CrowdPatchTest {
     @Test fun extendedCrowdPreparationRetainsTheOriginalSwitchAndExactBranches() {
-        val presets = GamePresets.activePerformancePresets("PPSA23566", catalog.forTitle("PPSA23566"))
+        val presets = catalog.forTitle("PPSA23566")
         val old = presets.single { it.id == "nocrowd" }
         val extended = presets.single { it.id == "nocrowdprep" }
         fun patch(preset: GamePreset) = JSONObject(String(catalog.launchFileBytes(
@@ -29,73 +29,94 @@ class Ufc6CrowdPatchTest {
         assertEquals("0fb7496a668548507409488b7828e901774900c3", writes.getJSONObject(5).getString("off"))
         assertEquals("0fb7496a66854850eb09488b7828e901774900c3", writes.getJSONObject(5).getString("on"))
         val both = setOf("nocrowd", "nocrowdprep")
-        assertEquals(both, GamePresets.selectedUfcCrowd(both))
-        assertEquals(both, GamePresets.selectedUfcCrowd(setOf("nocrowdprep")))
-        assertEquals(setOf("nocrowd"), GamePresets.selectedUfcCrowd(setOf("nocrowd")))
-        assertEquals(emptySet<String>(), GamePresets.selectedUfcCrowd(emptySet()))
+        assertEquals(setOf("nocrowdprep"), GamePresets.selectedUfcGroups(both))
+        assertEquals(setOf("nocrowdprep"), GamePresets.selectedUfcGroups(setOf("nocrowdprep")))
+        assertEquals(setOf("nocrowdprep"), GamePresets.selectedUfcGroups(setOf("nocrowd")))
+        assertEquals(emptySet<String>(), GamePresets.selectedUfcGroups(emptySet()))
         assertEquals(setOf("nocrowdprep"), GamePresets.effectivePresetIds("PPSA23566", both))
-        assertEquals(setOf("nocrowd"), GamePresets.effectivePresetIds("PPSA23566", setOf("nocrowd")))
+        assertEquals(setOf("nocrowdprep"), GamePresets.effectivePresetIds("PPSA23566", setOf("nocrowd")))
         assertEquals(emptySet<String>(), GamePresets.effectivePresetIds("PPSA23566", emptySet()))
         assertEquals("UFC 6 — sem plateia (mais FPS)", old.name)
     }
 
-    @Test fun rejectedEffectsAreRetiredAndIdleThresholdIsIndependent() {
-        val presets = GamePresets.activePerformancePresets("PPSA23566", catalog.forTitle("PPSA23566"))
-        assertEquals(setOf("nocrowd", "nocrowdprep", "idle64", "noshadowmaps", "noslc", "noreferee", "noplanarlod"), presets.map { it.id }.toSet())
-        val oldIds = setOf("nocrowdanim", "nofgflare")
-        assertEquals(setOf("nocrowd","nocrowdprep"), GamePresets.selectedUfcCrowd(oldIds))
-        assertEquals(setOf("nocrowdprep"), GamePresets.effectivePresetIds("PPSA23566",oldIds))
-        assertEquals(emptySet<String>(), GamePresets.effectivePresetIds("PPSA23566",setOf("nofgflare")))
-        assertEquals(setOf("idle64"), GamePresets.effectivePresetIds("PPSA23566", setOf("idle64", "timeline")))
-        val idle = presets.single { it.id == "idle64" }
-        assertEquals(mapOf("KYTY_DS_IDLE_MIN" to "64"), idle.launch.env)
-        assertNull(idle.launch.gamePatch)
-        assertNull(idle.launch.renderScale)
-        val ids = oldIds + "idle64"
-        assertEquals(setOf("nocrowdprep","idle64"), GamePresets.effectivePresetIds("PPSA23566",ids))
-        val plan = PresetLaunchArgs.plan(listOf(
-            PresetLaunchArgs.Resolved(idle.id,idle.launch,null),
-            PresetLaunchArgs.Resolved("nocrowdprep",presets.single { it.id == "nocrowdprep" }.launch,"/tmp/old.json")))
-        assertEquals(listOf("--env","KYTY_DS_IDLE_MIN=64","--game-patch","/tmp/old.json"),plan.args)
-        assertTrue(plan.conflicts.isEmpty())
-        assertEquals(emptySet<String>(), GamePresets.effectivePresetIds("PPSA23566",emptySet()))
+    @Test fun fourVisibleGroupsAndFixedIdleNoRetiredEffects() {
+        val title = "PPSA23566"
+        val shipped = catalog.forTitle(title)
+        val visible = GamePresets.activePerformancePresets(title, shipped)
+        assertEquals(listOf("nocrowdprep","noreferee","noshadowmaps","noplanarlod"),visible.map { it.id })
+        assertEquals(setOf("nocrowdprep","noreferee","noslc","noshadowmaps","noplanarlod"),
+            GamePresets.launchPerformancePresets(title,shipped).map { it.id }.toSet())
+        assertEquals(setOf("nocrowdprep"),GamePresets.selectedUfcGroups(setOf("nocrowdanim","nofgflare")))
+        assertEquals(setOf("noreferee"),GamePresets.selectedUfcGroups(setOf("noslc")))
+        assertEquals(emptySet<String>(),GamePresets.effectivePresetIds(title,setOf("nofgflare","noemitspots","timeline","idle64")))
+        assertEquals(emptySet<String>(),GamePresets.effectivePresetIds(title,emptySet()))
+        val args=com.kytyps5.android.LaunchArgs.forGame("/g",com.kytyps5.android.Resolution.HD_720,titleId=title)
+        assertEquals(listOf("KYTY_DS_IDLE_MIN=64"),args.filter { it.startsWith("KYTY_DS_IDLE_MIN=") })
     }
 
-    @Test fun visualDataPatchesAreIndependentAndOptIn() {
+    @Test fun all16GroupsResolveAndCombineOriginalByteGuardedFiles() {
         val title="PPSA23566"
-        val active=GamePresets.activePerformancePresets(title,catalog.forTitle(title))
-        val controls=mapOf("noslc" to "KYTY_UFC_HIDE_SLC","noreferee" to "KYTY_UFC_HIDE_REFEREE","noplanarlod" to "KYTY_UFC_PLANAR_LOD","noshadowmaps" to "KYTY_UFC_REDUCE_SHADOWS")
-        for (mask in 0..15) {
-            val ids=controls.keys.filterIndexed { i,_ -> mask and (1 shl i) != 0 }.toSet()
-            val selected=GamePresets.effectivePresetIds(title,ids+"nocrowdprep")
-            assertEquals(ids+"nocrowdprep",selected)
-            for((id,key) in controls){
-                val preset=active.single { it.id==id }
-                assertEquals(mapOf(key to "1"),preset.launch.env)
-                if(id=="noslc" || id=="noreferee") {
-                    val role=if(id=="noslc") "sideline" else "referee"
-                    assertEquals("ufc6_${role}_rig_off.json",preset.launch.gamePatch)
-                    val patch=JSONObject(String(catalog.launchFileBytes(preset,requireNotNull(preset.launch.gamePatch)),Charsets.UTF_8))
-                    assertEquals("@ufc6-${role}-rig-signatures-v1",patch.getString("version"))
-                    assertEquals(2,patch.getJSONArray("mods").getJSONObject(0).getJSONArray("memory").length())
-                } else assertNull(preset.launch.gamePatch)
-                assertNull(preset.launch.renderScale)
+        val shipped=catalog.forTitle(title)
+        val active=GamePresets.activePerformancePresets(title,shipped)
+        val launch=GamePresets.launchPerformancePresets(title,shipped)
+        val dir=kotlin.io.path.createTempDirectory("ufc-group-test").toFile()
+        try {
+            val installer=PresetInstaller(dir)
+            val combiner=PresetGamePatchCombiner(dir)
+            for(mask in (0..15).reversed()) {
+                val ids=active.filterIndexed { i,_ -> mask and (1 shl i) != 0 }.map { it.id }.toSet()
+                val selected=GamePresets.effectivePresetIds(title,ids)
+                assertEquals(if("noreferee" in ids) ids+"noslc" else ids,selected)
+                val report=installer.reconcile(title,launch,selected,
+                    launchBytes={ preset,path -> catalog.launchFileBytes(preset,path) },
+                    bytes={ preset,path -> catalog.fileBytes(preset,path) })
+                assertTrue(report.errors.toString(),report.errors.isEmpty())
+                assertEquals(selected,report.applied.toSet())
+                val resolved=launch.filter { it.id in report.applied }.map { preset ->
+                    PresetLaunchArgs.Resolved(preset.id,preset.launch,preset.launch.gamePatch?.let {
+                        installer.launchFile(title,preset.id,it).absolutePath
+                    })
+                }
+                val files=resolved.filter { it.gamePatchPath!=null }
+                val merged=if(files.size>=2)combiner.combine(title,files.map { it.presetId to File(it.gamePatchPath!!) }) else
+                    files.singleOrNull()?.gamePatchPath?.let { File(it) }
+                val expectedWrites=(if("nocrowdprep" in ids)6 else 0)+(if("noreferee" in ids)4 else 0)
+                if(expectedWrites==0)assertNull(merged) else {
+                    val json=JSONObject(merged!!.readText())
+                    val mods=json.getJSONArray("mods")
+                    assertEquals(files.size,mods.length())
+                    var writes=0
+                    val offsets=mutableSetOf<String>()
+                    for(i in 0 until mods.length()) {
+                        val memory=mods.getJSONObject(i).getJSONArray("memory")
+                        writes+=memory.length()
+                        for(j in 0 until memory.length())assertTrue(offsets.add(memory.getJSONObject(j).getString("offset")))
+                    }
+                    assertEquals(expectedWrites,writes)
+                    if(files.size>=2)assertEquals("@ufc6-effects-combined-v3",json.getString("version"))
+                }
+                val plan=PresetLaunchArgs.plan(resolved.map { item ->
+                    item.copy(gamePatchPath=if(item.presetId==files.firstOrNull()?.presetId)merged?.absolutePath else null)
+                })
+                assertTrue(plan.conflicts.isEmpty())
+                val env=mutableSetOf<String>()
+                if("noreferee" in ids)env.addAll(listOf("KYTY_UFC_HIDE_REFEREE=1","KYTY_UFC_HIDE_SLC=1"))
+                if("noshadowmaps" in ids)env.add("KYTY_UFC_REDUCE_SHADOWS=1")
+                if("noplanarlod" in ids)env.add("KYTY_UFC_PLANAR_LOD=1")
+                assertEquals(env,plan.args.indices.filter { plan.args[it]=="--env" }.map { plan.args[it+1] }.toSet())
+                assertEquals(if(expectedWrites>0)1 else 0,plan.args.count { it=="--game-patch" })
             }
-            val plan=PresetLaunchArgs.plan(active.filter { it.id in ids }.map {
-                PresetLaunchArgs.Resolved(it.id,it.launch,null)
-            })
-            assertTrue(plan.conflicts.isEmpty())
-            assertEquals(ids.map { controls.getValue(it)+"=1" }.toSet(),
-                plan.args.filter { it!="--env" }.toSet())
-        }
+            assertTrue(installer.reconcile(title,launch,emptySet(),
+                launchBytes={ preset,path -> catalog.launchFileBytes(preset,path) },
+                bytes={ preset,path -> catalog.fileBytes(preset,path) }).applied.isEmpty())
+        } finally { dir.deleteRecursively() }
     }
+
     private val root = File("src/main/assets/presets")
     private val catalog = PresetCatalog(DirectoryPresetSource(root))
 
     @Test fun crowdPatchIsOptInAndHasFourCompleteVersionGuardedInstructions() {
-        val presets = GamePresets.activePerformancePresets("PPSA23566",
-            catalog.forTitle("PPSA23566"))
-        val preset = presets.single { it.id == "nocrowd" }
+        val preset = catalog.forTitle("PPSA23566").single { it.id == "nocrowd" }
         assertTrue(preset.launch.gamePatch == "ufc6_crowd_off.json")
         assertTrue(preset.launch.env.isEmpty())
         assertNull(preset.launch.renderScale)

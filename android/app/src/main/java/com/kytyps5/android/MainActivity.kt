@@ -733,13 +733,11 @@ class MainActivity : Activity() {
                     .show()
                 return
             }
-            val display = DemonsSoulsDisplayMode.configureGamePatches(File(game.path),
+            val display = DemonsSoulsDisplayMode.configureGroupedGamePatches(File(game.path),
                 perGame.demonsSouls1080p || perGame.demonsSouls720p,
                 requirePerfFiles = perGame.demonsSouls720p,
-                shadows = perGame.dsNoSpotShadows, particles = perGame.dsNoParticles,
-                water = perGame.dsNoWater, staticWater = perGame.dsStaticWater,
-                ssr16 = perGame.dsSsr16, tessellationDistance = perGame.dsTessellationDistance,
-                noSsr = perGame.dsNoSsr, noRemainingShadows = perGame.dsNoRemainingShadows)
+                shadows = perGame.dsNoSpotShadows, reflectionsWater = perGame.dsNoSsr,
+                details = perGame.dsNoParticles)
             if (!display.ok) {
                 // Never boot with an old managed fog cut when restoration
                 // cannot be verified; preserve unknown user edits and explain why.

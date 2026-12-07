@@ -41,7 +41,7 @@ class GlobalRenderScalePresetsTest {
                 assertEquals(listOf("KYTY_DS_SRT_ORDERED_FLAT=1"), actual.filter { it.startsWith("KYTY_DS_SRT_ORDERED_FLAT=") })
             }
         }
-        assertEquals(ids, GamePresets.effectivePresetIds("PPSA23566", ids))
+        assertTrue(GamePresets.effectivePresetIds("PPSA23566", ids).isEmpty())
     }
 
     @Test fun independentCompatibilityAndEffectPresetsRemainAvailable() {

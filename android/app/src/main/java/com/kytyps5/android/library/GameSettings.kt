@@ -69,18 +69,26 @@ data class GameSettings(
     val demonsSoulsLitePostFx: Boolean = false,
     val demonsSoulsLiteLighting: Boolean = false,
     val demonsSoulsLiteGeometry: Boolean = false,
-    val dsExact16: Boolean = false,
-    val dsProducerPrefilter: Boolean = false,
-    val ufcClean63: Boolean = false,
-    val post1010LazySrt: Boolean = false,
-    val post1010LazyDraw: Boolean = false,
-    val ufcColdMemo: Boolean = false,
     val presentationOverrides: Map<String,String> = emptyMap(),
 ) {
-    /** Fixed production profile for PPSA01341, independent of legacy saved switches. */
+    /** Four user-facing groups. Retain legacy fields for reversible migration. */
+    fun withDsPatchGroups(shadows: Boolean, reflectionsWater: Boolean, details: Boolean, camera: Boolean): GameSettings =
+        copy(dsNoSpotShadows = shadows, dsNoRemainingShadows = shadows, dsNoLocalLightShadows = false,
+            dsNoSsr = reflectionsWater, dsStaticWater = reflectionsWater, dsNoWater = false, dsSsr16 = false,
+            dsNoParticles = details, dsTessellationDistance = details, dsCameraDown = camera,
+            dsSkipHotVolume = false)
+
+    private fun groupedDsPatches(): GameSettings = withDsPatchGroups(
+        dsNoSpotShadows || dsNoLocalLightShadows || dsNoRemainingShadows,
+        dsNoSsr || dsSsr16 || dsStaticWater || dsNoWater,
+        dsNoParticles || dsTessellationDistance, dsCameraDown)
+
+    /** Fixed production profiles, independent of retired launcher switches. */
     fun forTitle(titleId: String?): GameSettings {
-        if (!titleId.equals("PPSA01341", ignoreCase = true)) return this
-        return copy(
+        val cleanEnv = envVars.filterNot { it.key.uppercase() in RETIRED_PERF_KEYS ||
+            (titleId.equals("PPSA23566", ignoreCase = true) && it.key.uppercase() in FIXED_UFC_KEYS) }
+        if (!titleId.equals("PPSA01341", ignoreCase = true)) return copy(envVars = cleanEnv)
+        return groupedDsPatches().copy(
             resolution = Resolution.HD_720, renderScale = null, shadowScale = null,
             gpuTurbo = gpuTurbo ?: false,
             // Screenshot 1320452: FullGame/Skip Journey ON; the two
@@ -103,7 +111,7 @@ data class GameSettings(
             demonsSoulsLiteGeometry = false,
             // Only replace keys whose values are actually owned by this fixed
             // profile. Never erase unrelated per-game environment settings.
-            envVars = envVars.filterNot { it.key.uppercase() in FIXED_DS_KEYS },
+            envVars = cleanEnv.filterNot { it.key.uppercase() in FIXED_DS_KEYS },
         )
     }
 
@@ -148,12 +156,6 @@ data class GameSettings(
         .put("deferCounterGate", deferCounterGate)
         .put("omitEmptyCompute", omitEmptyCompute)
         .put("srtBatchCompare", srtBatchCompare)
-        .put("dsExact16", dsExact16)
-        .put("dsProducerPrefilter", dsProducerPrefilter)
-        .put("ufcClean63", ufcClean63)
-        .put("post1010LazySrt", post1010LazySrt)
-        .put("post1010LazyDraw", post1010LazyDraw)
-        .put("ufcColdMemo", ufcColdMemo)
         .put("demonsSoulsLitePostFx", demonsSoulsLitePostFx)
         .put("demonsSoulsLiteLighting", demonsSoulsLiteLighting)
         .put("demonsSoulsLiteGeometry", demonsSoulsLiteGeometry)
@@ -168,6 +170,10 @@ data class GameSettings(
 
     companion object {
         val DEFAULT = GameSettings()
+        internal val RETIRED_PERF_KEYS = setOf(
+            "KYTY_POST1010_DS16", "KYTY_POST1010_DS_PREFILTER", "KYTY_POST1010_UFC63",
+            "KYTY_POST1010_LAZY_SRT", "KYTY_POST1010_LAZY_DRAW", "KYTY_POST1010_COLD_MEMO")
+        internal val FIXED_UFC_KEYS = setOf("KYTY_DS_IDLE_MIN", "KYTY_DS_IDLE_MIN32")
         // Exact environment keys from the six matching last-launch captures.
         // Do not erase arbitrary unrelated custom driver variables.
         private val FIXED_DS_KEYS = setOf(
@@ -286,12 +292,6 @@ data class GameSettings(
                     deferCounterGate = obj.optBoolean("deferCounterGate", true),
                     omitEmptyCompute = obj.optBoolean("omitEmptyCompute", false),
                     srtBatchCompare = obj.optBoolean("srtBatchCompare", true),
-                    dsExact16 = obj.optBoolean("dsExact16", false),
-                    dsProducerPrefilter = obj.optBoolean("dsProducerPrefilter", false),
-                    ufcClean63 = obj.optBoolean("ufcClean63", false),
-                    post1010LazySrt = obj.optBoolean("post1010LazySrt", false),
-                    post1010LazyDraw = obj.optBoolean("post1010LazyDraw", false),
-                    ufcColdMemo = obj.optBoolean("ufcColdMemo", false),
                     demonsSoulsLitePostFx = obj.optBoolean("demonsSoulsLitePostFx", false),
                     demonsSoulsLiteLighting = obj.optBoolean("demonsSoulsLiteLighting", false),
                     demonsSoulsLiteGeometry = obj.optBoolean("demonsSoulsLiteGeometry", false),

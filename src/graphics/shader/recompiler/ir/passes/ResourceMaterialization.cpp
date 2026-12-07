@@ -2001,9 +2001,12 @@ bool MaterializeResources(const ResourcePlan& program, ResourcePlan::Scratch& sc
     // Preserve the strict evaluator and its shared arithmetic stack whenever
     // the ordinary walk can use it. For standalone, uncaptured materialization
     // it is needed only by live fill/indirect descriptor evaluation.
-    const bool lazy_clean = !diagnostic && runtime.read_clean_memory &&
-        &scratch == &program.scratch && DemonsCausalMatrix::Mode()==DemonsCausalMatrix::Control &&
-        ::Common::Post1010::LazySrt();
+    // Dispatch count evaluation updates observed.workgroup_counts below.
+    // Keep the original eager runtime snapshot for that path.
+    const bool lazy_clean = ::Common::Post1010::LazyCleanAllowed(
+        ::Common::Post1010::LazySrt(), diagnostic, runtime.read_clean_memory != nullptr,
+        &scratch == &program.scratch, DemonsCausalMatrix::Mode()==DemonsCausalMatrix::Control,
+        read_dispatch_counts);
     const bool needs_clean = capture_reads || program.requires_specialization_memory;
     std::optional<SrtWalker> clean;
     const auto strict = [&]() -> SrtWalker& {

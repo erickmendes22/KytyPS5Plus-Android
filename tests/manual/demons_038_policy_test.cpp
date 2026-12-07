@@ -1,7 +1,4 @@
 #include "common/post1010Patches.h"
-#include "graphics/host_gpu/renderer/MeasuredProducerWords.h"
-#include "graphics/guest_gpu/command_processor/indirectShRegReadPolicy.h"
-#include <cstring>
 #include <vector>
 #include "common/PerformanceAdmission.h"
 #include "graphics/guest_gpu/command_processor/demons038Policy.h"
@@ -77,12 +74,14 @@ static void TestPost1010Policies() {
         if(used){assert(Ensure(slot,count,7).value==7);if(repeat)assert(Ensure(slot,count,9).value==7);}
         assert(count==unsigned(!lazy||capture||strict||used));++checks;
     }
-    for(unsigned w=0;w<2000;w++)for(bool m:{false,true}) {
-        assert(RetainProducerShape(w,m)==(m||w==4||w==180||w==796));++checks;
+    for(bool ufc:{false,true})for(bool ds:{false,true}) {
+        assert(ApprovedUfc(ufc,ds)==(ufc&&!ds));++checks;
     }
-    for(unsigned hits=0;hits<=64;hits++)for(bool opt:{false,true})for(bool local:{false,true}) {
-        const auto old=local&&!hits?1024u:128u;
-        assert(ColdCooldown(opt,local,hits,old)==(opt&&local&&!hits?8192u:old));++checks;
+    for(unsigned mask=0;mask<64;++mask) {
+        const bool approved=mask&1,diagnostic=mask&2,reader=mask&4,own=mask&8,
+            control=mask&16,dispatch=mask&32;
+        assert(LazyCleanAllowed(approved,diagnostic,reader,own,control,dispatch)==
+               (approved&&!diagnostic&&reader&&own&&control&&!dispatch));++checks;
     }
     for(bool lazy:{false,true})for(bool array:{false,true})for(unsigned n=0;n<100;n++) {
         auto baseline=EmptyContainer<FakeJson>(false,array),candidate=EmptyContainer<FakeJson>(lazy,array);
@@ -96,7 +95,6 @@ int main() {
     TestPost1010Policies();
     {
         using namespace Common::PerformanceAdmission;
-        using namespace Libs::Graphics::MeasuredProducerWords;
         unsigned cases=0;
         constexpr unsigned size=4;
         for(unsigned a=0;a<32;++a)
@@ -109,44 +107,7 @@ int main() {
                 0x1000+b,0x1000+e,w,k,4)==expected);
             ++cases;
         }
-        Hints hints;Table table;
-        for(size_t i=0;i<Consumers.size();i+=2){
-            const uint64_t base=0x200000000ull+i*0x10000,bytes=uint64_t{Shapes[i]}*4;
-            assert(!hints.Observe(Consumers[i],base+16,Producer+1,base,bytes));
-            assert(!hints.Observe(Consumers[i],base+16,Producer,base,4194304));
-            assert(!hints.Observe(Consumers[i],base+bytes,Producer,base,bytes));
-            assert(hints.Observe(Consumers[i],base+16,Producer,base,bytes));
-            assert(hints.Observe(Consumers[i],base+20,Producer,base,bytes));
-            for(unsigned n=0;n<4096;++n)assert(hints.Observe(Consumers[i],base+16+(n&1)*4,Producer,base,bytes));
-            for(size_t j=i;j<i+2;++j){
-                auto t=hints.targets[j];assert(t.base==base&&t.index==4+j-i);
-                assert(!DirectIndex(t,t.words,t.words-1));
-                assert(table.Arm(j,t,100+j,1+j,1,2));
-                assert(table.Find(t.shader,t.Address(),4)->value==100+j);
-            }
-            table.Invalidate(base+16,4);
-            assert(!table.Find(Consumers[i],base+16,4));
-            assert(table.Find(Consumers[i],base+20,4));
-            assert(hints.Observe(Consumers[i],base+0x100000000ull+16,Producer,base+0x100000000ull,bytes));
-            assert(hints.ShapeKnown(base+0x100000000ull,Shapes[i]));
-            assert(!table.Find(Consumers[i],base+0x100000000ull+16,4));
-            table.Invalidate(0,0);assert(!table.Active());
-        }
-        namespace Packet=Libs::Graphics::IndirectShRegReadPolicy;
-        for(unsigned offset=0;offset<4096;++offset)for(unsigned n=0;n<=513;++n) {
-            assert(Packet::Eligible(0x10000+offset,n)==(!(offset&3)&&n&&n<=512&&uint64_t(n)*8<=4096-offset));
-        }
-        alignas(4096) std::array<uint32_t,1024> raw{},scratch{};
-        for(size_t i=0;i<raw.size();++i)raw[i]=uint32_t(i*3);
-        const uint32_t* ptr=raw.data();
-        assert(!Packet::Snapshot(ptr,16,scratch,[](auto,auto*,auto){return false;}));
-        assert(ptr==raw.data());
-        assert(Packet::Snapshot(ptr,16,scratch,[](auto address,auto* data,auto bytes){
-            std::memcpy(data,reinterpret_cast<const void*>(address),bytes);return true;
-        }));
-        assert(ptr==scratch.data());
-        for(size_t i=0;i<32;++i)assert(ptr[i]==raw[i]);
-        std::printf("Baseline four-byte flip overwrite and measured producer: %u overwrite cases; three two-slot consumers passed\n",cases);
+        std::printf("Baseline four-byte flip overwrite: %u cases passed\n",cases);
     }
 
     TestPerformanceAdmission();

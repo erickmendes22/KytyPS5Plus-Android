@@ -52,7 +52,6 @@ class GameSettingsDialog(
     fun show(game: GameEntry) {
         val titleId = presets.titleIdFor(game)
         val isDs = game.titleId.equals("PPSA01341", ignoreCase = true)
-        val isUfc = game.titleId.equals("PPSA23566", ignoreCase = true)
         val nativeResolution = GameResolutionPolicy.usesOwnInternalResolution(game.titleId)
         val current = settings.gameSettings(game.path).forTitle(game.titleId)
         val resolution = spinner(listOf("Global (" + settings.resolution.label + ")") + Resolution.entries.map { it.label })
@@ -79,23 +78,10 @@ class GameSettingsDialog(
             isChecked = enabled
             minHeight = 42.dp
         }
-        val shadows = patch("Sombras: locais, cascata, contato e AO (limita SSR)", current.dsNoSpotShadows)
-        val localShadows = patch("Desativar sombras de luzes locais (mantém sombras solares)", current.dsNoLocalLightShadows)
-        val noWater = patch("Água: desativar simulação e passes de superfície", current.dsNoWater)
-        val particles = patch("Partículas: reduzir passes e modelos", current.dsNoParticles)
-        val cameraDown = patch("Câmera próxima 35°: distância fixa (corrigida)", current.dsCameraDown)
-        val staticWater = patch("Água estática: manter a superfície", current.dsStaticWater)
-        val ssr16 = patch("Reflexos SSR: até 16 iterações", current.dsSsr16)
-        val ssrOff = patch("Desativar reflexos SSR e IBL especular (mantém GI)", current.dsNoSsr)
-        val remainingShadows = patch("Desativar sombras restantes (cascata, contato e AO)", current.dsNoRemainingShadows)
-        val tessellationDistance = patch("Tesselação: reduzir detalhes distantes (experimental)", current.dsTessellationDistance)
-        val skipHotVolume = patch("Experimental: omitir shader 0x15 b358b440", current.dsSkipHotVolume)
-        val dsExact16 = patch("SRT 0x16: certificado exato de palavras", current.dsExact16)
-        val dsProducerPrefilter = patch("PM4: rejeitar produtores inelegíveis cedo", current.dsProducerPrefilter)
-        val ufcClean63 = patch("PM4 0x63: leitura coerente em bloco", current.ufcClean63)
-        val post1010LazySrt = patch("SRT: criar avaliador estrito somente quando necessário", current.post1010LazySrt)
-        val post1010LazyDraw = patch("PM4: evitar alocações de diagnóstico inativas", current.post1010LazyDraw)
-        val ufcColdMemo = patch("SRT: reduzir tentativas de memo sem acertos", current.ufcColdMemo)
+        val shadows = patch("Desativar sombras", current.dsNoSpotShadows)
+        val reflectionsWater = patch("Desativar reflexos e simplificar água", current.dsNoSsr)
+        val details = patch("Reduzir detalhes e partículas", current.dsNoParticles)
+        val cameraDown = patch("Câmera otimizada", current.dsCameraDown)
         val env = EditText(activity).apply {
             setText(EnvVars.format(current.envVars))
             hint = "TU_DEBUG=sysmem"
@@ -105,21 +91,6 @@ class GameSettingsDialog(
         }
         val errors = label("", secondary = true)
         val presetSwitches = titleId?.let { presets.available(it) }.orEmpty().map { it to presetSwitch(it) }
-        // Preserve the original switch and make preparation an explicit
-        // add-on. The installer applies the single six-write file when both
-        // are selected, without writing any of the old sites twice.
-        if (titleId.equals("PPSA23566", ignoreCase = true)) {
-            val original = presetSwitches.firstOrNull { it.first.id == "nocrowd" }?.second
-            val extra = presetSwitches.firstOrNull { it.first.id == "nocrowdprep" }?.second
-            if (original != null && extra != null) {
-                original.setOnCheckedChangeListener { _, enabled ->
-                    if (!enabled) extra.isChecked = false
-                }
-                extra.setOnCheckedChangeListener { _, enabled ->
-                    if (enabled) original.isChecked = true
-                }
-            }
-        }
         // Preserve the original independent CSM selection for GT.
         if (titleId.equals("PPSA02721", ignoreCase = true)) {
             val alternatives = presetSwitches.filter { it.first.id in setOf("shadow50", "shadow25") }
@@ -194,20 +165,17 @@ class GameSettingsDialog(
         }
         with(pages[4]) {
             if(isDs) {
-                addView(label("Patches do jogo",bold=true))
-                listOf(localShadows,shadows,noWater,particles,cameraDown,staticWater,ssr16,ssrOff,remainingShadows,tessellationDistance,skipHotVolume).forEach { addView(it) }
-                addView(label("Omitir shader 0x15 pode deixar iluminação volumétrica incorreta ou dados antigos. Desligado por padrão; use apenas para teste.",secondary=true))
-                addView(label("A água pode perder detalhes ou superfície visível; Reflexos e sombras restantes têm controles independentes. IBL difusa/GI e névoa atmosférica preservadas.",secondary=true))
-            }
-            if(isDs || isUfc) {
-                addView(label("Patches opcionais de desempenho pós-#1010",bold=true))
-                addView(label("Desligados por padrão. Teste um por vez; não são ganhos de FPS comprovados.",secondary=true))
-                if(isDs) addView(dsExact16)
-                if(isDs) addView(dsProducerPrefilter)
-                if(isUfc) addView(ufcClean63)
-                if(isDs || isUfc) addView(post1010LazySrt)
-                if(isDs || isUfc) addView(post1010LazyDraw)
-                if(isUfc) addView(ufcColdMemo)
+                addView(label("Patches disponíveis",bold=true))
+                val groups = listOf(
+                    shadows to "Reduz a qualidade da iluminação para melhorar o desempenho.",
+                    reflectionsWater to "Remove reflexos e mantém a superfície da água estática.",
+                    details to "Simplifica efeitos e detalhes de objetos distantes.",
+                    cameraDown to "Aproxima e inclina a câmera para reduzir a quantidade de cenário renderizado e melhorar o FPS.",
+                )
+                groups.forEach { (toggle, description) ->
+                    addView(toggle)
+                    addView(label(description,secondary=true))
+                }
             }
             if(presetSwitches.isNotEmpty()) {
                 addView(label("Patches disponíveis",bold=true))
@@ -217,7 +185,7 @@ class GameSettingsDialog(
                 }
             }
             addView(label("Variáveis do driver (KEY=VALUE)",bold=true))
-            addView(label("Variáveis explícitas têm prioridade sobre as opções gerenciadas.",secondary=true))
+            addView(label("Variáveis personalizadas do driver; otimizações internas fixas são gerenciadas pelo emulador.",secondary=true))
             addView(env)
             addView(presetsRow(env))
             addView(errors)
@@ -298,23 +266,9 @@ class GameSettingsDialog(
                     gpuTurbo = gpuTurbo.second(),
                     demonsSouls1080p = isDs && dsResolution.selectedItemPosition != 0,
                     demonsSouls720p = isDs && dsResolution.selectedItemPosition == 2,
-                    dsNoSpotShadows = isDs && shadows.isChecked,
-                    dsNoLocalLightShadows = isDs && localShadows.isChecked,
-                    dsNoParticles = isDs && particles.isChecked,
-                    dsCameraDown = isDs && cameraDown.isChecked,
-                    dsNoWater = isDs && noWater.isChecked,
-                    dsStaticWater = isDs && staticWater.isChecked,
-                    dsSsr16 = isDs && ssr16.isChecked,
-                    dsNoSsr = isDs && ssrOff.isChecked,
-                    dsNoRemainingShadows = isDs && remainingShadows.isChecked,
-                    dsTessellationDistance = isDs && tessellationDistance.isChecked,
-                    dsSkipHotVolume = isDs && skipHotVolume.isChecked,
-                    dsExact16 = (isDs) && dsExact16.isChecked,
-                    dsProducerPrefilter = (isDs) && dsProducerPrefilter.isChecked,
-                    ufcClean63 = (isUfc) && ufcClean63.isChecked,
-                    post1010LazySrt = (isDs || isUfc) && post1010LazySrt.isChecked,
-                    post1010LazyDraw = (isDs || isUfc) && post1010LazyDraw.isChecked,
-                    ufcColdMemo = (isUfc) && ufcColdMemo.isChecked,
+                ).withDsPatchGroups(
+                    isDs && shadows.isChecked, isDs && reflectionsWater.isChecked,
+                    isDs && details.isChecked, isDs && cameraDown.isChecked,
                 ).forTitle(game.titleId)
                 settings.setGameSettings(game.path, updated)
                 if (titleId != null && presetSwitches.isNotEmpty()) {

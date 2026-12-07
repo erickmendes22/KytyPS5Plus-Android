@@ -119,11 +119,17 @@ class ProductionProfileTest {
             assertEquals(old.demonsSouls1080p, ds.demonsSouls1080p)
             assertFalse(ds.dsNoAmbient || ds.dsNoBloom || ds.demonsSoulsLiteLighting ||
                 ds.demonsSoulsLitePostFx || ds.demonsSoulsLiteGeometry || ds.dsNoDecals || ds.dsNoWind)
-            assertEquals(old.dsNoSpotShadows, ds.dsNoSpotShadows)
-            assertEquals(old.dsNoParticles, ds.dsNoParticles)
-            assertEquals(old.dsNoWater, ds.dsNoWater)
+            val shadows = old.dsNoSpotShadows || old.dsNoLocalLightShadows || old.dsNoRemainingShadows
+            val reflections = old.dsNoSsr || old.dsSsr16 || old.dsNoWater || old.dsStaticWater
+            val details = old.dsNoParticles || old.dsTessellationDistance
+            assertEquals(shadows, ds.dsNoSpotShadows)
+            assertEquals(shadows, ds.dsNoRemainingShadows)
+            assertEquals(details, ds.dsNoParticles)
+            assertEquals(reflections, ds.dsStaticWater)
+            assertEquals(reflections, ds.dsNoSsr)
+            assertFalse(ds.dsNoWater || ds.dsSsr16 || ds.dsSkipHotVolume)
             assertEquals(old.dsCameraDown, ds.dsCameraDown)
-            assertEquals(old, old.forTitle("PPSA23566"))
+            assertEquals(old.copy(envVars=old.envVars.filterNot { it.key.uppercase() in GameSettings.FIXED_UFC_KEYS }), old.forTitle("PPSA23566"))
             assertEquals(old, old.forTitle(null))
         }
         assertEquals(listOf(EnvVar("KYTY_DS_CUSTOM_OPTION","1"),EnvVar("TU_DEBUG","sysmem")),

@@ -7,39 +7,54 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class LaunchArgsTest {
-    @Test fun post1010PatchesAreIndependentAndOffByDefault() {
-        val keys = listOf("KYTY_POST1010_DS16", "KYTY_POST1010_DS_PREFILTER", "KYTY_POST1010_UFC63", "KYTY_POST1010_LAZY_SRT", "KYTY_POST1010_LAZY_DRAW", "KYTY_POST1010_COLD_MEMO")
-        for (title in listOf("PPSA01341", "PPSA23566", "PPSA21564")) {
-            val opts = LaunchOptions.resolve(Resolution.HD_720, false, true, GameSettings.DEFAULT, titleId = title)
-            val normal = LaunchArgs.forSettings("/g", title, opts, GameSettings.DEFAULT)
-            for (key in keys) {
-                // No disabled flag is emitted: preserve the original production profile.
-                assertEquals(0, normal.count { it.startsWith("$key=") })
-            }
-            val stale = GameSettings(envVars = keys.map { EnvVar(it, "1") } + EnvVar("TU_DEBUG","sysmem"))
-            val staleOptions = LaunchOptions.resolve(Resolution.HD_720, false, true, stale, titleId = title)
-            assertEquals(0, staleOptions.env.count { it.key in keys })
-            assertEquals(1, staleOptions.env.count { it.key == "TU_DEBUG" && it.value == "sysmem" })
-            val staleArgs = LaunchArgs.forSettings("/g", title, staleOptions, stale)
-            for (key in keys) assertEquals(0, staleArgs.count { it.startsWith("$key=") })
-            val choices = listOf(GameSettings(dsExact16 = true), GameSettings(dsProducerPrefilter = true), GameSettings(ufcClean63 = true), GameSettings(post1010LazySrt = true), GameSettings(post1010LazyDraw = true), GameSettings(ufcColdMemo = true))
-            for (i in choices.indices) {
-                val selected = choices[i]
-                assertEquals(selected, GameSettings.fromJson(selected.toJson()))
-                val args = LaunchArgs.forSettings("/g", title, opts, selected)
-                val allowed = when(i) {
-                    0,1 -> title=="PPSA01341"
-                    2,5 -> title=="PPSA23566"
-                    else -> title=="PPSA01341" || title=="PPSA23566"
+    @Test fun fixedUfcOptimizationsAndRetiredKeysNeverLeak() {
+        val keys = GameSettings.RETIRED_PERF_KEYS
+        val staleJson = """{"dsExact16":true,"dsProducerPrefilter":true,"ufcClean63":true,"post1010LazySrt":false,"post1010LazyDraw":false,"ufcColdMemo":true,"dsSkipHotVolume":true}"""
+        for (title in listOf("PPSA01341", "PPSA23566", "ppsa23566", "PPSA21564", "PPSA21567")) {
+            val ufc = title.equals("PPSA23566", ignoreCase = true)
+            val ds = title == "PPSA01341"
+            val stale = GameSettings.fromJson(staleJson).copy(envVars =
+                keys.map { EnvVar(it, "1") } + listOf(EnvVar("TU_DEBUG","sysmem"), EnvVar("KYTY_DS_IDLE_MIN","16")))
+            for (game in listOf(GameSettings.DEFAULT, stale)) {
+                val opts = LaunchOptions.resolve(Resolution.HD_720, false, true, game, titleId = title)
+                assertEquals(0, opts.env.count { it.key in keys })
+                if (game == stale) assertEquals(1, opts.env.count { it.key == "TU_DEBUG" && it.value == "sysmem" })
+                if (ufc || ds) assertEquals(0, opts.env.count { it.key == "KYTY_DS_IDLE_MIN" })
+                val args = LaunchArgs.forSettings("/g", title, opts, game)
+                for (key in keys) {
+                    val approved = ufc && key in setOf("KYTY_POST1010_LAZY_SRT","KYTY_POST1010_LAZY_DRAW")
+                    assertEquals(if(approved) 1 else 0, args.count { it.startsWith("$key=") })
+                    if(approved) assertEquals(1,args.count { it == "$key=1" })
                 }
-                for (j in keys.indices) assertEquals(if(i==j && allowed) 1 else 0,
-                    args.count { it == "${keys[j]}=1" })
+                if(ufc || ds) assertEquals(listOf("KYTY_DS_IDLE_MIN=64"), args.filter { it.startsWith("KYTY_DS_IDLE_MIN=") })
+                if(ds) assertEquals(listOf("KYTY_DS_SKIP_HOT_VOLUME=0"), args.filter { it.startsWith("KYTY_DS_SKIP_HOT_VOLUME=") })
             }
         }
-        assertEquals(setOf("nocrowd"), com.kytyps5.android.presets.GamePresets.selectedUfcCrowd(setOf("nocrowd", "noemitspots")))
-        assertEquals(false, GameSettings.fromJson("""{"dsNoLocalLightShadows":true}""").dsNoLocalLightShadows)
-        val local = GameSettings(dsNoLocalLightShadows = true)
-        assertEquals(local, GameSettings.fromJson(local.toJson()))
+    }
+
+    @Test fun dsFourGroupsMigrateAndRoundTripWithoutRetiredEffects() {
+        val title = "PPSA01341"
+        for (mask in 0 until 16) {
+            val shadows = mask and 1 != 0; val reflections = mask and 2 != 0
+            val details = mask and 4 != 0; val camera = mask and 8 != 0
+            val grouped = GameSettings.DEFAULT.withDsPatchGroups(shadows,reflections,details,camera).forTitle(title)
+            val saved = GameSettings.fromJson(grouped.toJson()).forTitle(title)
+            assertEquals(grouped,saved)
+            assertEquals(shadows,saved.dsNoSpotShadows)
+            assertEquals(shadows,saved.dsNoRemainingShadows)
+            assertEquals(reflections,saved.dsNoSsr)
+            assertEquals(reflections,saved.dsStaticWater)
+            assertEquals(details,saved.dsNoParticles)
+            assertEquals(details,saved.dsTessellationDistance)
+            assertEquals(camera,saved.dsCameraDown)
+            assertEquals(false,saved.dsNoLocalLightShadows || saved.dsNoWater || saved.dsSsr16 || saved.dsSkipHotVolume)
+        }
+        val old = GameSettings.fromJson("""{"post1010DsNoLocalLightShadows":true,"dsSsr16":true,"dsTessellationDistance":true,"dsCameraDown":true,"dsSkipHotVolume":true}""").forTitle(title)
+        assertEquals(GameSettings.DEFAULT.withDsPatchGroups(true,true,true,true).forTitle(title),old)
+        val legacyWater = GameSettings(dsNoWater = true).forTitle(title)
+        assertEquals(true,legacyWater.dsStaticWater && legacyWater.dsNoSsr && !legacyWater.dsNoWater)
+        val clear = old.withDsPatchGroups(false,false,false,false).forTitle(title)
+        assertEquals(GameSettings.DEFAULT.forTitle(title),clear)
     }
 
     @Test fun ufcResolutionOverrideIsExplicitAndDoesNotChangeOtherTitles() {
@@ -68,7 +83,7 @@ class LaunchArgsTest {
             "PPSA00000", null, RenderScale.HALF))
     }
 
-    @Test fun demonsPackedDefaultAndExperimentalShaderAreTitleScoped() {
+    @Test fun demonsPackedDefaultAndRetiredShaderAreTitleScoped() {
         val ds = "PPSA01341"
         val game = GameSettings(envVars = listOf(EnvVar("KYTY_PACKED_INTERP", "1"), EnvVar("KYTY_DS_SKIP_HOT_VOLUME", "1")))
         val opts = LaunchOptions.resolve(Resolution.HD_720, globalHud = false, globalTouch = true, game = game, titleId = ds)
@@ -79,7 +94,7 @@ class LaunchArgsTest {
         assertEquals(1, normal.count { it == "KYTY_DS_SKIP_HOT_VOLUME=0" })
         val selected = game.copy(dsSkipHotVolume = true, dsStaticWater = true, dsSsr16 = true, dsTessellationDistance = true)
         assertEquals(selected, GameSettings.fromJson(selected.toJson()))
-        assertEquals(1, LaunchArgs.forSettings("/g", ds, opts, selected).count { it == "KYTY_DS_SKIP_HOT_VOLUME=1" })
+        assertEquals(1, LaunchArgs.forSettings("/g", ds, opts, selected).count { it == "KYTY_DS_SKIP_HOT_VOLUME=0" })
         val ufcOptions = LaunchOptions.resolve(Resolution.HD_720, globalHud = false, globalTouch = true, game = GameSettings.DEFAULT, titleId = "PPSA23566")
         assertEquals(emptyList<EnvVar>(), ufcOptions.env)
         val ufc = LaunchArgs.forSettings("/g", "PPSA23566", ufcOptions, selected)

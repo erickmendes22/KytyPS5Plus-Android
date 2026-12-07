@@ -58,15 +58,8 @@ enum class ShadowScale(val label: String, val factor: String, val storageValue: 
  * these flags starting at argv[1]; SDL prepends argv[0] itself.
  */
 object LaunchArgs {
-    // Managed by the new patch switches, never by a stale manually saved value.
-    internal val post1010PatchKeys = setOf(
-        "KYTY_POST1010_DS16",
-        "KYTY_POST1010_DS_PREFILTER",
-        "KYTY_POST1010_UFC63",
-        "KYTY_POST1010_LAZY_SRT",
-        "KYTY_POST1010_LAZY_DRAW",
-        "KYTY_POST1010_COLD_MEMO",
-    )
+    // Retired/supervised keys are cleared on launch, including stale saved values.
+    internal val post1010PatchKeys = GameSettings.RETIRED_PERF_KEYS
     /** Intent extra carrying the Array<String> handed to the emulator by GameActivity.getArguments(). */
     const val EXTRA_GAME_ARGS = "com.kytyps5.android.extra.GAME_ARGS"
 
@@ -136,16 +129,6 @@ object LaunchArgs {
                 args += arrayOf("--env", "KYTY_DS_STRICT_FRAME=1",
                                 "--gpu-frames-in-flight", "0")
             }
-        }
-        val isDs = titleId.equals("PPSA01341", ignoreCase = true)
-        val isUfc = titleId.equals("PPSA23566", ignoreCase = true)
-        if (isDs || isUfc) {
-            if ((isDs) && perGame.dsExact16) args += arrayOf("--env", "KYTY_POST1010_DS16=1")
-            if ((isDs) && perGame.dsProducerPrefilter) args += arrayOf("--env", "KYTY_POST1010_DS_PREFILTER=1")
-            if ((isUfc) && perGame.ufcClean63) args += arrayOf("--env", "KYTY_POST1010_UFC63=1")
-            if ((isDs || isUfc) && perGame.post1010LazySrt) args += arrayOf("--env", "KYTY_POST1010_LAZY_SRT=1")
-            if ((isDs || isUfc) && perGame.post1010LazyDraw) args += arrayOf("--env", "KYTY_POST1010_LAZY_DRAW=1")
-            if ((isUfc) && perGame.ufcColdMemo) args += arrayOf("--env", "KYTY_POST1010_COLD_MEMO=1")
         }
         return args
     }
@@ -249,6 +232,10 @@ object LaunchArgs {
                     // timeline waits, descriptor work and GC. No sampler
                     // signals, per-draw logs, readbacks or GPU instrumentation.
                     "--env", "KYTY_UFC6_PERF=1",
+                    // Approved fixed CPU optimizations; no game-patch switch.
+                    "--env", "KYTY_POST1010_LAZY_SRT=1",
+                    "--env", "KYTY_POST1010_LAZY_DRAW=1",
+                    "--env", "KYTY_DS_IDLE_MIN=64",
                     // Keep continuous counters; deep per-stage timings are opt-in only.
                     "--env", "KYTY_UFC6_PURE_SRT=0",
                     "--env", "KYTY_UFC6_EXACT_SRT=1",

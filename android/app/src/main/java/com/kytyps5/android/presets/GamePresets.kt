@@ -52,32 +52,52 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
             return selected - (variants - keep)
         }
 
-        /** Normalize saved selections including the old extended-only preference. */
-        internal fun selectedUfcCrowd(ids: Set<String>): Set<String> {
-            // #927 confirmed application but no user-observed gain. Retire both
-            // effects even for saved selections, retaining the two older cuts.
-            val retained = ids - setOf("nocrowdanim", "nofgflare", "timeline", "noemitspots")
-            return if ("nocrowdanim" in ids || "nocrowdprep" in retained)
-                retained + "nocrowdprep" + "nocrowd" else retained
+        private val ufcGroups = listOf("nocrowdprep", "noreferee", "noshadowmaps", "noplanarlod")
+
+        /** Old saved members are migrated to their visible group. */
+        internal fun selectedUfcGroups(ids: Set<String>): Set<String> = buildSet {
+            if (ids.any { it in setOf("nocrowd", "nocrowdprep", "nocrowdanim") }) add("nocrowdprep")
+            if ("noreferee" in ids || "noslc" in ids) add("noreferee")
+            if ("noshadowmaps" in ids) add("noshadowmaps")
+            if ("noplanarlod" in ids) add("noplanarlod")
         }
 
-        /** The extended file already contains the four original sites. */
+        /** The extended crowd file already contains the four original sites;
+         * the two rig files remain separately byte-checked under one switch. */
         internal fun effectivePresetIds(titleId: String, ids: Set<String>): Set<String> {
             if (titleId.equals("PPSA01341", ignoreCase = true)) return ids - fixedDsPresets
             if (titleId.equals("PPSA21564", ignoreCase = true)) return ids - retiredAstroPresets
             if (!titleId.equals("PPSA23566", ignoreCase = true)) return normalizedShadowChoice(titleId, ids)
-            val selected = selectedUfcCrowd(ids)
-            return if ("nocrowdprep" in selected) selected - "nocrowd" else selected
+            val groups = selectedUfcGroups(ids)
+            return if ("noreferee" in groups) groups + "noslc" else groups
         }
 
-        internal fun activePerformancePresets(titleId: String, shipped: List<GamePreset>): List<GamePreset> =
-            shipped.asSequence()
+        internal fun launchPerformancePresets(titleId: String, shipped: List<GamePreset>): List<GamePreset> =
+            if (titleId.equals("PPSA23566", ignoreCase = true))
+                shipped.filter { it.id in ufcGroups || it.id == "noslc" }
+            else activePerformancePresets(titleId, shipped)
+
+        internal fun activePerformancePresets(titleId: String, shipped: List<GamePreset>): List<GamePreset> {
+            if (titleId.equals("PPSA23566", ignoreCase = true)) {
+                val byId = shipped.associateBy { it.id }
+                return ufcGroups.mapNotNull { id -> byId[id]?.let { preset ->
+                    when(id) {
+                        "nocrowdprep" -> preset.copy(name = "Desativar plateia",
+                            description = "Remove a plateia e reduz seu processamento.")
+                        "noreferee" -> preset.copy(name = "Desativar árbitro e personagens laterais",
+                            description = "Remove esses personagens e reduz seu processamento de animação.")
+                        "noshadowmaps" -> preset.copy(name = "Reduzir qualidade das sombras",
+                            description = "Diminui a resolução das sombras sem desligar a iluminação.")
+                        else -> preset.copy(name = "Reduzir distância de detalhes (LOD)",
+                            description = "Utiliza modelos mais simples a uma distância menor.")
+                    }
+                } }
+            }
+            return shipped.asSequence()
                 .filterNot { it.id.startsWith("res") ||
                     (titleId.equals("PPSA01341", ignoreCase = true) && it.id in fixedDsPresets) ||
                     (titleId.equals("PPSA21564", ignoreCase = true) && it.id in retiredAstroPresets) ||
-                    (titleId.equals("PPSA24156", ignoreCase = true) && it.id == "native720") ||
-                    (titleId.equals("PPSA23566", ignoreCase = true) &&
-                        it.id in setOf("nocrowdanim", "nofgflare", "timeline", "noemitspots")) }
+                    (titleId.equals("PPSA24156", ignoreCase = true) && it.id == "native720") }
                 .map { preset ->
                     if (titleId.equals("PPSA21567", ignoreCase = true) && preset.id == "perf720") {
                         preset.copy(
@@ -88,19 +108,20 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
                         )
                     } else preset
                 }.toList()
+        }
     }
 
     /** Keep the two alternative shadow sizes exclusive, including old saved choices. */
     fun isEnabled(preset: GamePreset): Boolean =
         preset.id in if (preset.titleId.equals("PPSA23566", ignoreCase = true))
-            selectedUfcCrowd(settings.enabledPresets(preset.titleId))
+            selectedUfcGroups(settings.enabledPresets(preset.titleId))
         else effectivePresetIds(preset.titleId, settings.enabledPresets(preset.titleId))
 
     /** Stores the choice for [titleId] and brings its folders in line right away. */
     fun setEnabled(titleId: String, enabledIds: Set<String>) {
         val previous = settings.enabledPresets(titleId)
         val stored = if (titleId.equals("PPSA23566", ignoreCase = true))
-            selectedUfcCrowd(enabledIds) else if (titleId.equals("PPSA01341", ignoreCase = true) ||
+            selectedUfcGroups(enabledIds) else if (titleId.equals("PPSA01341", ignoreCase = true) ||
             titleId.equals("PPSA21564", ignoreCase = true))
             effectivePresetIds(titleId, enabledIds) else normalizedShadowChoice(titleId, enabledIds, previous)
         settings.setEnabledPresets(titleId, stored)
@@ -118,7 +139,7 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
         val game = File(gamePath)
         val paramTitleId = if (game.isDirectory) GameLibrary.readEntry(game).titleId else null
         val titleId = TitleIds.resolve(paramTitleId, game) ?: return none
-        val available = available(titleId)
+        val available = launchPerformancePresets(titleId, catalog.forTitle(titleId))
         val applied = reconcile(titleId, available)?.applied?.toSet() ?: return none
         val resolved = available.filter { it.id in applied && !it.launch.isEmpty }.map { preset ->
             PresetLaunchArgs.Resolved(
@@ -152,7 +173,8 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
         return plan
     }
 
-    private fun reconcile(titleId: String, available: List<GamePreset> = this.available(titleId)): PresetInstaller.Report? =
+    private fun reconcile(titleId: String, available: List<GamePreset> =
+        launchPerformancePresets(titleId, catalog.forTitle(titleId))): PresetInstaller.Report? =
         try {
             installer.reconcile(
                 titleId,

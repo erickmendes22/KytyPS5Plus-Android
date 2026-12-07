@@ -1976,33 +1976,6 @@ bool BufferCache::TryReadExactProducer(uint64_t address,void* data,uint64_t byte
        m_scheduler.Current().IsInvalid())return false;
     const auto opcode=Common::PerfStats::CurrentPm4Opcode();
     if (ordinary_matrix_run && !DemonsSrtHot::MatrixRun(shader,opcode,address,bytes)) return false;
-    if(Common::Post1010::Ds16() && opcode==0x16u && bytes==4 && !m_exact_mirror_bda_open && DemonsSrtHot::Enabled()) {
-        if(const auto* measured=m_exact_producer_reads.FindMeasured(shader,address,bytes)) {
-            const auto record=*measured;
-            ExactSmallProducer::MappingStamp before{},after{};
-            const auto* id=m_page_table.Find(address>>PageTable::kPageBits);
-            if(record.writer<=m_scheduler.CurrentTick() &&
-               LibKernel::Memory::GetShaderResourceMappingStamp(before.backing,before.virtual_mapping) &&
-               before.backing==record.backing && before.virtual_mapping==record.mapping &&
-               id && *id && !IsBufferInvalid(*id) && m_slot_buffers[*id].IsInBounds(address,bytes) &&
-               LibKernel::Memory::IsMappedRange(address,bytes) &&
-               !HasPendingBackingPublication(address,bytes) &&
-               !m_scheduler.HasOutstandingPriorityBackingWrite(address,bytes) &&
-               !IsRegionCpuModified(address,bytes) && IsRegionGpuModified(address,bytes) &&
-               !m_texture_cache.HasCachedImageOverlap(address,bytes) &&
-               HasExactProducerWriter(address,bytes,record.writer) &&
-               LibKernel::Memory::GetShaderResourceMappingStamp(after.backing,after.virtual_mapping) &&
-               before==after) {
-                std::memcpy(data,&record.value,4);
-                static thread_local uint64_t hits=0;
-                const auto n=++hits;
-                if(n<=16 || (n&255u)==0)Log::WriteToConsoleAndLog(fmt::format(
-                    "[DS_MEASURED_PRODUCER_READ] count={} shader={:016x} address=0x{:x} writer={} value={:08x}\n",
-                    n,shader,address,record.writer,record.value));
-                return true;
-            }
-        }
-    }
     if(const auto* exact=ExactProducerMirrorBytes(address,bytes)) {
         std::memcpy(data,exact,bytes);
         return true;
@@ -2353,8 +2326,6 @@ bool BufferCache::TryReadMeasuredIndirectSrt(uint64_t address, void* data, uint6
     if(wait_ns>=1000000 && (opcode==0x16u || indirect_record)) {
         const auto candidate=MeasuredIndirectRead::candidates.Find(address,bytes,writer);
         MeasuredIndirectRead::candidates.Watch(candidate.shader);
-        if(Common::Post1010::Ds16() && opcode==0x16u && bytes==4)
-            MeasuredProducerWords::live.Observe(shader,address,candidate.shader,candidate.address,candidate.bytes);
         static thread_local std::array<uint64_t,MeasuredIndirectRead::TargetCount+1> slow{};
         const auto event=++slow[target];
         if(event<=16 || (event&(event-1))==0)Log::WriteToConsoleAndLog(fmt::format(

@@ -254,6 +254,37 @@ class DemonsSoulsDisplayModeTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun groupedMenuKeepsWaterSurfaceAndIndependentShadowReflectionSettings() {
+        val root = Files.createTempDirectory("ds-grouped-patches").toFile()
+        try {
+            productionFixture(root)
+            val misc = File(root, "misc").apply { mkdirs() }
+            val config = File(misc, "renderconfig_ps5_perf.txt")
+            val original = "+r_waterEnableGeo = true\n+r_ssrMethod = 1\n+r_ssrMaxIterations = 128\n+GIEnableSky = true\n+fog_enable = true\n+r_tessellationFadeOutStart = 100\n"
+            config.writeText(original)
+            assertTrue(DemonsSoulsDisplayMode.configureGamePatches(root,false,shadows=true,water=true,ssr16=true).ok)
+            for(mask in (0 until 16).reversed()) {
+                val perf=mask and 1 != 0; val shadows=mask and 2 != 0
+                val reflections=mask and 4 != 0; val details=mask and 8 != 0
+                val r=DemonsSoulsDisplayMode.configureGroupedGamePatches(root,perf,
+                    shadows=shadows,reflectionsWater=reflections,details=details)
+                assertTrue(r.message,r.ok)
+                val text=config.readText()
+                assertEquals(shadows,text.contains("+r_enableSpotShadows = false"))
+                assertEquals(shadows,text.contains("+r_enableAmbientShadowingLocalLightSource = false"))
+                assertEquals(reflections,text.contains("+r_waterEnableSim = false"))
+                assertEquals(reflections,text.contains("+r_ssrMethod = 0"))
+                assertEquals(details,text.contains("+showParticle = false"))
+                assertTrue(text.contains("+r_tessellationFadeOutStart = "+if(details) "60" else "100"))
+                assertTrue(text.contains("+r_waterEnableGeo = true") && text.contains("+r_ssrMaxIterations = 128"))
+                assertTrue(text.contains("+GIEnableSky = true") && text.contains("+fog_enable = true"))
+                assertFalse(DemonsSoulsDisplayMode.configureGroupedGamePatches(root,perf,
+                    shadows=shadows,reflectionsWater=reflections,details=details).changed)
+            }
+            assertEquals(original,config.readText())
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun existingLowerSsrLimitNeverIncreasesAndUnknownEditsAreRefused() {
         val root = Files.createTempDirectory("ds-ssr-cap").toFile()
         try {

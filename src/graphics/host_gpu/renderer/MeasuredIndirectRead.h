@@ -3,7 +3,6 @@
 #include <array>
 #include <cstddef>
 #include <span>
-#include "MeasuredProducerWords.h"
 
 namespace Libs::Graphics::MeasuredIndirectRead {
 inline constexpr uint32_t TargetCount = 9;
@@ -64,7 +63,6 @@ constexpr bool RecordSpan(uint32_t opcode,uint64_t address,uint64_t bytes) {
     return opcode==0x38u && address && !(address&3u) && bytes==20 &&
            address<=UINT64_MAX-bytes && bytes<=4096u-(address&4095u);
 }
-
 template<class Probe,class Wait,class Read>
 bool ClosedRecord(uint64_t writer,uint64_t known,uint64_t current,
                   std::span<uint32_t,5> output,Probe&& probe,Wait&& wait,Read&& read) {
@@ -91,8 +89,7 @@ public:
         return a<0x21de10000ull && 0x21de00000ull<a+n;
     }
     void Remember(uint64_t address,uint64_t bytes,uint64_t tick,uint64_t shader) {
-        if (!tick || !shader || (!Relevant(address,bytes) &&
-            !(Common::Post1010::Ds16() && shader==MeasuredProducerWords::Producer && MeasuredProducerWords::CandidateSize(bytes) && address<=UINT64_MAX-bytes)))return;
+        if (!tick || !shader || !Relevant(address,bytes))return;
         entries[next++%entries.size()]={address,bytes,tick,shader};
     }
     Candidate Find(uint64_t address,uint64_t bytes,uint64_t tick) const {

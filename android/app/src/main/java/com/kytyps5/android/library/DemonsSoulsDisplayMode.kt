@@ -109,8 +109,9 @@ object DemonsSoulsDisplayMode {
                                   staticWater: Boolean = false, ssr16: Boolean = false,
                                   tessellationDistance: Boolean = false,
                                   noSsr: Boolean = false, noRemainingShadows: Boolean = false,
-                                  includeResidualAmbient: Boolean = true): List<Control> =
-        (if (shadows) productionShadows.map {
+                                  includeResidualAmbient: Boolean = true,
+                                  coupleShadowSsr: Boolean = true): List<Control> =
+        (if (shadows) productionShadows.filter { coupleShadowSsr || ssr16 || it.key != "r_ssrMaxIterations" }.map {
             if (ssr16 && it.key == "r_ssrMaxIterations") it.copy(cap = 16.0) else it
         } else if (ssr16) listOf(productionShadows.last().copy(cap = 16.0)) else emptyList()) +
         (if (particles) particleCuts else emptyList()) +
@@ -175,7 +176,17 @@ object DemonsSoulsDisplayMode {
             applyControl(config, control)
         }
 
+    private fun groupedControls(shadows: Boolean, reflectionsWater: Boolean, details: Boolean): List<Control> =
+        gamePatchControls(shadows, details, false, staticWater = reflectionsWater,
+            tessellationDistance = details, noSsr = reflectionsWater,
+            noRemainingShadows = shadows, coupleShadowSsr = false)
+
     private fun knownConfig(original: String, actual: String): Boolean {
+        for (mask in 0 until 16) {
+            val selected = groupedControls(mask and 2 != 0, mask and 4 != 0, mask and 8 != 0)
+            if (runCatching { profileConfig(original, mask and 1 != 0, selected) }.getOrNull() == actual)
+                return true
+        }
         // Exact recognition of the current profile (including the new native gates)
         // before testing old layouts: order is significant for appended keys.
         for (mask in 0 until 512) {
@@ -231,7 +242,15 @@ object DemonsSoulsDisplayMode {
         }
     }
 
-    /** Production entrypoint: reversible render-config patches; camera is memory-only. */
+    /** Four visible groups; camera is memory-only. Shadows do not
+     * change SSR iterations, and the water surface remains enabled. */
+    fun configureGroupedGamePatches(gameDir: File, enabled: Boolean, requirePerfFiles: Boolean = false,
+                                    shadows: Boolean = false, reflectionsWater: Boolean = false,
+                                    details: Boolean = false): Result =
+        configureControls(gameDir, enabled, requirePerfFiles, groupedControls(shadows, reflectionsWater, details),
+            "shadowsOff=$shadows reflectionsWater=$reflectionsWater details=$details")
+
+    /** Historical independent switches, retained for migration/regression. */
     fun configureGamePatches(gameDir: File, enabled: Boolean, requirePerfFiles: Boolean = false,
                              shadows: Boolean = false, particles: Boolean = false,
                              water: Boolean = false, staticWater: Boolean = false,
