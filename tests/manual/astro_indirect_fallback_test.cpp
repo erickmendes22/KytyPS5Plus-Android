@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/renderer/astroIndirectFallback.h"
 #include "graphics/host_gpu/renderer/astroGraphicsReadiness.h"
+#include "graphics/host_gpu/renderer/image/astroImageSync.h"
 #include "loader/astroPatchIdentity.h"
 #include <algorithm>
 #include <cassert>
@@ -100,6 +101,33 @@ void TestGraphicsReadiness() {
     }
     std::printf("Astro readiness policy: %u assertions passed\n",cases);
 }
+void TestAstroImageSync() {
+    using namespace Libs::Graphics::AstroImageSync;
+    struct Scope { uint64_t pl_stage, access_mask; unsigned layout; };
+    unsigned cases=0;
+    // Different layers can have fragment reads, compute writes, or transfer
+    // access. The aggregate is only the last layer's state.
+    for (unsigned a=0;a<8;++a) for(unsigned b=0;b<8;++b) for(unsigned c=0;c<8;++c) {
+        const Scope aggregate{1ull<<a,1ull<<((a+1)%8),1};
+        const std::array<Scope,2> layers{{{1ull<<b,1ull<<((b+2)%8),2},{1ull<<c,1ull<<((c+3)%8),3}}};
+        const auto result=OverwriteScope(aggregate,layers);
+        uint64_t stages=0, accesses=0;
+        for(unsigned bit=0;bit<8;++bit) {
+            const uint64_t flag=1ull<<bit;
+            if ((aggregate.pl_stage&flag)||(layers[0].pl_stage&flag)||(layers[1].pl_stage&flag)) stages+=flag;
+            if ((aggregate.access_mask&flag)||(layers[0].access_mask&flag)||(layers[1].access_mask&flag)) accesses+=flag;
+        }
+        assert(result.pl_stage==stages && result.access_mask==accesses && result.layout==aggregate.layout);
+        assert(UnbarrieredStages(UnbarrieredStages(aggregate.pl_stage,layers[0].pl_stage),layers[1].pl_stage)==stages);
+        ++cases;
+    }
+    const Scope last{4,8,1}; const std::array<Scope,2> readers{{{1,2,2},{2,4,3}}};
+    const auto required=OverwriteScope(last,readers);
+    assert(last.pl_stage!=required.pl_stage && last.access_mask!=required.access_mask);
+    const auto fresh=OverwriteScope(last,std::array<Scope,0>{});
+    assert(fresh.pl_stage==last.pl_stage && fresh.access_mask==last.access_mask);
+    std::printf("Astro alternate image synchronization: %u scope cases and two controls passed\n",cases);
+}
 void TestPatchIdentity() {
     using Loader::AstroPatchIdentity::Fingerprint;
     struct Write { uint64_t source_address, target_address; std::vector<uint8_t> off,on; };
@@ -120,6 +148,7 @@ void TestPatchIdentity() {
 
 int main() {
     TestGraphicsReadiness();
+    TestAstroImageSync();
     TestPatchIdentity();
     TestRetiredHostPlanRoots();
     using namespace Libs::Graphics::AstroIndirect;

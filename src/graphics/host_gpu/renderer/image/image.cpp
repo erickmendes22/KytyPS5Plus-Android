@@ -11,6 +11,7 @@
 #include "common/emulatorConfig.h"
 #include "graphics/host_gpu/renderer/image/imageFormatList.h"
 #include "graphics/host_gpu/renderer/image/zeroNewImagePolicy.h"
+#include "graphics/host_gpu/renderer/image/astroImageSync.h"
 #include "graphics/host_gpu/renderer/image/imageView.h"
 #include "graphics/host_gpu/renderer/image/renderScale.h"
 #include "graphics/host_gpu/renderer/image/tiler.h"
@@ -34,6 +35,19 @@
 namespace Libs::Graphics {
 
 namespace {
+
+[[nodiscard]] bool AstroImageSyncEnabled() {
+#if defined(__ANDROID__)
+    static const bool enabled = [] {
+        std::string title;
+        return Loader::SystemContentParamSfoGetString("TITLE_ID", &title) &&
+               title == "PPSA21564";
+    }();
+    return enabled;
+#else
+    return false;
+#endif
+}
 
 // Optional Capy-style shadow-map scaling. Only square single-mip, single-sample depth
 // render targets are eligible; never scale presentation images, color targets or compressed
@@ -237,6 +251,8 @@ Image::Barriers Image::GetBarriers(vk::ImageLayout                      destinat
 	    range && (range->base_level != 0 || range->level_count != info.resources.levels ||
 	              range->base_layer != 0 || range->layer_count != info.resources.layers);
 	const bool has_subresource_states = !subresource_states.empty();
+	const bool astro_scope = AstroImageSyncEnabled();
+	auto final_stage = destination_stage;
 
 	Barriers barriers;
 	if (partial || has_subresource_states) {
@@ -278,6 +294,12 @@ Image::Barriers Image::GetBarriers(vk::ImageLayout                      destinat
 					barrier.subresourceRange.layerCount     = 1;
 					barriers.push_back(barrier);
 					subresource_state = {destination_stage, destination_access, destination_layout};
+				} else if (astro_scope) {
+					// Skipping a read/read barrier must not forget the earlier reader
+					// when this subresource is later overwritten or the states collapse.
+					subresource_state.pl_stage = AstroImageSync::UnbarrieredStages(
+					    subresource_state.pl_stage, destination_stage);
+					final_stage |= subresource_state.pl_stage;
 				}
 			}
 		}
@@ -292,6 +314,8 @@ Image::Barriers Image::GetBarriers(vk::ImageLayout                      destinat
 		const bool     repeated_write = static_cast<bool>(state.access_mask & write_access);
 		if (state.layout == destination_layout && state.access_mask == destination_access &&
 		    !repeated_write) {
+			if (astro_scope) state.pl_stage = AstroImageSync::UnbarrieredStages(
+			    state.pl_stage, destination_stage);
 			return {};
 		}
 
@@ -313,7 +337,7 @@ Image::Barriers Image::GetBarriers(vk::ImageLayout                      destinat
 		barriers.push_back(barrier);
 	}
 
-	state = {destination_stage, destination_access, destination_layout};
+	state = {final_stage, destination_access, destination_layout};
 	return barriers;
 }
 
@@ -1160,8 +1184,29 @@ void Image::SetScaled(bool want_scaled, bool preserve) {
 		        command);
 		auto&                   target = m_alternate_backing;
 		vk::ImageMemoryBarrier2 acquire {};
-		acquire.srcStageMask        = target.state.pl_stage;
-		acquire.srcAccessMask       = target.state.access_mask;
+		const bool astro_scope = AstroImageSyncEnabled();
+		const auto scope = astro_scope
+		    ? AstroImageSync::OverwriteScope(target.state, target.subresource_states)
+		    : target.state;
+		acquire.srcStageMask        = scope.pl_stage;
+		acquire.srcAccessMask       = scope.access_mask;
+		if (astro_scope) {
+			static std::atomic_uint32_t observed{0}, expanded{0};
+			const auto n = observed.fetch_add(1, std::memory_order_relaxed) + 1;
+			const bool changed = scope.pl_stage != target.state.pl_stage ||
+			                     scope.access_mask != target.state.access_mask;
+			const auto m = changed ? expanded.fetch_add(1, std::memory_order_relaxed) + 1 : 0;
+			if (n <= 16 || (changed && (m <= 16 || (m & (m - 1u)) == 0u))) {
+				Log::WriteToConsoleAndLog(fmt::format(
+				    "[ASTRO_IMAGE_SCALE_SYNC] swap={} expanded={} address=0x{:x} layers={} states={} tick={} old_stage=0x{:x} stage=0x{:x} old_access=0x{:x} access=0x{:x}\n",
+				    n, m, info.data.address, target.layers, target.subresource_states.size(),
+				    m_scheduler.CurrentTick(),
+				    static_cast<VkPipelineStageFlags2>(target.state.pl_stage),
+				    static_cast<VkPipelineStageFlags2>(scope.pl_stage),
+				    static_cast<VkAccessFlags2>(target.state.access_mask),
+				    static_cast<VkAccessFlags2>(scope.access_mask)));
+			}
+		}
 		acquire.dstStageMask        = vk::PipelineStageFlagBits2::eBlit;
 		acquire.dstAccessMask       = vk::AccessFlagBits2::eTransferWrite;
 		// The old contents are overwritten in full.
