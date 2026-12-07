@@ -24,7 +24,7 @@ assert hashlib.sha256(cap.read_bytes()).hexdigest() == '44ec48420265eeaa0ca81859
 patch = json.loads((assets / 'astro_output_hd/launch/astro_output_hd.json').read_text())
 assert (patch['id'],patch['version'],patch['process']) == ('PPSA21564','01.007.000','eboot.bin')
 assert len(patch['mods']) == 1 and patch['mods'][0]['enabled']
-assert len(patch['mods'][0]['memory']) == 1
+assert len(patch['mods'][0]['memory']) == 3
 write = patch['mods'][0]['memory'][0]
 assert int(write['offset'],16) == 0x2b2acb
 before,after = (bytes.fromhex(write[k]) for k in ('off','on'))

@@ -87,8 +87,14 @@ class AstroIndependentLightingPresetsTest {
         assertEquals(1, hd.length())
         assertTrue(hd.getJSONObject(0).getBoolean("enabled"))
         val hdWrites = hd.getJSONObject(0).getJSONArray("memory")
-        assertEquals(1, hdWrites.length())
+        assertEquals(3, hdWrites.length())
         val hdWrite = hdWrites.getJSONObject(0)
+        assertEquals("0xc51bf6", hdWrites.getJSONObject(1).getString("offset"))
+        assertEquals("b9000f000041b870080000", hdWrites.getJSONObject(1).getString("off"))
+        assertEquals("b98007000041b838040000", hdWrites.getJSONObject(1).getString("on"))
+        assertEquals("0xc51f4a", hdWrites.getJSONObject(2).getString("offset"))
+        assertEquals("41b8000f000041b970080000", hdWrites.getJSONObject(2).getString("off"))
+        assertEquals("41b88007000041b938040000", hdWrites.getJSONObject(2).getString("on"))
         assertEquals("0x2b2acb", hdWrite.getString("offset"))
         assertEquals("48b8000f000070080000", hdWrite.getString("off"))
         assertEquals("48b88007000038040000", hdWrite.getString("on"))
@@ -130,7 +136,7 @@ class AstroIndependentLightingPresetsTest {
             val optimized = JSONObject(combiner.combine("PPSA21564",
                 listOf(cap, output, nonTiled, gi).map { it to patchFile(it) }).readText()).getJSONArray("mods")
             assertEquals(5, optimized.length())
-            assertEquals(32, (0 until optimized.length()).sumOf {
+            assertEquals(34, (0 until optimized.length()).sumOf {
                 optimized.getJSONObject(it).getJSONArray("memory").length()
             })
         } finally {
