@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/renderer/astroIndirectFallback.h"
 #include "graphics/host_gpu/renderer/astroGraphicsReadiness.h"
+#include "graphics/host_gpu/renderer/pipeline/astroFanValidation.h"
 #include "graphics/host_gpu/renderer/image/astroImageSync.h"
 #include "loader/astroPatchIdentity.h"
 #include <algorithm>
@@ -128,6 +129,46 @@ void TestAstroImageSync() {
     assert(fresh.pl_stage==last.pl_stage && fresh.access_mask==last.access_mask);
     std::printf("Astro alternate image synchronization: %u scope cases and two controls passed\n",cases);
 }
+void TestAstroFanValidation() {
+    using namespace Libs::Graphics::AstroFanValidation;
+    struct Job {std::vector<uint32_t> user_data; uint64_t shader_base; bool (*mapped)(uint64_t,uint64_t); uint64_t indirect_args_address; bool has_workgroup_counts; std::array<uint32_t,3> workgroup_counts;};
+    struct Runtime {std::span<const uint32_t> user_data; uint64_t shader_base; bool (*mapped)(uint64_t,uint64_t); uint64_t indirect_args_address; std::span<const uint32_t> workgroup_counts;};
+    struct Snapshot {std::vector<uint32_t> buffers,images,samplers,flattened_srt,user_data,specialization_reads,bindless_heaps; uint32_t uniform_fill=0; std::shared_ptr<int> native_srt; struct Gate{uint64_t address=0;std::array<uint32_t,4> expected{};} write_descriptor_gate;};
+    const auto map1=+[](uint64_t,uint64_t){return true;};
+    const auto map2=+[](uint64_t,uint64_t){return false;};
+    Job job{{1,2,3},0x1000,map1,0x2000,true,{2,3,4}};
+    unsigned checks=0;
+    for(unsigned mask=0;mask<64;++mask){
+        auto words=job.user_data;auto groups=job.workgroup_counts;
+        if(mask&1)words[2]^=1;if(mask&2)groups[1]^=1;
+        Runtime r{words,job.shader_base+(mask&4?4:0),mask&8?map2:map1,job.indirect_args_address+(mask&16?4:0),mask&32?std::span<const uint32_t>{}:std::span<const uint32_t>{groups}};
+        assert(SameInputs(job,r)==(mask==0));++checks;
+    }
+    job.has_workgroup_counts=false;
+    Runtime graphics{job.user_data,job.shader_base,map1,job.indirect_args_address,{}};
+    assert(SameInputs(job,graphics));++checks;
+    graphics.workgroup_counts=job.workgroup_counts;
+    assert(!SameInputs(job,graphics));++checks;
+    Snapshot a;a.native_srt=std::make_shared<int>(7);
+    for(uint32_t mask=0;mask<2048;++mask) {
+        Snapshot b=a;int spec=0;
+        if(mask&Buffers)b.buffers.push_back(1);
+        if(mask&Images)b.images.push_back(1);
+        if(mask&Samplers)b.samplers.push_back(1);
+        if(mask&Flat)b.flattened_srt.push_back(1);
+        if(mask&User)b.user_data.push_back(1);
+        if(mask&Reads)b.specialization_reads.push_back(1);
+        if(mask&Fill)b.uniform_fill=1;
+        if(mask&Specialization)spec=1;
+        if(mask&Bindless)b.bindless_heaps.push_back(1);
+        if(mask&Native)b.native_srt=std::make_shared<int>(7);
+        if(mask&WriteGate)b.write_descriptor_gate.expected[2]=1;
+        assert(Differences(a,0,b,spec)==mask);++checks;
+    }
+    Snapshot b=a;b.write_descriptor_gate.address=0x1000;
+    assert(Differences(a,0,b,0)==WriteGate);++checks;
+    std::printf("Astro fan exact input/output comparison: %u checks passed\n",checks);
+}
 void TestPatchIdentity() {
     using Loader::AstroPatchIdentity::Fingerprint;
     struct Write { uint64_t source_address, target_address; std::vector<uint8_t> off,on; };
@@ -149,6 +190,7 @@ void TestPatchIdentity() {
 int main() {
     TestGraphicsReadiness();
     TestAstroImageSync();
+    TestAstroFanValidation();
     TestPatchIdentity();
     TestRetiredHostPlanRoots();
     using namespace Libs::Graphics::AstroIndirect;

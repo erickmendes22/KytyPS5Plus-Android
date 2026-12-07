@@ -58,6 +58,7 @@
 #include "graphics/host_gpu/renderer/pipeline/shaderDump.h"
 #include "graphics/host_gpu/renderer/demonsPrelightTrace.h"
 #include "graphics/host_gpu/renderer/pipeline/walkFan.h"
+#include "graphics/host_gpu/renderer/pipeline/astroFanValidation.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/presentation/window/vulkanDriver.h"
@@ -179,6 +180,16 @@ void PipelineCacheLog(fmt::format_string<Args...> format, Args&&... args) {
 	auto message = fmt::format(format, std::forward<Args>(args)...);
 	message += '\n';
 	Log::WriteToConsoleAndLog(message);
+}
+
+// Only called for an actual recorder-side fan request, after title loading.
+bool AstroFanValidationEnabled() {
+#if defined(__ANDROID__)
+    static const bool enabled = PipelineCacheTitleId() == "PPSA21564";
+    return enabled;
+#else
+    return false;
+#endif
 }
 
 // The SRT materializer may be used before the SFO is ready. Do not cache a
@@ -1582,6 +1593,7 @@ struct PipelineCache::ProgramCache {
 			    !ShaderDump::DsLightingCapture() && !DemonsPrelightTrace::Enabled();
 		}
 		bool source_changed = false;
+		const bool astro_fan = WalkFan::t_prewalk != nullptr && AstroFanValidationEnabled();
 		// KYTY_GPU_FAN: the front's walk job for this request (the recorder takes one per request,
 		// in the front's order).
 		std::shared_ptr<WalkFan::WalkJob> prewalk;
@@ -1608,13 +1620,13 @@ struct PipelineCache::ProgramCache {
 				source_changed = cached.RefreshCallSource(runtime);
 				if (!source_changed) permutation = cached.FindPermutation<true>(runtime, push_data_cursor);
 			} else if (auto* list = WalkFan::t_prewalk;
-			           list != nullptr && prewalk_reason == WalkFan::Outcome::Rerequest &&
+			           !astro_fan && list != nullptr && prewalk_reason == WalkFan::Outcome::Rerequest &&
 			           list->Walked(&cached)) {
 				// KYTY_GPU_FAN: the same draw's re-request of an entry it already materialized.
 				WalkFan::Count(WalkFan::Outcome::Reused);
 				permutation = cached.MatchPermutation<false>(push_data_cursor);
 			} else {
-				if (prewalk && TakePrewalk(cached, *prewalk, runtime)) {
+				if (prewalk && TakePrewalk(cached, *prewalk, runtime, astro_fan, params.hash)) {
 					permutation = cached.MatchPermutation<false>(push_data_cursor);
 				} else {
 					permutation = cached.FindPermutation<false>(runtime, push_data_cursor);
@@ -1913,7 +1925,25 @@ struct PipelineCache::ProgramCache {
 	// KYTY_GPU_FAN recorder: waits for (or runs) the front's walk of this request and, when the
 	// pickup rule accepts it, moves its result into the entry. False: walk here as before.
 	bool TakePrewalk(SourceEntry& entry, WalkFan::WalkJob& job,
-	                 const ShaderRecompiler::IR::SrtRuntime& runtime) {
+	                 const ShaderRecompiler::IR::SrtRuntime& runtime,
+	                 bool astro, uint64_t shader_hash) {
+        if (astro && !AstroFanValidation::SameInputs(job, runtime)) {
+            static thread_local uint64_t input_refused=0;
+            const auto n=++input_refused;
+            if(n<=16 || (n&(n-1))==0) {
+                std::string words;
+                for (size_t i=0;i<job.user_data.size();++i)
+                    words+=fmt::format(" {:08x}",job.user_data[i]);
+                std::string actual;
+                for(auto value:runtime.user_data) actual+=fmt::format(" {:08x}",value);
+                PipelineCacheLog("[ASTRO_FAN_INPUT] refusal={} shader={:016x} stage={} worker_base=0x{:x} serial_base=0x{:x} worker_indirect=0x{:x} serial_indirect=0x{:x} worker_sgprs=[{}] serial_sgprs=[{}] worker_groups={}/{}/{} serial_groups_count={}",
+                    n,shader_hash,job.stage,job.shader_base,runtime.shader_base,
+                    job.indirect_args_address,runtime.indirect_args_address,words,actual,
+                    job.workgroup_counts[0],job.workgroup_counts[1],job.workgroup_counts[2],runtime.workgroup_counts.size());
+            }
+            WalkFan::Count(WalkFan::Outcome::Mismatch);
+            return false;
+        }
 		const auto& context = *WalkFan::Context();
 		bool        taken   = false;
 		{
@@ -1930,6 +1960,64 @@ struct PipelineCache::ProgramCache {
 		if (outcome != WalkFan::Outcome::Accepted) {
 			return false;
 		}
+        if (astro) {
+            // The worker reads a fault-free backing alias before this invocation.
+            // A GPU-write journal alone is not a byte-for-byte authority proof.
+            // Materialize on the recorder with the actual invocation's runtime;
+            // never publish a speculative result if the reference is unavailable.
+            ShaderRecompiler::IR::ResourceSnapshot reference;
+            ShaderRecompiler::IR::ResourceSpecialization reference_spec;
+            const bool walked=ShaderRecompiler::IR::MaterializeResources(
+                entry.resource_plan,runtime,reference,reference_spec);
+            static thread_local uint64_t checked=0,matched=0,diverged=0,unavailable=0;
+            const auto n=++checked;
+            if(!walked) {
+                const auto missing=++unavailable;
+                if(missing<=16 || (missing&(missing-1))==0)
+                    PipelineCacheLog("[ASTRO_FAN_REFERENCE] unavailable={} checked={} shader={:016x} stage={} generation={}",missing,n,shader_hash,job.stage,job.view_generation);
+                return false;
+            }
+            const auto mask=AstroFanValidation::Differences(
+                job.resources,job.specialization,reference,reference_spec);
+            if(mask) {
+                const auto mismatches=++diverged;
+                WalkFan::CountShadowMismatch();
+                if(mismatches<=32 || (mismatches&(mismatches-1))==0) {
+                    std::string detail;
+                    const auto descriptor_diff=[&](const char* kind,const auto& a,const auto& b) {
+                        if(a==b)return;
+                        size_t i=0;
+                        while(i<a.size()&&i<b.size()&&a[i]==b[i])++i;
+                        detail+=fmt::format(" {}[{}] counts={}/{}",kind,i,a.size(),b.size());
+                        if(i<a.size()) {
+                            detail+=fmt::format(" worker_count={}",a[i].dword_count);
+                            for(auto v:a[i].dwords)detail+=fmt::format(" {:08x}",v);
+                        }
+                        if(i<b.size()) {
+                            detail+=fmt::format(" serial_count={}",b[i].dword_count);
+                            for(auto v:b[i].dwords)detail+=fmt::format(" {:08x}",v);
+                        }
+                    };
+                    descriptor_diff("image",job.resources.images,reference.images);
+                    descriptor_diff("buffer",job.resources.buffers,reference.buffers);
+                    descriptor_diff("sampler",job.resources.samplers,reference.samplers);
+                    const auto& a=job.resources.flattened_srt;
+                    const auto& b=reference.flattened_srt;
+                    if(a!=b) {
+                        size_t i=0;
+                        while(i<a.size()&&i<b.size()&&a[i]==b[i])++i;
+                        detail+=fmt::format(" flat[{}] counts={}/{} worker=0x{:08x} serial=0x{:08x}",i,a.size(),b.size(),i<a.size()?a[i]:0u,i<b.size()?b[i]:0u);
+                    }
+                    PipelineCacheLog("[ASTRO_FAN_DIVERGENCE] count={} checked={} shader={:016x} stage={} generation={} mask=0x{:x} shader_base=0x{:x}{}",mismatches,n,shader_hash,job.stage,job.view_generation,mask,runtime.shader_base,detail);
+                }
+            } else ++matched;
+            if(n<=8 || (n&(n-1))==0)
+                PipelineCacheLog("[ASTRO_FAN_REFERENCE] checked={} match={} divergence={} unavailable={} shader={:016x} stage={} generation={} serial_published=1",n,matched,diverged,unavailable,shader_hash,job.stage,job.view_generation);
+            entry.memo.InvalidateOutput();
+            std::swap(entry.resources,reference);
+            std::swap(entry.specialization,reference_spec);
+            return true;
+        }
 		entry.memo.InvalidateOutput();
 		std::swap(entry.resources, job.resources);
 		std::swap(entry.specialization, job.specialization);
