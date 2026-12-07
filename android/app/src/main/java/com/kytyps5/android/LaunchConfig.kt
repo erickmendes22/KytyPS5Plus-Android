@@ -22,22 +22,28 @@ enum class Resolution(
 
 /**
  * Internal render scale: frame-sized render targets are allocated at this fraction of their guest
- * size (the output resolution stays as chosen). Passed as --render-scale; omitted at native.
+ * size (the output resolution stays as chosen). Labels refer to 1920x1080 guest targets,
+ * not an absolute resolution override for every guest image or game. Passed as --render-scale;
+ * omitted at native.
  */
 enum class RenderScale(
     val label: String,
     val factor: String,
     val storageValue: String,
 ) {
-    NATIVE(label = "Native", factor = "1.0", storageValue = "1.0"),
-    THREE_QUARTER(label = "75%", factor = "0.75", storageValue = "0.75"),
-    HALF(label = "50%", factor = "0.5", storageValue = "0.5"),
-    THIRD(label = "33%", factor = "0.33333334", storageValue = "0.33333334"),
-    QUARTER(label = "25%", factor = "0.25", storageValue = "0.25");
+    NATIVE(label = "Nativo (1080p)", factor = "1.0", storageValue = "1.0"),
+    TWO_THIRDS(label = "720p", factor = "0.6666667", storageValue = "0.6666667"),
+    HALF(label = "540p", factor = "0.5", storageValue = "0.5"),
+    THIRD(label = "360p", factor = "0.33333334", storageValue = "0.33333334"),
+    QUARTER(label = "270p", factor = "0.25", storageValue = "0.25");
 
     companion object {
-        fun fromStorage(value: String?): RenderScale =
-            entries.firstOrNull { it.storageValue == value } ?: NATIVE
+        // Old 75% (810p at a 1080p reference) becomes the new 720p choice.
+        // A missing/unknown per-game override must remain unset (inherit).
+        fun fromStorageOrNull(value: String?): RenderScale? =
+            if (value == "0.75") TWO_THIRDS else entries.firstOrNull { it.storageValue == value }
+
+        fun fromStorage(value: String?): RenderScale = fromStorageOrNull(value) ?: NATIVE
     }
 }
 

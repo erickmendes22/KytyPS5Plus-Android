@@ -139,8 +139,9 @@ class GameSettingsDialog(
             } else {
                 addView(label("Resolução de saída",bold=true))
                 addView(resolution)
-                addView(label("Escala interna (Vulkan)",bold=true))
+                addView(label("Resolução interna (Vulkan)",bold=true))
                 addView(renderScale)
+                addView(label("Referência: 1080p nativo. Outros alvos são escalados proporcionalmente; a saída não muda.",secondary=true))
             }
             if(!isDs) {
                 addView(label("Escala das sombras",bold=true))

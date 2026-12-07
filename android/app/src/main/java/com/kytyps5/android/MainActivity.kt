@@ -246,8 +246,8 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             addView(dashboardPanel("VÍDEO", "Resolução de saída e escala de renderização.",
                 label("Resolução de saída", bold = true), resolutionGroup,
-                label("Escala interna (Vulkan, sem patch por jogo)", bold = true), renderScaleGroup,
-                label("Em jogos que renderizam a 4K: 33% ≈ 720p, 25% ≈ 540p. A resolução de saída não muda.", sizeSp = 11f, secondary = true),
+                label("Resolução interna (Vulkan)", bold = true), renderScaleGroup,
+                label("Referência: 1080p nativo. Em jogos com outra resolução interna, os valores são proporcionais. A saída não muda.", sizeSp = 11f, secondary = true),
                 label("Sombras: acompanhar escala interna (experimental)", bold = true), shadowScaleGroup,
             ))
             addView(dashboardPanel("APRESENTAÇÃO", "Ampliação e efeitos da imagem final.",
@@ -435,7 +435,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildRenderScaleGroup(): RadioGroup {
-        val group = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val group = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
         RenderScale.entries.forEach { scale ->
             group.addView(
                 RadioButton(this).apply {

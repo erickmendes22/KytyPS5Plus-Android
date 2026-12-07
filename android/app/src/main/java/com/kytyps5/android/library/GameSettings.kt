@@ -257,7 +257,7 @@ data class GameSettings(
                     hud = obj.optionalBoolean("hud"),
                     hudMode = HudMode.entries.firstOrNull { it.storageValue == obj.stringOr("hudMode") },
                     touchControls = obj.optionalBoolean("touchControls"),
-                    renderScale = RenderScale.entries.firstOrNull { it.storageValue == obj.stringOr("renderScale") },
+                    renderScale = RenderScale.fromStorageOrNull(obj.stringOr("renderScale")),
                     shadowScale = ShadowScale.entries.firstOrNull { it.storageValue == obj.stringOr("shadowScale") }
                         ?: if (obj.stringOr("shadowScale") == "0.5") ShadowScale.MATCH_RENDER else null,
                     gpuTurbo = obj.optionalBoolean("gpuTurbo"),

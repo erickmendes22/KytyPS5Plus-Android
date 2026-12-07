@@ -169,7 +169,7 @@ class LaunchArgsTest {
             arrayOf("--game", "/g", "--screen-width", "1280", "--screen-height", "720", "--gpu-driver", "/drv", "--render-scale", "0.5"),
             half,
         )
-        assertEquals("0.75", RenderScale.THREE_QUARTER.factor)
+        assertEquals("0.6666667", RenderScale.TWO_THIRDS.factor)
     }
 
     @Test
@@ -331,7 +331,7 @@ class LaunchArgsTest {
         assertEquals(RenderScale.NATIVE, RenderScale.fromStorage("bogus"))
         assertEquals(RenderScale.HALF, RenderScale.fromStorage(RenderScale.HALF.storageValue))
 
-        val settings = GameSettings(renderScale = RenderScale.THREE_QUARTER)
+        val settings = GameSettings(renderScale = RenderScale.TWO_THIRDS)
         assertEquals(settings, GameSettings.fromJson(settings.toJson()))
         assertEquals(null, GameSettings.fromJson(GameSettings.DEFAULT.toJson()).renderScale)
     }
@@ -344,12 +344,12 @@ class LaunchArgsTest {
         )
         assertEquals(RenderScale.HALF, global.renderScale)
 
-        val game = GameSettings(renderScale = RenderScale.THREE_QUARTER)
+        val game = GameSettings(renderScale = RenderScale.TWO_THIRDS)
         val overridden = LaunchOptions.resolve(
             Resolution.HD_720, globalHud = false, globalTouch = true, game = game,
             globalRenderScale = RenderScale.HALF,
         )
-        assertEquals(RenderScale.THREE_QUARTER, overridden.renderScale)
+        assertEquals(RenderScale.TWO_THIRDS, overridden.renderScale)
     }
 
     @Test
@@ -607,5 +607,44 @@ class LaunchArgsTest {
         assertEquals(null, LaunchArgs.gamePath(arrayOf("--perf-stats")))
         assertEquals(null, LaunchArgs.gamePath(arrayOf("--game")))
         assertEquals(null, LaunchArgs.gamePath(arrayOf("--game", "")))
+    }
+
+    @Test
+    fun resolutionLabelsMatch1080pReferenceAndMigrateLegacy810p() {
+        val expected = listOf(
+            Triple("Nativo (1080p)", 1920, 1080),
+            Triple("720p", 1280, 720),
+            Triple("540p", 960, 540),
+            Triple("360p", 640, 360),
+            Triple("270p", 480, 270),
+        )
+        assertEquals(expected.size, RenderScale.entries.size)
+        for ((scale, dimensions) in RenderScale.entries.zip(expected)) {
+            assertEquals(dimensions.first, scale.label)
+            val factor = scale.factor.toFloat()
+            // Same nearest-pixel rule as RenderScale::ScaleDimension in the core.
+            assertEquals(dimensions.second, (1920 * factor + 0.5f).toInt())
+            assertEquals(dimensions.third, (1080 * factor + 0.5f).toInt())
+            assertEquals(scale, RenderScale.fromStorage(scale.storageValue))
+            val saved = GameSettings(renderScale = scale)
+            assertEquals(saved, GameSettings.fromJson(saved.toJson()))
+            for (output in Resolution.entries) {
+                val args = LaunchArgs.forGame("/g", output, renderScale = scale, titleId = "PPSA21564")
+                assertEquals(output.width.toString(), args[args.indexOf("--screen-width") + 1])
+                assertEquals(output.height.toString(), args[args.indexOf("--screen-height") + 1])
+                if (scale == RenderScale.NATIVE) assertEquals(-1, args.indexOf("--render-scale"))
+                else assertEquals(scale.factor, args[args.indexOf("--render-scale") + 1])
+            }
+        }
+        assertEquals(RenderScale.TWO_THIRDS, RenderScale.fromStorage("0.75"))
+        assertEquals(RenderScale.TWO_THIRDS, GameSettings.fromJson("""{"renderScale":"0.75"}""").renderScale)
+        assertEquals(RenderScale.TWO_THIRDS, GameSettings.fromJson("""{"renderScale":"0.75"}""").let {
+            GameSettings.fromJson(it.toJson()).renderScale
+        })
+        assertEquals(null, GameSettings.fromJson("{}").renderScale)
+        assertEquals(null, GameSettings.fromJson("""{"renderScale":"unknown"}""").renderScale)
+        assertEquals(null, RenderScale.fromStorageOrNull(null))
+        assertEquals(null, RenderScale.fromStorageOrNull("unknown"))
+        assertEquals(RenderScale.NATIVE, RenderScale.fromStorage("unknown"))
     }
 }
