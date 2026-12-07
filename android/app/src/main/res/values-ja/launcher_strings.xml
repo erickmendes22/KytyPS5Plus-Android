@@ -1,0 +1,339 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_001" formatted="false">"言語"</string>
+    <string name="ui_002" formatted="false">"自動（システム）"</string>
+    <string name="ui_003" formatted="false">"ランチャーの言語"</string>
+    <string name="ui_004" formatted="false">"ランチャーとゲーム内メニューの言語を選択します。"</string>
+    <string name="ui_005" formatted="false">"ファイルアクセス"</string>
+    <string name="ui_006" formatted="false">"ゲームを検索して起動するため、次の画面で KytyPS5 Plus に全ファイルへのアクセスを許可してください。"</string>
+    <string name="ui_007" formatted="false">"許可"</string>
+    <string name="ui_008" formatted="false">"今はしない"</string>
+    <string name="ui_009" formatted="false">"ゲームを検索するには全ファイルへのアクセスが必要です。"</string>
+    <string name="ui_010" formatted="false">"● コア準備完了"</string>
+    <string name="ui_011">"コアがありません：%1$s"</string>
+    <string name="ui_012" formatted="false">"ファイルアクセスを許可"</string>
+    <string name="ui_013" formatted="false">"ゲームを確認中…"</string>
+    <string name="ui_014" formatted="false">"▦ ライブラリ"</string>
+    <string name="ui_015" formatted="false">"⚙ 設定"</string>
+    <string name="ui_016" formatted="false">"ゲームが見つかりません。ゲームフォルダーを選択してください。"</string>
+    <string name="ui_017" formatted="false">"マイゲーム"</string>
+    <string name="ui_018" formatted="false">"+ フォルダー"</string>
+    <string name="ui_019" formatted="false">"PKG をインストール"</string>
+    <string name="ui_020" formatted="false">"↻ 更新"</string>
+    <string name="ui_021" formatted="false">"ログを出力"</string>
+    <string name="ui_022" formatted="false">"ライブラリとストレージ"</string>
+    <string name="ui_023" formatted="false">"ゲームフォルダーとアクセス権限。"</string>
+    <string name="ui_024" formatted="false">"現在のフォルダー："</string>
+    <string name="ui_025" formatted="false">"フォルダーを選択"</string>
+    <string name="ui_026" formatted="false">"診断情報を出力"</string>
+    <string name="ui_027" formatted="false">"パフォーマンス"</string>
+    <string name="ui_028" formatted="false">"システムの簡易設定。"</string>
+    <string name="ui_029" formatted="false">"GPU 最大クロック（発熱増加）"</string>
+    <string name="ui_030" formatted="false">"映像"</string>
+    <string name="ui_031" formatted="false">"出力解像度とレンダリング倍率。"</string>
+    <string name="ui_032" formatted="false">"出力解像度"</string>
+    <string name="ui_033" formatted="false">"内部解像度（Vulkan）"</string>
+    <string name="ui_034" formatted="false">"1080p を基準に内部解像度を比例調整します。出力解像度は変わりません。"</string>
+    <string name="ui_035" formatted="false">"影の解像度（実験的）"</string>
+    <string name="ui_036" formatted="false">"表示"</string>
+    <string name="ui_037" formatted="false">"画像の拡大と最終効果。"</string>
+    <string name="ui_038" formatted="false">"ポストプロセス"</string>
+    <string name="ui_039" formatted="false">"全体の既定値。ゲームごとに上書きできます。"</string>
+    <string name="ui_040" formatted="false">"TURNIP / VULKAN"</string>
+    <string name="ui_041" formatted="false">"全体のドライバーを選択するか Turnip ZIP を取り込みます。"</string>
+    <string name="ui_042" formatted="false">"Adreno 8xx の既定ドライバーは Mainline Turnip V32 です。"</string>
+    <string name="ui_043" formatted="false">"レンダリングと表示の全体設定。"</string>
+    <string name="ui_044" formatted="false">"ゲーム別"</string>
+    <string name="ui_045" formatted="false">"ゲームの歯車ボタンで全体設定を上書きできます。"</string>
+    <string name="ui_046" formatted="false">"詳細 · FPS、フレーム時間、GPU、CPU、RAM、スワップ、バッテリー"</string>
+    <string name="ui_047" formatted="false">"コンパクト · FPS、GPU、温度、RAM"</string>
+    <string name="ui_048" formatted="false">"最小 · FPS のみ"</string>
+    <string name="ui_049" formatted="false">"パフォーマンス HUD"</string>
+    <string name="ui_050" formatted="false">"タッチ操作を妨げない小さな表示。"</string>
+    <string name="ui_051" formatted="false">"ゲーム内 HUD を表示"</string>
+    <string name="ui_052" formatted="false">"操作"</string>
+    <string name="ui_053" formatted="false">"タッチ操作とゲーム内設定。"</string>
+    <string name="ui_054" formatted="false">"タッチ操作"</string>
+    <string name="ui_055" formatted="false">"ゲーム中の ⋯ メニューで HUD の変更や終了ができます。"</string>
+    <string name="ui_056" formatted="false">"一般"</string>
+    <string name="ui_057" formatted="false">"映像"</string>
+    <string name="ui_058" formatted="false">"GPU / Turnip"</string>
+    <string name="ui_059" formatted="false">"操作"</string>
+    <string name="ui_060" formatted="false">"システムの Vulkan ドライバー"</string>
+    <string name="ui_061" formatted="false">"ネイティブ"</string>
+    <string name="ui_062" formatted="false">"ネイティブ (1080p)"</string>
+    <string name="ui_063" formatted="false">"内部解像度に合わせる"</string>
+    <string name="ui_064" formatted="false">"詳細"</string>
+    <string name="ui_065" formatted="false">"コンパクト"</string>
+    <string name="ui_066" formatted="false">"最小"</string>
+    <string name="ui_067" formatted="false">"↑ 上のフォルダー"</string>
+    <string name="ui_068" formatted="false">"Android のファイル"</string>
+    <string name="ui_069" formatted="false">"キャンセル"</string>
+    <string name="ui_070" formatted="false">"ファイル選択を利用できません。"</string>
+    <string name="ui_071" formatted="false">"PKG をゲームフォルダーに展開中…"</string>
+    <string name="ui_072" formatted="false">"ゲームフォルダーを利用できません"</string>
+    <string name="ui_073" formatted="false">"PS5 の展開に失敗しました"</string>
+    <string name="ui_074" formatted="false">"パッケージに eboot.bin がありません"</string>
+    <string name="ui_075" formatted="false">"無効なゲーム ID"</string>
+    <string name="ui_076" formatted="false">"ファイルを開けませんでした"</string>
+    <string name="ui_077">"%1$s を作成できません。ゲームフォルダーを選択してください。"</string>
+    <string name="ui_078">"ゲームはインストール済みです：%1$s"</string>
+    <string name="ui_079">"PKG をインストールしました：%1$s"</string>
+    <string name="ui_080">"PKG のインストールに失敗しました：%1$s"</string>
+    <string name="ui_081" formatted="false">"ログ出力用のファイル選択を利用できません。"</string>
+    <string name="ui_082" formatted="false">"ログを出力中…"</string>
+    <string name="ui_083">"診断ファイル %1$s 件を出力しました"</string>
+    <string name="ui_084">"ログ出力に失敗しました：%1$s"</string>
+    <string name="ui_085" formatted="false">"端末または SD カードのフォルダーを選択してください。クラウドは非対応です。"</string>
+    <string name="ui_086">"%1$s でゲームを検索中…"</string>
+    <string name="ui_087">"%1$s の検索エラー：%2$s"</string>
+    <string name="ui_088">"ゲーム検索に失敗しました：%1$s"</string>
+    <string name="ui_089">"%1$s フォルダーを確認"</string>
+    <string name="ui_090">"%1$s フォルダーを読み込めません（最初：%2$s）"</string>
+    <string name="ui_091" formatted="false">"検索の深さの上限に達しました"</string>
+    <string name="ui_092" formatted="false">"フォルダー数の上限に達しました"</string>
+    <string name="ui_093">"%1$s にゲームがありません。%2$s。ゲームを含むフォルダーを選択してください。"</string>
+    <string name="ui_094">"%1$s 件のゲーム（%2$s）。タップで起動、長押しで設定。"</string>
+    <string name="ui_095">"Demon’s Souls のパッチを適用できません：%1$s"</string>
+    <string name="ui_096" formatted="false">"不明なエラー"</string>
+    <string name="ui_097" formatted="false">"霧を復元できませんでした"</string>
+    <string name="ui_098" formatted="false">"ファイルは上書きされません。不明な霧の設定ではゲームを起動しません。"</string>
+    <string name="ui_099" formatted="false">"グラフィック設定を適用できません"</string>
+    <string name="ui_100" formatted="false">"元のファイルは保持されました。起動前にゲームファイルを確認してください。"</string>
+    <string name="ui_101" formatted="false">"Demon’s Souls のチュートリアル位置を復元しました。元データはバックアップ済みです。"</string>
+    <string name="ui_102" formatted="false">"全ファイルアクセス：許可済み"</string>
+    <string name="ui_103" formatted="false">"ゲームライブラリには全ファイルへのアクセスが必要です。"</string>
+    <string name="ui_104" formatted="false">"Android 設定で KytyPS5 Plus に全ファイルアクセスを許可してください。"</string>
+    <string name="ui_105">"全体設定（%1$s）"</string>
+    <string name="ui_106" formatted="false">"ネイティブ（ゲーム側設定）"</string>
+    <string name="ui_107" formatted="false">"パフォーマンス HUD"</string>
+    <string name="ui_108" formatted="false">"ゲームの既定値"</string>
+    <string name="ui_109" formatted="false">"パフォーマンス — 内部 900p / 出力 1080p"</string>
+    <string name="ui_110" formatted="false">"内部 720p（実験的）"</string>
+    <string name="ui_111" formatted="false">"影を無効化"</string>
+    <string name="ui_112" formatted="false">"反射と水を無効化"</string>
+    <string name="ui_113" formatted="false">"ディテールとパーティクルを削減"</string>
+    <string name="ui_114" formatted="false">"最適化カメラ"</string>
+    <string name="ui_115" formatted="false">"グラフィックス"</string>
+    <string name="ui_116" formatted="false">"ポストプロセス"</string>
+    <string name="ui_117" formatted="false">"パフォーマンス"</string>
+    <string name="ui_118" formatted="false">"ゲームパッチと変数"</string>
+    <string name="ui_119" formatted="false">"ゲームの内部解像度"</string>
+    <string name="ui_120" formatted="false">"内部解像度はゲーム側で管理されます。"</string>
+    <string name="ui_121" formatted="false">"影の解像度"</string>
+    <string name="ui_122" formatted="false">"Vulkan ドライバー"</string>
+    <string name="ui_123" formatted="false">"HUD スタイル"</string>
+    <string name="ui_124" formatted="false">"このゲームの操作をリセット"</string>
+    <string name="ui_125" formatted="false">"利用可能なパッチ"</string>
+    <string name="ui_126" formatted="false">"負荷の高い影の効果を無効化します。照明や影の見た目が変わる場合があります。"</string>
+    <string name="ui_127" formatted="false">"画面空間反射、水面と水のシミュレーションを無効化します。水や反射が消える場合があります。"</string>
+    <string name="ui_128" formatted="false">"エフェクト、パーティクル、遠くの物体を簡略化して描画負荷を減らします。"</string>
+    <string name="ui_129" formatted="false">"カメラを近づけて傾け、表示する景色と描画負荷を減らします。"</string>
+    <string name="ui_130" formatted="false">"ドライバー変数（KEY=VALUE）"</string>
+    <string name="ui_131" formatted="false">"高度なドライバー変数。内部最適化は自動です。"</string>
+    <string name="ui_132">"変更はこのゲームのみに適用されます · %1$s"</string>
+    <string name="ui_133" formatted="false">"適用"</string>
+    <string name="ui_134" formatted="false">"既定値に戻す"</string>
+    <string name="ui_135" formatted="false">"オン"</string>
+    <string name="ui_136" formatted="false">"オフ"</string>
+    <string name="ui_137" formatted="false">"変数を追加…"</string>
+    <string name="ui_138" formatted="false">"Turnip / Mesa の一般的な変数"</string>
+    <string name="ui_139" formatted="false">"システムメモリ描画を強制し、テクスチャ破損を修正できる場合があります。"</string>
+    <string name="ui_140" formatted="false">"GMEM タイル描画を強制"</string>
+    <string name="ui_141" formatted="false">"UBWC 圧縮を無効化"</string>
+    <string name="ui_142" formatted="false">"低解像度深度（LRZ）を無効化"</string>
+    <string name="ui_143" formatted="false">"Turnip の起動情報を記録"</string>
+    <string name="ui_144" formatted="false">"垂直同期の待機なしで表示"</string>
+    <string name="ui_145" formatted="false">"Mesa のディスクシェーダーキャッシュを無効化"</string>
+    <string name="ui_146" formatted="false">"アップスケーリング"</string>
+    <string name="ui_147" formatted="false">"内部解像度を変えずに画像を拡大します。"</string>
+    <string name="ui_148" formatted="false">"バイリニア"</string>
+    <string name="ui_149" formatted="false">"最近傍"</string>
+    <string name="ui_150" formatted="false">"RCAS シャープネス"</string>
+    <string name="ui_151" formatted="false">"拡大後のディテールを強調します。"</string>
+    <string name="ui_152" formatted="false">"アンチエイリアス"</string>
+    <string name="ui_153" formatted="false">"輪郭を滑らかにします。GPU 負荷が増える場合があります。"</string>
+    <string name="ui_154" formatted="false">"映像効果"</string>
+    <string name="ui_155" formatted="false">"最終画像への任意のポストプロセス。"</string>
+    <string name="ui_156" formatted="false">"ブルーム"</string>
+    <string name="ui_157" formatted="false">"ノイズ除去"</string>
+    <string name="ui_158" formatted="false">"フィルム調"</string>
+    <string name="ui_159" formatted="false">"シャープ化"</string>
+    <string name="ui_160" formatted="false">"ビネット"</string>
+    <string name="ui_161" formatted="false">"色の縞を軽減"</string>
+    <string name="ui_162" formatted="false">"フレーム生成"</string>
+    <string name="ui_163" formatted="false">"表示フレームの上限倍率。ゲーム本来の FPS は増えません。"</string>
+    <string name="ui_164" formatted="false">"最大 2×"</string>
+    <string name="ui_165" formatted="false">"最大 3×"</string>
+    <string name="ui_166" formatted="false">"最大 4×"</string>
+    <string name="ui_167" formatted="false">"メッシュシェーダー"</string>
+    <string name="ui_168" formatted="false">"自動ではドライバー対応の方式を選びます。"</string>
+    <string name="ui_169" formatted="false">"自動"</string>
+    <string name="ui_170" formatted="false">"エミュレート"</string>
+    <string name="ui_171" formatted="false">"ネイティブ"</string>
+    <string name="ui_172" formatted="false">"メッシュ結合"</string>
+    <string name="ui_173" formatted="false">"安全な場合にエミュレーション処理をまとめます。"</string>
+    <string name="ui_174" formatted="false">"Vulkan 状態キャッシュ"</string>
+    <string name="ui_175" formatted="false">"冗長な描画状態コマンドを避けます。"</string>
+    <string name="ui_176" formatted="false">"PS5 ゲーム"</string>
+    <string name="ui_177" formatted="false">"外部"</string>
+    <string name="ui_178" formatted="false">"▶ プレイ"</string>
+    <string name="ui_179" formatted="false">"ゲーム設定"</string>
+    <string name="ui_180" formatted="false">"変更"</string>
+    <string name="ui_181" formatted="false">"ダウンロード"</string>
+    <string name="ui_182" formatted="false">"Turnip ZIP を取り込む"</string>
+    <string name="ui_183" formatted="false">"削除"</string>
+    <string name="ui_184" formatted="false">"ドライバー：全体設定"</string>
+    <string name="ui_185">"ドライバー：%1$s"</string>
+    <string name="ui_186">"全体設定を使用（%1$s）"</string>
+    <string name="ui_187">"%1$s の GPU ドライバー"</string>
+    <string name="ui_188" formatted="false">"ドライバーを取り込み中…"</string>
+    <string name="ui_189" formatted="false">"選択したファイルを開けませんでした。"</string>
+    <string name="ui_190">"ファイルを開けませんでした：%1$s"</string>
+    <string name="ui_191" formatted="false">"選択したファイルの読み取り権限がありません。"</string>
+    <string name="ui_192">"%1$s を取り込み、全体の GPU ドライバーに設定しました。"</string>
+    <string name="ui_193">"%1$s をインストールし、全体の GPU ドライバーに設定しました。"</string>
+    <string name="ui_194">"%1$s をインストールしました。"</string>
+    <string name="ui_195" formatted="false">"GPU ドライバー"</string>
+    <string name="ui_196" formatted="false">"取り込んだ GPU ドライバーはありません。"</string>
+    <string name="ui_197" formatted="false">"GPU ドライバーを削除"</string>
+    <string name="ui_198">"%1$s を削除しました。"</string>
+    <string name="ui_199">"%1$s を削除できませんでした。"</string>
+    <string name="ui_200">"GPU ドライバー：%1$s"</string>
+    <string name="ui_201">"システムドライバー（%1$s がありません）"</string>
+    <string name="ui_202">"Adreno %1$s を検出：既定で %2$s を使用します。"</string>
+    <string name="ui_203" formatted="false">"更新"</string>
+    <string name="ui_204" formatted="false">"GPU ドライバーをダウンロード"</string>
+    <string name="ui_205" formatted="false">"閉じる"</string>
+    <string name="ui_206">"%1$s を読み込み中…"</string>
+    <string name="ui_207" formatted="false">"GPU が検出されません"</string>
+    <string name="ui_208" formatted="false">"キャッシュ"</string>
+    <string name="ui_209" formatted="false">"最新"</string>
+    <string name="ui_210">"%1$s · %2$s 件のリリース（%3$s）"</string>
+    <string name="ui_211" formatted="false">" · プレリリース"</string>
+    <string name="ui_212" formatted="false">"取得"</string>
+    <string name="ui_213" formatted="false">"現在のダウンロードまたはインストールの完了を待ってください。"</string>
+    <string name="ui_214">"%1$s をダウンロード中…"</string>
+    <string name="ui_215">"%1$s のダウンロード完了。"</string>
+    <string name="ui_216" formatted="false">"✓ GitHub の SHA-256 と一致"</string>
+    <string name="ui_217" formatted="false">"GitHub にチェックサムがありません"</string>
+    <string name="ui_218" formatted="false">"✗ チェックサム不一致"</string>
+    <string name="ui_219">"%1$s をインストールしますか？"</string>
+    <string name="ui_220" formatted="false">"インストールして使用"</string>
+    <string name="ui_221" formatted="false">"インストールのみ"</string>
+    <string name="ui_222" formatted="false">"インストール中…"</string>
+    <string name="ui_223">"%1$s を読み込めません：%2$s"</string>
+    <string name="ui_224" formatted="false">"★ 推奨"</string>
+    <string name="ui_225" formatted="false">"⚠ この GPU には非対応"</string>
+    <string name="ui_226" formatted="false">"KYTYPS5 PLUS / ゲーム中"</string>
+    <string name="ui_227" formatted="false">"ゲームメニュー"</string>
+    <string name="ui_228" formatted="false">"オーバーレイの変更またはゲーム終了。"</string>
+    <string name="ui_229" formatted="false">"ゲームに戻る"</string>
+    <string name="ui_230" formatted="false">"タッチ操作を非表示"</string>
+    <string name="ui_231" formatted="false">"タッチ操作を表示"</string>
+    <string name="ui_232" formatted="false">"タッチ操作を編集"</string>
+    <string name="ui_233" formatted="false">"パフォーマンス HUD を非表示"</string>
+    <string name="ui_234" formatted="false">"パフォーマンス HUD を表示"</string>
+    <string name="ui_235" formatted="false">"HUD の位置をリセット"</string>
+    <string name="ui_236">"HUD スタイル：%1$s"</string>
+    <string name="ui_237" formatted="false">"ゲーム終了"</string>
+    <string name="ui_238" formatted="false">"ゲームを終了しますか？"</string>
+    <string name="ui_239" formatted="false">"ゲームを閉じてライブラリに戻りますか？未保存の進行状況は失われる場合があります。"</string>
+    <string name="ui_240" formatted="false">"表示切替"</string>
+    <string name="ui_241" formatted="false">"不透明度 −"</string>
+    <string name="ui_242" formatted="false">"不透明度 +"</string>
+    <string name="ui_243" formatted="false">"リセット"</string>
+    <string name="ui_244" formatted="false">"ゲーム別に保存"</string>
+    <string name="ui_245" formatted="false">"既定として保存"</string>
+    <string name="ui_246" formatted="false">"先に操作ボタンをタップしてください。"</string>
+    <string name="ui_247" formatted="false">"既定レイアウトに戻しました（未保存）。"</string>
+    <string name="ui_248" formatted="false">"操作レイアウトを保存できませんでした。"</string>
+    <string name="ui_249" formatted="false">"（非表示）"</string>
+    <string name="ui_250" formatted="false">"操作ボタンをドラッグ"</string>
+    <string name="ui_251">"%1$s · 不透明度 %2$s%%"</string>
+    <string name="ui_252" formatted="false">"パフォーマンス HUD。ドラッグして移動。"</string>
+    <string name="ui_253" formatted="false">"フレーム MS"</string>
+    <string name="ui_254" formatted="false">"CPU APP"</string>
+    <string name="ui_255" formatted="false">"電池温度"</string>
+    <string name="ui_256" formatted="false">"APP MB"</string>
+    <string name="ui_257" formatted="false">"SWAP GB"</string>
+    <string name="ui_258" formatted="false">"バッテリー"</string>
+    <string name="ui_259" formatted="false">"コアライブラリがありません。完全な APK を再インストールしてください。"</string>
+    <string name="ui_260" formatted="false">"グローバルイルミネーション（GI）を無効化"</string>
+    <string name="ui_261" formatted="false">"間接照明を無効化します。床が黄色くなるなど色が変わる場合があります。元の見た目を保つにはオフにしてください。タイル照明とは独立しています。"</string>
+    <string name="ui_262" formatted="false">"タイル照明を無効化"</string>
+    <string name="ui_263" formatted="false">"GI 設定を変えずに別の照明方式を使用します。性能に影響する場合があります。表示に問題が出たらオフにしてください。"</string>
+    <string name="ui_264" formatted="false">"観客を無効化"</string>
+    <string name="ui_265" formatted="false">"観客とその準備処理を減らします。選手や試合ルールは変更しません。"</string>
+    <string name="ui_266" formatted="false">"審判とリング周辺の人物を無効化"</string>
+    <string name="ui_267" formatted="false">"人物を非表示にし、関連するアニメーション処理を軽減します。効果は環境により異なります。試合ルールは変わりません。"</string>
+    <string name="ui_268" formatted="false">"影の品質を下げる"</string>
+    <string name="ui_269" formatted="false">"照明を無効化せず、局所光源の影の解像度を下げます。影の細部が減る場合があります。"</string>
+    <string name="ui_270" formatted="false">"モデル詳細距離（LOD）を短縮"</string>
+    <string name="ui_271" formatted="false">"近い距離から簡略化モデルを使います。遠くの物体の細部が減る場合があります。"</string>
+    <string name="ui_272" formatted="false">"被写界深度を無効化"</string>
+    <string name="ui_273" formatted="false">"被写界深度のぼかしを無効化します。負荷を減らせる場合があります。対応ゲームバージョンが必要です。"</string>
+    <string name="ui_274" formatted="false">"影の解像度：768×768（25%）"</string>
+    <string name="ui_275" formatted="false">"影の解像度：1536×1536（50%）"</string>
+    <string name="ui_276" formatted="false">"画面解像度を変えずに影の解像度を下げます。影の細部が減る場合があります。実験的機能です。1 つだけ選択してください。"</string>
+    <string name="ui_277" formatted="false">"アンビエントオクルージョンを無効化"</string>
+    <string name="ui_278" formatted="false">"隅や物体周辺の接触陰影を削除します。GPU 負荷が減る場合があります。"</string>
+    <string name="ui_279" formatted="false">"ブルームを無効化"</string>
+    <string name="ui_280" formatted="false">"明るい部分のにじみを削除します。後処理負荷が減る場合があります。"</string>
+    <string name="ui_281" formatted="false">"ボリュームフォグを無効化"</string>
+    <string name="ui_282" formatted="false">"ボリュームフォグを削除します。雰囲気や視界が変わる場合があります。"</string>
+    <string name="ui_283" formatted="false">"モーションブラーを無効化"</string>
+    <string name="ui_284" formatted="false">"カメラや物体の動きによるぼかしを削除します。"</string>
+    <string name="ui_285" formatted="false">"レイトレーシングを強制無効化"</string>
+    <string name="ui_286" formatted="false">"レイトレーシングを無効のままにします。元々無効のため、性能向上は確認されていません。"</string>
+    <string name="ui_287" formatted="false">"動的な影を無効化"</string>
+    <string name="ui_288" formatted="false">"動的な影を削除します。事前計算済みの照明は残る場合があります。"</string>
+    <string name="ui_289" formatted="false">"画面空間反射を無効化"</string>
+    <string name="ui_290" formatted="false">"画面空間反射を削除します。反射面の細部が減る場合があります。"</string>
+    <string name="ui_291" formatted="false">"レイトレーシング照明の負荷を軽減"</string>
+    <string name="ui_292" formatted="false">"レイトレーシング照明の更新頻度を半分にします。輪郭がぼやける場合があります。解像度は別設定です。"</string>
+    <string name="ui_293" formatted="false">"深度バッファのメモリ削減（実験的）"</string>
+    <string name="ui_294" formatted="false">"対応時に大きな深度バッファの寸法を半分にします。メモリを節約できますが影に影響する場合があります。"</string>
+    <string name="ui_295" formatted="false">"HDR エフェクトバッファのメモリ削減（実験的）"</string>
+    <string name="ui_296" formatted="false">"対象の高精度エフェクトバッファ寸法を半分にしてメモリを節約します。照明や後処理が変わる場合があります。"</string>
+    <string name="ui_297" formatted="false">"Turnip グラフィックス互換性（実験的）"</string>
+    <string name="ui_298" formatted="false">"対応 Turnip で欠落したジオメトリの復元を試みます。描画欠落やクラッシュの可能性があります。"</string>
+    <string name="ui_299">"Adreno %1$s の推奨情報はありません。"</string>
+    <string name="ui_300">"Turnip Gen8 V%1$s は Adreno 8xx 対応です。"</string>
+    <string name="ui_301">"Turnip Gen8 V%1$s より前は Adreno 830 で既知の問題があります。"</string>
+    <string name="ui_302">"Mainline Turnip v%1$s (gen8) は Adreno 8xx 対応です。"</string>
+    <string name="ui_303">"同梱の Mainline Turnip v%1$s より古いバージョンです。"</string>
+    <string name="ui_304" formatted="false">"Adreno 7xx 向けです。"</string>
+    <string name="ui_305">"Adreno 840 用 Qualcomm ドライバーです。%1$s 用ではありません。"</string>
+    <string name="ui_306" formatted="false">"旧 v25 は Adreno 8xx で黒画面になる場合があります。"</string>
+    <string name="ui_307" formatted="false">"Adreno 8xx（gen8）向けです。"</string>
+    <string name="ui_308" formatted="false">"Turnip v26.2 以降は Adreno 8xx 対応です。"</string>
+    <string name="ui_309" formatted="false">"Adreno 8xx では未検証です。"</string>
+    <string name="ui_310" formatted="false">"Turnip v25 以降は Adreno 7xx 対応です。"</string>
+    <string name="ui_311" formatted="false">"Adreno 7xx では未検証です。"</string>
+    <string name="ui_312">"フォルダーが見つかりません：%1$s"</string>
+    <string name="ui_313">"フォルダーではありません：%1$s"</string>
+    <string name="ui_314">"%1$s を読み込めません。アクセス権限とゲームフォルダーを確認してください。"</string>
+    <string name="ui_315">"%1$s を作成できません"</string>
+    <string name="ui_316">"ドライバーパッケージを読み込めません：%1$s"</string>
+    <string name="ui_317">"無効なドライバーパッケージ：%1$s がありません。"</string>
+    <string name="ui_318">"%1$s に有効な libraryName がありません。"</string>
+    <string name="ui_319">"ZIP に %1$s がありません。"</string>
+    <string name="ui_320">"ドライバーを %1$s に移動できません"</string>
+    <string name="ui_321" formatted="false">"取り込んだドライバーを読み込めません。"</string>
+    <string name="ui_322">"パッケージが %1$s MiB を超えています"</string>
+    <string name="ui_323">"信頼できないダウンロード先：%1$s"</string>
+    <string name="ui_324">"ダウンロード未完了：%1$s / %2$s バイト"</string>
+    <string name="ui_325">"チェックサム不一致：%1$s、期待値 %2$s"</string>
+    <string name="ui_326">"%1$s を保存できません"</string>
+    <string name="ui_327">"ダウンロードに失敗しました：%1$s"</string>
+    <string name="ui_328" formatted="false">"GitHub から予期しない応答がありました。接続を確認してください。"</string>
+    <string name="ui_329" formatted="false">"GitHub はキャッシュ一覧なしで 304 を返しました。"</string>
+    <string name="ui_330" formatted="false">"GitHub のアクセス上限（60 回/時）に達しました"</string>
+    <string name="ui_331">"GitHub が要求を拒否しました（HTTP %1$s）"</string>
+    <string name="ui_332">"GitHub が HTTP %1$s を返しました"</string>
+    <string name="ui_333">"GitHub に接続できません：%1$s"</string>
+    <string name="ui_334">"%1$s 前のキャッシュ一覧を表示しています。"</string>
+    <string name="ui_335" formatted="false">"設定を準備できませんでした。診断ログを確認してください。"</string>
+    <string name="ui_336" formatted="false">"ドライバー変数が無効です。1 行に KEY=VALUE を 1 つ指定してください。"</string>
+</resources>

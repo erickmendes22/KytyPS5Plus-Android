@@ -176,7 +176,7 @@ object Diagnostics {
                 count++
             }
         }
-        return "Exported $count diagnostic file(s)"
+        return context.tr("Exported %1\$s diagnostic file(s)", count)
     }
 
 

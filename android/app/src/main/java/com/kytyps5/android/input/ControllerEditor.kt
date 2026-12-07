@@ -1,6 +1,7 @@
 package com.kytyps5.android.input
 
 import android.app.Activity
+import com.kytyps5.android.tr
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
@@ -45,13 +46,13 @@ class ControllerEditor(
                 addView(status)
                 addView(button("−") { resize(-SCALE_STEP) })
                 addView(button("+") { resize(SCALE_STEP) })
-                addView(button("Hide/Show") { toggleVisible() })
-                addView(button("Opacity −") { opacity(-OPACITY_STEP) })
-                addView(button("Opacity +") { opacity(OPACITY_STEP) })
-                addView(button("Reset") { reset() })
-                if (gamePath != null) addView(button("Save for game") { save(gamePath) })
-                addView(button("Save default") { save(null) })
-                addView(button("Cancel") { cancel() })
+                addView(button(activity.tr("Hide/Show")) { toggleVisible() })
+                addView(button(activity.tr("Opacity −")) { opacity(-OPACITY_STEP) })
+                addView(button(activity.tr("Opacity +")) { opacity(OPACITY_STEP) })
+                addView(button(activity.tr("Reset")) { reset() })
+                if (gamePath != null) addView(button(activity.tr("Save for game")) { save(gamePath) })
+                addView(button(activity.tr("Save default")) { save(null) })
+                addView(button(activity.tr("Cancel")) { cancel() })
             },
         )
     }
@@ -76,7 +77,7 @@ class ControllerEditor(
     private fun toggleVisible() = editSelected { it.copy(visible = !it.visible) }
 
     private fun editSelected(change: (ControlPlacement) -> ControlPlacement) {
-        val control = overlay.selected ?: return updateStatus("Tap a control first.")
+        val control = overlay.selected ?: return updateStatus(activity.tr("Tap a control first."))
         overlay.layout = overlay.layout.with(control, change(overlay.layout.placement(control)))
         updateStatus()
     }
@@ -88,13 +89,13 @@ class ControllerEditor(
 
     private fun reset() {
         overlay.layout = OverlayLayout.DEFAULT.withOpacity(overlay.layout.opacity)
-        updateStatus("Reset to the default layout (not saved yet).")
+        updateStatus(activity.tr("Reset to the default layout (not saved yet)."))
     }
 
     private fun save(forGame: String?) {
         val ok = store.save(overlay.layout, forGame)
         close()
-        if (!ok) android.widget.Toast.makeText(activity, "Could not save the controller layout.", android.widget.Toast.LENGTH_LONG).show()
+        if (!ok) android.widget.Toast.makeText(activity, activity.tr("Could not save the controller layout."), android.widget.Toast.LENGTH_LONG).show()
     }
 
     private fun cancel() {
@@ -112,9 +113,9 @@ class ControllerEditor(
         val control = overlay.selected
         val selection = control?.let {
             val p = overlay.layout.placement(it)
-            "${it.label} ${(p.scale * 100).toInt()}%${if (p.visible) "" else " (hidden)"}"
-        } ?: "Drag a control"
-        status.text = message ?: "$selection · opacity ${(overlay.layout.opacity * 100).toInt()}%"
+            "${it.label} ${(p.scale * 100).toInt()}%${if (p.visible) "" else activity.tr(" (hidden)")}"
+        } ?: activity.tr("Drag a control")
+        status.text = message ?: activity.tr("%1\$s · opacity %2\$s%%", selection, (overlay.layout.opacity * 100).toInt())
     }
 
     private fun button(label: String, onClick: () -> Unit) = Button(activity).apply {

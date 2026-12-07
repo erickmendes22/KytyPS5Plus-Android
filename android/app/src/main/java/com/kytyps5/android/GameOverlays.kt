@@ -277,9 +277,9 @@ class GameOverlays(
             setPadding(0, 0, 0, 12.dp)
             if (size >= 15f) setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
-        sheet.addView(heading("KYTYPS5 PLUS  /  IN-GAME", 11f, Color.rgb(107, 207, 255)))
-        sheet.addView(heading("Game menu", 21f))
-        sheet.addView(heading("Change the overlay or exit the game.", 12f, Color.rgb(164, 187, 210)))
+        sheet.addView(heading(activity.tr("KYTYPS5 PLUS  /  IN-GAME"), 11f, Color.rgb(107, 207, 255)))
+        sheet.addView(heading(activity.tr("Game menu"), 21f))
+        sheet.addView(heading(activity.tr("Change the overlay or exit the game."), 12f, Color.rgb(164, 187, 210)))
         lateinit var dialog: AlertDialog
         fun action(title: String, danger: Boolean = false, onClick: () -> Unit) {
             val button = TextView(activity).apply {
@@ -297,33 +297,33 @@ class GameOverlays(
             }
             sheet.addView(button, LinearLayout.LayoutParams(-1, 44.dp).apply { bottomMargin = 10.dp })
         }
-        action("Retomar jogo") { dialog.dismiss() }
-        action(if (controller.visibility == View.VISIBLE) "Hide touch controls" else "Show touch controls") {
+        action(activity.tr("Retomar jogo")) { dialog.dismiss() }
+        action(if (controller.visibility == View.VISIBLE) activity.tr("Hide touch controls") else activity.tr("Show touch controls")) {
             setControllerVisible(controller.visibility != View.VISIBLE)
             dialog.dismiss()
         }
-        action("Edit touch controls") {
+        action(activity.tr("Edit touch controls")) {
             setControllerVisible(true)
             menuButton.visibility = View.GONE
             editor.open()
             updateHudPosition()
             dialog.dismiss()
         }
-        action(if (hudWanted) "Hide performance HUD" else "Show performance HUD") {
+        action(if (hudWanted) activity.tr("Hide performance HUD") else activity.tr("Show performance HUD")) {
             setHudVisible(!hudWanted)
             dialog.dismiss()
         }
-        action("Restaurar posição da HUD") {
+        action(activity.tr("Restaurar posição da HUD")) {
             hudAnchor = null
             saveHudAnchor()
             updateHudPosition()
             dialog.dismiss()
         }
-        action("Estilo da HUD: " + mode.label) {
+        action(activity.tr("HUD style: %1\$s", activity.tr(mode.label))) {
             dialog.dismiss()
             AlertDialog.Builder(activity)
-                .setTitle("Performance HUD")
-                .setSingleChoiceItems(HudMode.entries.map { it.label }.toTypedArray(),
+                .setTitle(activity.tr("Performance HUD"))
+                .setSingleChoiceItems(HudMode.entries.map { activity.tr(it.label) }.toTypedArray(),
                     HudMode.entries.indexOf(mode)) { chooser, which ->
                     mode = HudMode.entries[which]
                     performanceHud.setMode(mode)
@@ -331,16 +331,16 @@ class GameOverlays(
                     root.post { updateHudPosition() }
                     chooser.dismiss()
                 }
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton(activity.tr("Cancel"), null)
                 .show()
         }
-        action("Exit game", danger = true) {
+        action(activity.tr("Exit game"), danger = true) {
             dialog.dismiss()
             AlertDialog.Builder(activity)
-                .setTitle("Exit game?")
-                .setMessage("Close the game and return to the library? Unsaved progress may be lost.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Exit game") { _, _ ->
+                .setTitle(activity.tr("Exit game?"))
+                .setMessage(activity.tr("Close the game and return to the library? Unsaved progress may be lost."))
+                .setNegativeButton(activity.tr("Cancel"), null)
+                .setPositiveButton(activity.tr("Exit game")) { _, _ ->
                     controller.releaseAll()
                     performanceHud.stop()
                     activity.finish()

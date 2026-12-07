@@ -1,6 +1,7 @@
 package com.kytyps5.android.hud
 
 import android.content.Context
+import com.kytyps5.android.tr
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
@@ -104,7 +105,7 @@ class PerformanceHud(context: Context) {
                         setBackgroundColor(Color.argb(75, 123, 158, 184))
                     }, LinearLayout.LayoutParams(dp(1), dp(24)))
                     val label = TextView(context).apply {
-                        text = metrics[index].label
+                        text = context.tr(metrics[index].label)
                         textSize = 8.5f
                         gravity = Gravity.CENTER
                         includeFontPadding = false
@@ -156,7 +157,7 @@ class PerformanceHud(context: Context) {
         addView(compactRow)
         addView(fullPanel)
         addView(measurements)
-        contentDescription = "HUD de desempenho. Arraste para mover."
+        contentDescription = context.tr("HUD de desempenho. Arraste para mover.")
         isClickable = true
         isFocusable = true
     }
@@ -172,7 +173,8 @@ class PerformanceHud(context: Context) {
             }
         } else if (activeMode == HudMode.FULL) {
             HudFormatter.fullMetrics(sample).forEachIndexed { i, metric ->
-                if (fullLabels[i].text.toString() != metric.label) fullLabels[i].text = metric.label
+                val label = view.context.tr(metric.label)
+                if (fullLabels[i].text.toString() != label) fullLabels[i].text = label
                 if (fullValues[i].text.toString() != metric.value) fullValues[i].text = metric.value
             }
         } else {

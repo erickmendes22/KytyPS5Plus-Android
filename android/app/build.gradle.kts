@@ -163,7 +163,7 @@ android {
         // CI passes -PkytyVersionCode=<run number> -PkytyVersionName=<release version> so every
         // published APK installs over the previous one.
         versionCode = providers.gradleProperty("kytyVersionCode").getOrElse("1").toInt()
-        versionName = providers.gradleProperty("kytyVersionName").getOrElse("0.1.0")
+        versionName = providers.gradleProperty("kytyVersionName").getOrElse("0.2.0")
 
         ndk {
             abiFilters += listOf("arm64-v8a")

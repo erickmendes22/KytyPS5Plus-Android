@@ -35,18 +35,13 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
         // LaunchArgs, not user-selected game patches. Retain manifests only
         // as historical evidence; never expose or reconcile them as enabled.
         private val fixedDsPresets = setOf("exterior64", "srtordered")
-        // Do not revive rejected presets. Migrate only the retired, visually
-        // stable #1009 comparison to its stable native-minimum successor.
-        private val retiredAstroPresets = setOf("nonrt", "particle_screen_cull", "dof_optional", "astro_resolution_cap_1009")
-
+        // Astro's proven 29-write cap is required at launch and never a user
+        // preference. Only the two independent lighting switches are stored.
         internal fun normalizedAstroChoice(
             titleId: String,
             selected: Set<String>,
-        ): Set<String> {
-            if (!titleId.equals("PPSA21564", ignoreCase = true)) return selected
-            val active = selected - retiredAstroPresets
-            return if ("astro_resolution_cap_1009" in selected) active + "astro_resolution_cap" else active
-        }
+        ): Set<String> =
+            if (AstroPresetPolicy.applies(titleId)) AstroPresetPolicy.selected(selected) else selected
 
         /** One CSM size at a time; prefer the newly selected choice. */
         internal fun normalizedShadowChoice(
@@ -76,7 +71,7 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
          * the two rig files remain separately byte-checked under one switch. */
         internal fun effectivePresetIds(titleId: String, ids: Set<String>): Set<String> {
             if (titleId.equals("PPSA01341", ignoreCase = true)) return ids - fixedDsPresets
-            if (titleId.equals("PPSA21564", ignoreCase = true)) return normalizedAstroChoice(titleId, ids)
+            if (AstroPresetPolicy.applies(titleId)) return AstroPresetPolicy.effective(ids)
             if (!titleId.equals("PPSA23566", ignoreCase = true)) return normalizedShadowChoice(titleId, ids)
             val groups = selectedUfcGroups(ids)
             return if ("noreferee" in groups) groups + "noslc" else groups
@@ -85,9 +80,12 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
         internal fun launchPerformancePresets(titleId: String, shipped: List<GamePreset>): List<GamePreset> =
             if (titleId.equals("PPSA23566", ignoreCase = true))
                 shipped.filter { it.id in ufcGroups || it.id == "noslc" }
+            else if (AstroPresetPolicy.applies(titleId))
+                shipped.filter { it.id in AstroPresetPolicy.launchIds }
             else activePerformancePresets(titleId, shipped)
 
         internal fun activePerformancePresets(titleId: String, shipped: List<GamePreset>): List<GamePreset> {
+            if (AstroPresetPolicy.applies(titleId)) return shipped.filter { it.id in AstroPresetPolicy.visibleIds }
             if (titleId.equals("PPSA23566", ignoreCase = true)) {
                 val byId = shipped.associateBy { it.id }
                 return ufcGroups.mapNotNull { id -> byId[id]?.let { preset ->
@@ -106,7 +104,6 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
             return shipped.asSequence()
                 .filterNot { it.id.startsWith("res") ||
                     (titleId.equals("PPSA01341", ignoreCase = true) && it.id in fixedDsPresets) ||
-                    (titleId.equals("PPSA21564", ignoreCase = true) && it.id in retiredAstroPresets) ||
                     (titleId.equals("PPSA24156", ignoreCase = true) && it.id == "native720") }
                 .map { preset ->
                     if (titleId.equals("PPSA21567", ignoreCase = true) && preset.id == "perf720") {
@@ -151,6 +148,9 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
         val titleId = TitleIds.resolve(paramTitleId, game) ?: return none
         val available = launchPerformancePresets(titleId, catalog.forTitle(titleId))
         val applied = reconcile(titleId, available)?.applied?.toSet() ?: return none
+        if (AstroPresetPolicy.applies(titleId) && AstroPresetPolicy.fixedId !in applied) {
+            Log.e(TAG, "$titleId: mandatory resolution cap could not be installed")
+        }
         val resolved = available.filter { it.id in applied && !it.launch.isEmpty }.map { preset ->
             PresetLaunchArgs.Resolved(
                 presetId = preset.id,
@@ -169,12 +169,17 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
                     it.presetId to File(requireNotNull(it.gamePatchPath))
                 }).absolutePath
             } catch (e: Exception) {
-                Log.e(TAG, "$titleId: unsafe combined game patch rejected; applying none", e)
+                Log.e(TAG, "$titleId: unsafe combined game patch rejected", e)
                 null
             }
-            val owner = patched.first().presetId
-            resolved.map { item ->
-                item.copy(gamePatchPath = if (item.presetId == owner) merged else null)
+            if (merged == null && AstroPresetPolicy.applies(titleId)) {
+                // An optional lighting merge must never suppress the fixed cap.
+                resolved.filter { it.presetId == AstroPresetPolicy.fixedId }
+            } else {
+                val owner = patched.first().presetId
+                resolved.map { item ->
+                    item.copy(gamePatchPath = if (item.presetId == owner) merged else null)
+                }
             }
         } else resolved
         val plan = PresetLaunchArgs.plan(effective)

@@ -117,7 +117,7 @@ class DefaultGpuDriverSetup(
         settings.bundledDriverVersion = bundle.version
         if (decision != DefaultDriverPolicy.Decision.INSTALL_AND_SELECT) return null
         settings.gpuDriverId = driver.id
-        return "Adreno $model detected: using ${driver.label} by default (change it under GPU driver)."
+        return context.tr("Adreno %1\$s detected: using %2\$s by default.", model.toString(), driver.label)
     }
 
     private fun importBundle(): DriverImportResult = try {

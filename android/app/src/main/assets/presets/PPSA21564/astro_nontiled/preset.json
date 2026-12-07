@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "id": "astro_nontiled",
-  "name": "Iluminação non-tiled (GI preservada)",
-  "description": "Seleciona o renderer deferred não tiled nativo. Não modifica a flag GI, RT, resolução ou escala. Controle separado, equivalente ao primeiro mod do Jetksu.",
+  "name": "Desativar iluminação em blocos (tiled)",
+  "description": "Usa o caminho alternativo de iluminação do jogo, preservando a configuração de GI. Pode alterar o desempenho. Se houver problemas visuais, desative esta opção.",
   "launch": {
     "gamePatch": "astro_nontiled.json"
   }

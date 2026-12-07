@@ -1,6 +1,6 @@
 # KytyPS5 Plus
 
-[![Version](https://img.shields.io/badge/version-0.1.0-38AAEB.svg)](docs/releases/v0.1.0.md)
+[![Version](https://img.shields.io/badge/version-0.2.0-38AAEB.svg)](docs/releases/v0.2.0.md)
 [![Platform](https://img.shields.io/badge/platform-Android%20ARM64-3DDC84.svg)](#requirements)
 [![License](https://img.shields.io/badge/license-GPL--2.0-blue.svg)](LICENSE)
 
@@ -13,7 +13,7 @@ It combines the KytyPS5 core with a landscape mobile interface, touch controls,
 per-game settings and integrated Turnip driver management.
 
 [Download releases](https://github.com/erickmendes22/KytyPS5Plus-Android/releases) ·
-[Release notes](docs/releases/v0.1.0.md) ·
+[Release notes](docs/releases/v0.2.0.md) ·
 [Build artifacts](https://github.com/erickmendes22/KytyPS5Plus-Android/actions/workflows/android.yml) ·
 [Report an issue](https://github.com/erickmendes22/KytyPS5Plus-Android/issues)
 
@@ -44,7 +44,7 @@ per-game settings and integrated Turnip driver management.
 
 ## Getting started
 
-1. Install **KytyPS5-Plus-0.1.0.apk** from this fork's releases or build artifacts.
+1. Install **KytyPS5-Plus-0.2.0.apk** from this fork's releases or build artifacts.
 2. On first opening, allow **All files access** when prompted. If you decline,
    you can grant it later using the permission button under the library options.
 3. Tap **Choose game folder** at the top of the library actions and select the

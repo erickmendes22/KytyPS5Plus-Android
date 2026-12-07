@@ -1,9 +1,0 @@
-{
-  "schemaVersion": 2,
-  "id": "astro_output_hd",
-  "name": "Reduzir buffers de saída em alta resolução",
-  "description": "Reduz os buffers nativos de saída, composição de TV e fundo de pausa de 4K para 1080p; os intermediários de meia resolução seguem o tamanho do compositor. A escala interna e a saída do emulador continuam independentes. Pode reduzir a nitidez; não altera o seletor de cena.",
-  "launch": {
-    "gamePatch": "astro_output_hd.json"
-  }
-}

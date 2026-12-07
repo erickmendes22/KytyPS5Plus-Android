@@ -16,6 +16,16 @@ import org.libsdl.app.SDLActivity
  * native main thread; this class only supplies the library name and command-line arguments.
  */
 class GameActivity : SDLActivity() {
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(LauncherLocale.wrap(newBase))
+    }
+
+    // SDL may request a different orientation after the surface is created.
+    // Keep launcher and game in one fixed landscape orientation throughout boot.
+    override fun setRequestedOrientation(requestedOrientation: Int) {
+        super.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE)
+    }
+
 
     private var overlays: GameOverlays? = null
     private var menuSwipeConsumed = false
@@ -86,7 +96,7 @@ class GameActivity : SDLActivity() {
      */
     override fun loadLibraries() {
         if (!NativeLibrary.isInstalled(this)) {
-            throw UnsatisfiedLinkError(NativeLibrary.MISSING_MESSAGE)
+            throw UnsatisfiedLinkError(this.tr("Core library missing. Reinstall a complete APK."))
         }
         super.loadLibraries()
     }
@@ -109,6 +119,7 @@ class GameActivity : SDLActivity() {
             getArguments(),
         )
         super.onCreate(savedInstanceState)
+        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         enterImmersiveMode()
         if (!mBrokenLibraries) installOverlays()
     }
@@ -132,6 +143,7 @@ class GameActivity : SDLActivity() {
     override fun onResume() {
         CrashDiagnostics.phase("game-resume")
         super.onResume()
+        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         overlays?.onResume()
     }
 

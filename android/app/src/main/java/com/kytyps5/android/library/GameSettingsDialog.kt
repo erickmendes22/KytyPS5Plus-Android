@@ -1,6 +1,8 @@
 package com.kytyps5.android.library
 
 import android.app.Activity
+import com.kytyps5.android.LauncherText
+import com.kytyps5.android.tr
 import android.app.AlertDialog
 import android.graphics.Typeface
 import android.graphics.Color
@@ -54,23 +56,23 @@ class GameSettingsDialog(
         val isDs = game.titleId.equals("PPSA01341", ignoreCase = true)
         val nativeResolution = GameResolutionPolicy.usesOwnInternalResolution(game.titleId)
         val current = settings.gameSettings(game.path).forTitle(game.titleId)
-        val resolution = spinner(listOf("Global (" + settings.resolution.label + ")") + Resolution.entries.map { it.label })
+        val resolution = spinner(listOf(activity.tr("Global (%1\$s)", activity.tr(settings.resolution.label))) + Resolution.entries.map { it.label })
         resolution.setSelection(current.resolution?.let { Resolution.entries.indexOf(it) + 1 } ?: 0)
         val defaultScaleLabel = if (GameResolutionPolicy.usesGuestDefaultScale(game.titleId))
-            "Nativa (gerenciada pelo jogo)" else "Global (" + settings.renderScale.label + ")"
+            activity.tr("Nativa (gerenciada pelo jogo)") else activity.tr("Global (%1\$s)", activity.tr(settings.renderScale.label))
         val renderScale = spinner(listOf(defaultScaleLabel) + RenderScale.entries.map { it.label })
         renderScale.setSelection(current.renderScale?.let { RenderScale.entries.indexOf(it) + 1 } ?: 0)
-        val shadowScale = spinner(listOf("Global (" + settings.shadowScale.label + ")") + ShadowScale.entries.map { it.label })
+        val shadowScale = spinner(listOf(activity.tr("Global (%1\$s)", activity.tr(settings.shadowScale.label))) + ShadowScale.entries.map { it.label })
         shadowScale.setSelection(current.shadowScale?.let { ShadowScale.entries.indexOf(it) + 1 } ?: 0)
-        val hud = triState("HUD de desempenho", current.hud, settings.hudEnabled)
-        val hudMode = spinner(listOf("Global (" + settings.hudMode.label + ")") + HudMode.entries.map { it.label })
+        val hud = triState(activity.tr("HUD de desempenho"), current.hud, settings.hudEnabled)
+        val hudMode = spinner(listOf(activity.tr("Global (%1\$s)", activity.tr(settings.hudMode.label))) + HudMode.entries.map { it.label })
         hudMode.setSelection(current.hudMode?.let { HudMode.entries.indexOf(it) + 1 } ?: 0)
-        val touch = triState("Controles virtuais", current.touchControls, settings.touchControlsEnabled)
-        val gpuTurbo = triState(GPU_TURBO_LABEL, current.gpuTurbo, settings.gpuTurbo)
+        val touch = triState(activity.tr("Controles virtuais"), current.touchControls, settings.touchControlsEnabled)
+        val gpuTurbo = triState(activity.tr(GPU_TURBO_LABEL), current.gpuTurbo, settings.gpuTurbo)
         val dsResolution = spinner(listOf(
-            "Original do jogo",
-            "WantsPerf — 900p interno / 1080p apresentação",
-            "720p interno experimental",
+            activity.tr("Original do jogo"),
+            activity.tr("WantsPerf — 900p interno / 1080p apresentação"),
+            activity.tr("720p interno experimental"),
         )).apply { setSelection(if (current.demonsSouls720p) 2 else if (current.demonsSouls1080p) 1 else 0) }
         fun patch(title: String, enabled: Boolean) = Switch(activity).apply {
             text = title
@@ -78,10 +80,10 @@ class GameSettingsDialog(
             isChecked = enabled
             minHeight = 42.dp
         }
-        val shadows = patch("Desativar sombras", current.dsNoSpotShadows)
-        val reflectionsWater = patch("Desativar reflexos e água", current.dsNoSsr)
-        val details = patch("Reduzir detalhes e partículas", current.dsNoParticles)
-        val cameraDown = patch("Câmera otimizada", current.dsCameraDown)
+        val shadows = patch(activity.tr("Desativar sombras"), current.dsNoSpotShadows)
+        val reflectionsWater = patch(activity.tr("Desativar reflexos e água"), current.dsNoSsr)
+        val details = patch(activity.tr("Reduzir detalhes e partículas"), current.dsNoParticles)
+        val cameraDown = patch(activity.tr("Câmera otimizada"), current.dsCameraDown)
         val env = EditText(activity).apply {
             setText(EnvVars.format(current.envVars))
             hint = "TU_DEBUG=sysmem"
@@ -112,7 +114,7 @@ class GameSettingsDialog(
             setOnClickListener { chooseDriver(game) { text = driverLabel(game) } }
         }
         val overrides=current.presentationOverrides.toMutableMap()
-        val names=listOf("Gráficos","Pós-processamento","Desempenho","Controles","Patches e variáveis")
+        val names=listOf(activity.tr("Gráficos"),activity.tr("Pós-processamento"),activity.tr("Desempenho"),activity.tr("Controles"),activity.tr("Patches e variáveis"))
         val pages=names.map { name ->
             LinearLayout(activity).apply {
                 orientation=LinearLayout.VERTICAL
@@ -123,7 +125,7 @@ class GameSettingsDialog(
         fun presentationRows(index: Int, group: PresentationOptions.Group) {
             PresentationOptions.entries.filter { it.group==group }.forEach { e ->
                 val global=e.valid(settings.presentationOption(e.key,e.fallback)) ?: e.fallback
-                val choices=listOf<Pair<String?,String>>(null to "Global (${e.label(global)})")+e.choices
+                val choices=listOf<Pair<String?,String>>(null to activity.tr("Global (%1\$s)", activity.tr(e.label(global))))+e.choices
                 pages[index].addView(PresentationChoiceRow.create(activity,e,choices,e.valid(overrides[e.key])) { value ->
                     if(value==null)overrides.remove(e.key) else overrides[e.key]=value
                 })
@@ -131,19 +133,19 @@ class GameSettingsDialog(
         }
         with(pages[0]) {
             if(isDs) {
-                addView(label("Resolução interna do jogo",bold=true))
+                addView(label(activity.tr("Resolução interna do jogo"),bold=true))
                 addView(dsResolution)
             } else if(nativeResolution) {
-                addView(label("Resolução interna gerenciada pelo próprio jogo.",secondary=true))
+                addView(label(activity.tr("Resolução interna gerenciada pelo próprio jogo."),secondary=true))
             } else {
-                addView(label("Resolução de saída",bold=true))
+                addView(label(activity.tr("Resolução de saída"),bold=true))
                 addView(resolution)
-                addView(label("Resolução interna (Vulkan)",bold=true))
+                addView(label(activity.tr("Resolução interna (Vulkan)"),bold=true))
                 addView(renderScale)
-                addView(label("Referência: 1080p nativo. Outros alvos são escalados proporcionalmente; a saída não muda.",secondary=true))
+                addView(label(activity.tr("Referência: 1080p nativo. Outros alvos são escalados proporcionalmente; a saída não muda."),secondary=true))
             }
             if(!isDs) {
-                addView(label("Escala das sombras",bold=true))
+                addView(label(activity.tr("Escala das sombras"),bold=true))
                 addView(shadowScale)
             }
         }
@@ -151,18 +153,18 @@ class GameSettingsDialog(
         presentationRows(1,PresentationOptions.Group.POST)
         presentationRows(2,PresentationOptions.Group.PERFORMANCE)
         with(pages[2]) {
-            addView(label("Driver Vulkan",bold=true))
+            addView(label(activity.tr("Driver Vulkan"),bold=true))
             addView(driverButton)
             addView(gpuTurbo.first)
         }
         with(pages[3]) {
             addView(hud.first)
-            addView(label("Estilo da HUD",bold=true))
+            addView(label(activity.tr("Estilo da HUD"),bold=true))
             addView(hudMode)
             addView(touch.first)
             if(layouts.hasGameLayout(game.path)) {
                 addView(Button(activity).apply {
-                    text="Restaurar controles deste jogo"
+                    text=activity.tr("Restaurar controles deste jogo")
                     isAllCaps=false
                     setOnClickListener { layouts.deleteGameLayout(game.path);visibility=View.GONE }
                 })
@@ -170,12 +172,12 @@ class GameSettingsDialog(
         }
         with(pages[4]) {
             if(isDs) {
-                addView(label("Patches disponíveis",bold=true))
+                addView(label(activity.tr("Patches disponíveis"),bold=true))
                 val groups = listOf(
-                    shadows to "Reduz a qualidade da iluminação para melhorar o desempenho.",
-                    reflectionsWater to "Remove reflexos e desativa a simulação e a superfície da água para melhorar o desempenho.",
-                    details to "Simplifica efeitos e detalhes de objetos distantes.",
-                    cameraDown to "Aproxima e inclina a câmera para reduzir a quantidade de cenário renderizado e melhorar o FPS.",
+                    shadows to activity.tr("Reduz a qualidade da iluminação para melhorar o desempenho."),
+                    reflectionsWater to activity.tr("Remove reflexos e desativa a simulação e a superfície da água para melhorar o desempenho."),
+                    details to activity.tr("Simplifica efeitos e detalhes de objetos distantes."),
+                    cameraDown to activity.tr("Aproxima e inclina a câmera para reduzir a quantidade de cenário renderizado e melhorar o FPS."),
                 )
                 groups.forEach { (toggle, description) ->
                     addView(toggle)
@@ -183,14 +185,14 @@ class GameSettingsDialog(
                 }
             }
             if(presetSwitches.isNotEmpty()) {
-                addView(label("Patches disponíveis",bold=true))
+                addView(label(activity.tr("Patches disponíveis"),bold=true))
                 presetSwitches.forEach { (preset,toggle) ->
                     addView(toggle)
-                    if(preset.description.isNotEmpty())addView(label(preset.description,secondary=true))
+                    if(preset.description.isNotEmpty())addView(label(LauncherText.presetDescription(activity, preset),secondary=true))
                 }
             }
-            addView(label("Variáveis do driver (KEY=VALUE)",bold=true))
-            addView(label("Variáveis personalizadas do driver; otimizações internas fixas são gerenciadas pelo emulador.",secondary=true))
+            addView(label(activity.tr("Variáveis do driver (KEY=VALUE)"),bold=true))
+            addView(label(activity.tr("Variáveis personalizadas do driver; otimizações internas fixas são gerenciadas pelo emulador."),secondary=true))
             addView(env)
             addView(presetsRow(env))
             addView(errors)
@@ -237,16 +239,16 @@ class GameSettingsDialog(
                 orientation=LinearLayout.VERTICAL
                 setPadding(20.dp,10.dp,20.dp,8.dp)
                 addView(label(game.title,bold=true).apply { textSize=23f })
-                addView(label("As alterações valem apenas para este jogo · "+game.titleId.orEmpty(),secondary=true))
+                addView(label(activity.tr("Changes apply only to this game · %1\$s", game.titleId.orEmpty()),secondary=true))
             })
             addView(tabScroll,LinearLayout.LayoutParams(-1,-2))
             addView(frame,LinearLayout.LayoutParams(-1,0,1f))
         }
         val dialog=AlertDialog.Builder(activity)
             .setView(root)
-            .setPositiveButton("Aplicar",null)
-            .setNeutralButton("Restaurar padrões",null)
-            .setNegativeButton("Cancelar",null)
+            .setPositiveButton(activity.tr("Aplicar"),null)
+            .setNeutralButton(activity.tr("Restaurar padrões"),null)
+            .setNegativeButton(activity.tr("Cancelar"),null)
             .create()
         dialog.setOnShowListener {
             dialog.window?.setBackgroundDrawable(ColorDrawable(Color.rgb(9,18,33)))
@@ -255,7 +257,7 @@ class GameSettingsDialog(
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val parsed = EnvVars.parse(env.text.toString())
                 if (parsed.errors.isNotEmpty()) {
-                    errors.text = parsed.errors.joinToString("\n")
+                    errors.text = activity.tr("Invalid driver variables. Use one KEY=VALUE per line.") + "\n" + parsed.errors.joinToString("\n")
                     select(4)
                     return@setOnClickListener
                 }
@@ -293,7 +295,7 @@ class GameSettingsDialog(
 
     /** Global / On / Off selector; the second value reads the choice back (null = global). */
     private fun triState(title: String, value: Boolean?, global: Boolean): Pair<View, () -> Boolean?> {
-        val spinner = spinner(listOf("Global (${if (global) "ligado" else "desligado"})", "Ligado", "Desligado"))
+        val spinner = spinner(listOf(activity.tr("Global (%1\$s)", if (global) activity.tr("Ligado") else activity.tr("Desligado")), "Ligado", "Desligado"))
         spinner.setSelection(when (value) { null -> 0; true -> 1; false -> 2 })
         val row = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -304,19 +306,19 @@ class GameSettingsDialog(
     }
 
     private fun presetSwitch(preset: GamePreset) = Switch(activity).apply {
-        text = preset.name
+        text = LauncherText.presetName(activity, preset)
         textSize = 15f
         isChecked = presets.isEnabled(preset)
         setPadding(0, 8.dp, 0, 0)
     }
 
     private fun presetsRow(env: EditText): View = Button(activity).apply {
-        text = "Add preset…"
+        text = activity.tr("Add preset…")
         isAllCaps = false
         setOnClickListener {
             AlertDialog.Builder(activity)
-                .setTitle("Common Turnip / Mesa variables")
-                .setItems(ENV_PRESETS.map { "${it.first}\n  ${it.second}" }.toTypedArray()) { _, which ->
+                .setTitle(activity.tr("Common Turnip / Mesa variables"))
+                .setItems(ENV_PRESETS.map { "${it.first}\n  ${activity.tr(it.second)}" }.toTypedArray()) { _, which ->
                     val line = ENV_PRESETS[which].first
                     val text = env.text.toString().trimEnd()
                     env.setText(if (text.isEmpty()) line else "$text\n$line")
@@ -326,7 +328,7 @@ class GameSettingsDialog(
     }
 
     private fun spinner(items: List<String>) = Spinner(activity).apply {
-        adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_dropdown_item, items)
+        adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_dropdown_item, items.map { activity.tr(it) })
     }
 
     private fun label(text: String, bold: Boolean = false, secondary: Boolean = false) = TextView(activity).apply {

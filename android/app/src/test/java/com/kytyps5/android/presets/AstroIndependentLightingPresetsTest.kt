@@ -17,12 +17,12 @@ class AstroIndependentLightingPresetsTest {
         val active = GamePresets.activePerformancePresets(title, catalog.forTitle(title))
         val nonTiled = "astro_nontiled"
         val gi = "astro_disable_gi"
-        assertEquals(setOf(nonTiled, gi, "astro_resolution_cap", "astro_output_hd"), active.map { it.id }.toSet())
+        assertEquals(setOf(nonTiled, gi), active.map { it.id }.toSet())
         val old = setOf("nonrt", "particle_screen_cull", "dof_optional")
         val original = JSONObject(File(root, "nonrt/launch/astro_nonrt.json").readText())
         for (ids in listOf(emptySet(), setOf(nonTiled), setOf(gi), setOf(nonTiled,gi))) {
             val selected = GamePresets.effectivePresetIds(title, ids + old)
-            assertEquals(ids, selected)
+            assertEquals(ids + "astro_resolution_cap", selected)
             val mods = active.filter { it.id in selected }.map { preset ->
                 assertNull(preset.launch.renderScale)
                 assertTrue(preset.launch.env.isEmpty())
@@ -50,12 +50,12 @@ class AstroIndependentLightingPresetsTest {
 
     @Test fun nativeMinimumPreservesHistoricalWritesAndOutputSettings() {
         val cap = "astro_resolution_cap"
-        val output = "astro_output_hd"
         val nonTiled = "astro_nontiled"
         val gi = "astro_disable_gi"
-        val active = GamePresets.activePerformancePresets("PPSA21564", catalog.forTitle("PPSA21564"))
+        val launch = GamePresets.launchPerformancePresets("PPSA21564", catalog.forTitle("PPSA21564"))
+        assertEquals(setOf(cap, nonTiled, gi), launch.map { it.id }.toSet())
         fun patchFile(id: String): File {
-            val preset = active.single { it.id == id }
+            val preset = launch.single { it.id == id }
             assertNull(preset.launch.renderScale)
             assertTrue(preset.launch.env.isEmpty())
             return File(root, "$id/launch/${preset.launch.gamePatch}")
@@ -83,23 +83,10 @@ class AstroIndependentLightingPresetsTest {
         assertEquals("0xc5361e", write.getString("offset"))
         assertEquals("80b855a52f000074108b8030ae2f00", write.getString("off"))
         assertEquals("31c090909090909090909090909090", write.getString("on"))
-        val hd = mods(patchFile(output))
-        assertEquals(1, hd.length())
-        assertTrue(hd.getJSONObject(0).getBoolean("enabled"))
-        val hdWrites = hd.getJSONObject(0).getJSONArray("memory")
-        assertEquals(3, hdWrites.length())
-        val hdWrite = hdWrites.getJSONObject(0)
-        assertEquals("0xc51bf6", hdWrites.getJSONObject(1).getString("offset"))
-        assertEquals("b9000f000041b870080000", hdWrites.getJSONObject(1).getString("off"))
-        assertEquals("b98007000041b838040000", hdWrites.getJSONObject(1).getString("on"))
-        assertEquals("0xc51f4a", hdWrites.getJSONObject(2).getString("offset"))
-        assertEquals("41b8000f000041b970080000", hdWrites.getJSONObject(2).getString("off"))
-        assertEquals("41b88007000041b938040000", hdWrites.getJSONObject(2).getString("on"))
-        assertEquals("0x2b2acb", hdWrite.getString("offset"))
-        assertEquals("48b8000f000070080000", hdWrite.getString("off"))
-        assertEquals("48b88007000038040000", hdWrite.getString("on"))
+        assertTrue(!File(root, "astro_output_hd/preset.json").exists())
+        assertTrue(!File(root, "astro_output_hd/launch/astro_output_hd.json").exists())
         val occupied = mutableSetOf<Long>()
-        for (file in listOf(stable, patchFile(output), patchFile(nonTiled), patchFile(gi))) {
+        for (file in listOf(stable, patchFile(nonTiled), patchFile(gi))) {
             val mm = mods(file)
             for (j in 0 until mm.length()) {
                 val ww = mm.getJSONObject(j).getJSONArray("memory")
@@ -133,32 +120,45 @@ class AstroIndependentLightingPresetsTest {
             assertEquals(31, (0 until merged.length()).sumOf {
                 merged.getJSONObject(it).getJSONArray("memory").length()
             })
-            val optimized = JSONObject(combiner.combine("PPSA21564",
-                listOf(cap, output, nonTiled, gi).map { it to patchFile(it) }).readText()).getJSONArray("mods")
-            assertEquals(5, optimized.length())
-            assertEquals(34, (0 until optimized.length()).sumOf {
-                optimized.getJSONObject(it).getJSONArray("memory").length()
-            })
+            // Exercise the real installer and command-line path with no saved
+            // switches and all four possible optional lighting combinations.
+            for (saved in listOf(emptySet(), setOf(nonTiled), setOf(gi), setOf(nonTiled, gi))) {
+                val installed = PresetInstaller(dir).reconcile("PPSA21564", launch,
+                    GamePresets.effectivePresetIds("PPSA21564", saved),
+                    bytes = { preset, path -> catalog.fileBytes(preset, path) },
+                    launchBytes = { preset, path -> catalog.launchFileBytes(preset, path) })
+                assertTrue(installed.errors.isEmpty())
+                assertEquals(saved + cap, installed.applied.toSet())
+                val files = launch.filter { it.id in installed.applied }.map {
+                    it.id to PresetInstaller(dir).launchFile("PPSA21564", it.id, requireNotNull(it.launch.gamePatch))
+                }
+                val combined = if (files.size == 1) files.single().second else combiner.combine("PPSA21564", files)
+                val combinedMods = mods(combined)
+                assertEquals(29 + saved.size, (0 until combinedMods.length()).sumOf {
+                    combinedMods.getJSONObject(it).getJSONArray("memory").length()
+                })
+                val plan = PresetLaunchArgs.plan(listOf(PresetLaunchArgs.Resolved(cap,
+                    launch.single { it.id == cap }.launch, combined.absolutePath)))
+                assertEquals(listOf("--game-patch", combined.absolutePath), plan.args)
+                assertEquals(listOf("--game", "/games/astro", "--game-patch", combined.absolutePath),
+                    PresetLaunchArgs.apply(arrayOf("--game", "/games/astro"), plan).toList())
+            }
         } finally {
             dir.deleteRecursively()
         }
     }
 
-    @Test fun migrateRetiredReferenceWithoutEnablingHdOutputOrChangingLighting() {
+    @Test fun migrateAllLegacyChoicesWithoutDisablingFixedCap() {
         val cap = "astro_resolution_cap"
-        val reference = "astro_resolution_cap_1009"
-        val output = "astro_output_hd"
-        val all = listOf(cap, reference, output, "astro_nontiled", "astro_disable_gi",
+        val all = listOf(cap, "astro_resolution_cap_1009", "astro_output_hd", "astro_nontiled", "astro_disable_gi",
             "nonrt", "particle_screen_cull", "dof_optional")
-        val retired = setOf(reference, "nonrt", "particle_screen_cull", "dof_optional")
         for (mask in 0 until (1 shl all.size)) {
             val selected = all.filterIndexed { i,_ -> mask and (1 shl i) != 0 }.toSet()
-            val expected = (selected - retired) + if (reference in selected) setOf(cap) else emptySet()
+            val expected = selected.intersect(setOf("astro_nontiled", "astro_disable_gi"))
             assertEquals(expected, GamePresets.normalizedAstroChoice("PPSA21564", selected))
-            assertEquals(expected, GamePresets.effectivePresetIds("PPSA21564", selected))
+            assertEquals(expected + cap, GamePresets.effectivePresetIds("PPSA21564", selected))
             assertEquals(expected, GamePresets.normalizedAstroChoice("ppsa21564", expected))
             assertEquals(selected, GamePresets.normalizedAstroChoice("PPSA01341", selected))
-            assertEquals(output in selected, output in expected)
         }
     }
 }

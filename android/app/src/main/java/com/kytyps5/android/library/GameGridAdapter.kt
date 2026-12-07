@@ -1,6 +1,7 @@
 package com.kytyps5.android.library
 
 import android.content.Context
+import com.kytyps5.android.tr
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -55,8 +56,8 @@ class GameGridAdapter(
             h.image.layoutParams = h.image.layoutParams.apply { height = artHeight }
         }
         view.contentDescription = game.title + (game.titleId?.let { " · $it" } ?: "")
-        h.subtitle.text = game.titleId ?: if (game.folder.isFile) GameLibrary.imageLabel(game.folder) else "PS5 game"
-        h.badge.text = "PS5  •  " + (game.titleId ?: "EXTERNAL")
+        h.subtitle.text = game.titleId ?: if (game.folder.isFile) GameLibrary.imageLabel(game.folder) else context.tr("PS5 game")
+        h.badge.text = "PS5  •  " + (game.titleId ?: context.tr("EXTERNAL"))
         h.placeholder.text = game.title.split(' ', '-', '_').filter { it.isNotEmpty() }
             .take(2).joinToString("") { it.take(1).uppercase() }
         h.placeholder.visibility = View.GONE
@@ -118,7 +119,7 @@ class GameGridAdapter(
         }
         // Keep the identifier on the artwork badge and in accessibility.
         val sub = text("", 11f, Color.rgb(159, 178, 203)).apply { visibility = View.GONE }
-        val play = text("▶ Jogar", 14f, Color.WHITE, true).apply {
+        val play = text(context.tr("▶ Jogar"), 14f, Color.WHITE, true).apply {
             background = rounded(Color.rgb(39, 124, 206), 11)
             gravity = Gravity.CENTER
             minHeight = 46.dp
@@ -126,7 +127,7 @@ class GameGridAdapter(
         val gear = text("⚙", 26f, Color.rgb(174, 210, 238)).apply {
             background = rounded(Color.rgb(25, 45, 69), 11, Color.rgb(51, 78, 108))
             gravity = Gravity.CENTER
-            contentDescription = "Configurações do jogo"
+            contentDescription = context.tr("Configurações do jogo")
         }
         val info = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL

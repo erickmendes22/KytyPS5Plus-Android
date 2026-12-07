@@ -1,0 +1,339 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_001" formatted="false">"Langue"</string>
+    <string name="ui_002" formatted="false">"Automatique (système)"</string>
+    <string name="ui_003" formatted="false">"Langue du lanceur"</string>
+    <string name="ui_004" formatted="false">"Choisissez la langue du lanceur et des menus en jeu."</string>
+    <string name="ui_005" formatted="false">"Accès aux fichiers"</string>
+    <string name="ui_006" formatted="false">"Autorisez l’accès à tous les fichiers pour trouver vos jeux. Activez cette autorisation pour KytyPS5 Plus sur l’écran suivant."</string>
+    <string name="ui_007" formatted="false">"Autoriser"</string>
+    <string name="ui_008" formatted="false">"Pas maintenant"</string>
+    <string name="ui_009" formatted="false">"Autorisez l’accès aux fichiers pour rechercher les jeux."</string>
+    <string name="ui_010" formatted="false">"● Moteur prêt"</string>
+    <string name="ui_011">"Moteur manquant : %1$s"</string>
+    <string name="ui_012" formatted="false">"Autoriser l’accès aux fichiers"</string>
+    <string name="ui_013" formatted="false">"Recherche des jeux…"</string>
+    <string name="ui_014" formatted="false">"▦ Bibliothèque"</string>
+    <string name="ui_015" formatted="false">"⚙ Paramètres"</string>
+    <string name="ui_016" formatted="false">"Aucun jeu trouvé. Choisissez un dossier."</string>
+    <string name="ui_017" formatted="false">"Mes jeux"</string>
+    <string name="ui_018" formatted="false">"+ Dossier"</string>
+    <string name="ui_019" formatted="false">"Installer PKG"</string>
+    <string name="ui_020" formatted="false">"↻ Actualiser"</string>
+    <string name="ui_021" formatted="false">"Exporter les journaux"</string>
+    <string name="ui_022" formatted="false">"BIBLIOTHÈQUE ET STOCKAGE"</string>
+    <string name="ui_023" formatted="false">"Dossier des jeux et autorisations."</string>
+    <string name="ui_024" formatted="false">"Dossier actuel :"</string>
+    <string name="ui_025" formatted="false">"Choisir un dossier"</string>
+    <string name="ui_026" formatted="false">"Exporter les diagnostics"</string>
+    <string name="ui_027" formatted="false">"PERFORMANCES"</string>
+    <string name="ui_028" formatted="false">"Réglages rapides du système."</string>
+    <string name="ui_029" formatted="false">"Fréquence GPU maximale (plus de chaleur)"</string>
+    <string name="ui_030" formatted="false">"VIDÉO"</string>
+    <string name="ui_031" formatted="false">"Résolution de sortie et échelle de rendu."</string>
+    <string name="ui_032" formatted="false">"Résolution de sortie"</string>
+    <string name="ui_033" formatted="false">"Résolution interne (Vulkan)"</string>
+    <string name="ui_034" formatted="false">"Référence 1080p. Les autres résolutions internes sont mises à l’échelle sans modifier la sortie."</string>
+    <string name="ui_035" formatted="false">"Échelle des ombres (expérimental)"</string>
+    <string name="ui_036" formatted="false">"AFFICHAGE"</string>
+    <string name="ui_037" formatted="false">"Mise à l’échelle et effets finaux."</string>
+    <string name="ui_038" formatted="false">"POST-TRAITEMENT"</string>
+    <string name="ui_039" formatted="false">"Valeurs globales modifiables par jeu."</string>
+    <string name="ui_040" formatted="false">"TURNIP / VULKAN"</string>
+    <string name="ui_041" formatted="false">"Choisissez le pilote global ou importez un ZIP Turnip."</string>
+    <string name="ui_042" formatted="false">"Mainline Turnip V32 est le pilote par défaut pour Adreno 8xx."</string>
+    <string name="ui_043" formatted="false">"Réglages globaux de rendu et d’affichage."</string>
+    <string name="ui_044" formatted="false">"PAR JEU"</string>
+    <string name="ui_045" formatted="false">"Utilisez l’engrenage du jeu pour modifier les réglages globaux."</string>
+    <string name="ui_046" formatted="false">"Complète · FPS, temps d’image, GPU, CPU, RAM, swap, batterie"</string>
+    <string name="ui_047" formatted="false">"Compacte · FPS, GPU, température et RAM"</string>
+    <string name="ui_048" formatted="false">"Minimale · FPS uniquement"</string>
+    <string name="ui_049" formatted="false">"HUD DE PERFORMANCES"</string>
+    <string name="ui_050" formatted="false">"Affichage discret hors des commandes tactiles."</string>
+    <string name="ui_051" formatted="false">"Afficher le HUD en jeu"</string>
+    <string name="ui_052" formatted="false">"COMMANDES"</string>
+    <string name="ui_053" formatted="false">"Commandes tactiles et réglages en jeu."</string>
+    <string name="ui_054" formatted="false">"Commandes tactiles"</string>
+    <string name="ui_055" formatted="false">"Utilisez le menu ⋯ en jeu pour modifier le HUD ou quitter."</string>
+    <string name="ui_056" formatted="false">"Général"</string>
+    <string name="ui_057" formatted="false">"Vidéo"</string>
+    <string name="ui_058" formatted="false">"GPU / Turnip"</string>
+    <string name="ui_059" formatted="false">"Commandes"</string>
+    <string name="ui_060" formatted="false">"Pilote Vulkan du système"</string>
+    <string name="ui_061" formatted="false">"Native"</string>
+    <string name="ui_062" formatted="false">"Native (1080p)"</string>
+    <string name="ui_063" formatted="false">"Suivre l’échelle interne"</string>
+    <string name="ui_064" formatted="false">"Complet"</string>
+    <string name="ui_065" formatted="false">"Compact"</string>
+    <string name="ui_066" formatted="false">"Minimal"</string>
+    <string name="ui_067" formatted="false">"↑ Dossier parent"</string>
+    <string name="ui_068" formatted="false">"Fichiers Android"</string>
+    <string name="ui_069" formatted="false">"Annuler"</string>
+    <string name="ui_070" formatted="false">"Sélecteur de fichiers indisponible."</string>
+    <string name="ui_071" formatted="false">"Extraction du PKG dans le dossier des jeux…"</string>
+    <string name="ui_072" formatted="false">"Dossier des jeux indisponible"</string>
+    <string name="ui_073" formatted="false">"Échec de l’extraction PS5"</string>
+    <string name="ui_074" formatted="false">"Paquet sans eboot.bin"</string>
+    <string name="ui_075" formatted="false">"Identifiant de jeu invalide"</string>
+    <string name="ui_076" formatted="false">"Impossible d’ouvrir le fichier"</string>
+    <string name="ui_077">"Impossible de créer %1$s. Choisissez un dossier de jeux."</string>
+    <string name="ui_078">"Jeu déjà installé : %1$s"</string>
+    <string name="ui_079">"PKG installé : %1$s"</string>
+    <string name="ui_080">"Échec de l’installation PKG : %1$s"</string>
+    <string name="ui_081" formatted="false">"Aucun sélecteur de documents pour exporter les journaux."</string>
+    <string name="ui_082" formatted="false">"Exportation des journaux…"</string>
+    <string name="ui_083">"%1$s fichier(s) de diagnostic exporté(s)"</string>
+    <string name="ui_084">"Échec de l’exportation : %1$s"</string>
+    <string name="ui_085" formatted="false">"Choisissez un dossier local ou sur carte SD. Le cloud n’est pas pris en charge."</string>
+    <string name="ui_086">"Recherche des jeux dans %1$s…"</string>
+    <string name="ui_087">"Erreur de recherche dans %1$s : %2$s"</string>
+    <string name="ui_088">"Échec de la recherche : %1$s"</string>
+    <string name="ui_089">"%1$s dossiers vérifiés"</string>
+    <string name="ui_090">"%1$s dossiers illisibles (premier : %2$s)"</string>
+    <string name="ui_091" formatted="false">"Limite de profondeur atteinte"</string>
+    <string name="ui_092" formatted="false">"Limite de dossiers atteinte"</string>
+    <string name="ui_093">"Aucun jeu dans %1$s. %2$s. Choisissez un dossier contenant des jeux."</string>
+    <string name="ui_094">"%1$s jeu(x) trouvé(s) (%2$s). Touchez pour jouer, appui long pour les réglages."</string>
+    <string name="ui_095">"Impossible d’appliquer le patch Demon’s Souls : %1$s"</string>
+    <string name="ui_096" formatted="false">"Erreur inconnue"</string>
+    <string name="ui_097" formatted="false">"Impossible de restaurer le brouillard"</string>
+    <string name="ui_098" formatted="false">"Les fichiers ne seront pas écrasés. Le jeu ne démarrera pas avec une configuration de brouillard inconnue."</string>
+    <string name="ui_099" formatted="false">"Réglages graphiques non appliqués"</string>
+    <string name="ui_100" formatted="false">"Les fichiers d’origine ont été conservés. Vérifiez-les avant de démarrer."</string>
+    <string name="ui_101" formatted="false">"Demon’s Souls : position du tutoriel restaurée. Original sauvegardé."</string>
+    <string name="ui_102" formatted="false">"Accès à tous les fichiers : autorisé"</string>
+    <string name="ui_103" formatted="false">"La bibliothèque nécessite l’accès à tous les fichiers."</string>
+    <string name="ui_104" formatted="false">"Activez l’accès à tous les fichiers de KytyPS5 Plus dans Android."</string>
+    <string name="ui_105">"Global (%1$s)"</string>
+    <string name="ui_106" formatted="false">"Native (gérée par le jeu)"</string>
+    <string name="ui_107" formatted="false">"HUD de performances"</string>
+    <string name="ui_108" formatted="false">"Valeur du jeu"</string>
+    <string name="ui_109" formatted="false">"Performances — 900p interne / 1080p sortie"</string>
+    <string name="ui_110" formatted="false">"720p interne (expérimental)"</string>
+    <string name="ui_111" formatted="false">"Désactiver les ombres"</string>
+    <string name="ui_112" formatted="false">"Désactiver reflets et eau"</string>
+    <string name="ui_113" formatted="false">"Réduire détails et particules"</string>
+    <string name="ui_114" formatted="false">"Caméra optimisée"</string>
+    <string name="ui_115" formatted="false">"Graphismes"</string>
+    <string name="ui_116" formatted="false">"Post-traitement"</string>
+    <string name="ui_117" formatted="false">"Performances"</string>
+    <string name="ui_118" formatted="false">"Patchs et variables"</string>
+    <string name="ui_119" formatted="false">"Résolution interne du jeu"</string>
+    <string name="ui_120" formatted="false">"La résolution interne est gérée par le jeu."</string>
+    <string name="ui_121" formatted="false">"Échelle des ombres"</string>
+    <string name="ui_122" formatted="false">"Pilote Vulkan"</string>
+    <string name="ui_123" formatted="false">"Style du HUD"</string>
+    <string name="ui_124" formatted="false">"Réinitialiser les commandes du jeu"</string>
+    <string name="ui_125" formatted="false">"Patchs disponibles"</string>
+    <string name="ui_126" formatted="false">"Désactive les ombres coûteuses pour réduire la charge graphique. L’éclairage peut changer."</string>
+    <string name="ui_127" formatted="false">"Désactive les reflets écran, la surface et la simulation de l’eau. Ils peuvent disparaître."</string>
+    <string name="ui_128" formatted="false">"Simplifie effets, particules et objets distants pour réduire le rendu."</string>
+    <string name="ui_129" formatted="false">"Rapproche et incline la caméra pour afficher moins de décor."</string>
+    <string name="ui_130" formatted="false">"Variables du pilote (KEY=VALUE)"</string>
+    <string name="ui_131" formatted="false">"Variables avancées du pilote. Les optimisations internes sont automatiques."</string>
+    <string name="ui_132">"Les changements concernent uniquement ce jeu · %1$s"</string>
+    <string name="ui_133" formatted="false">"Appliquer"</string>
+    <string name="ui_134" formatted="false">"Restaurer les valeurs"</string>
+    <string name="ui_135" formatted="false">"Activé"</string>
+    <string name="ui_136" formatted="false">"Désactivé"</string>
+    <string name="ui_137" formatted="false">"Ajouter une variable…"</string>
+    <string name="ui_138" formatted="false">"Variables Turnip / Mesa courantes"</string>
+    <string name="ui_139" formatted="false">"Force le rendu en mémoire système ; peut corriger les textures."</string>
+    <string name="ui_140" formatted="false">"Force le rendu par tuiles (GMEM)"</string>
+    <string name="ui_141" formatted="false">"Désactive la compression UBWC"</string>
+    <string name="ui_142" formatted="false">"Désactive la profondeur basse résolution (LRZ)"</string>
+    <string name="ui_143" formatted="false">"Journalise le démarrage de Turnip"</string>
+    <string name="ui_144" formatted="false">"Affiche sans attente de synchronisation verticale"</string>
+    <string name="ui_145" formatted="false">"Désactive le cache de shaders sur disque de Mesa"</string>
+    <string name="ui_146" formatted="false">"Mise à l’échelle"</string>
+    <string name="ui_147" formatted="false">"Filtre de mise à l’échelle sans changer la résolution interne."</string>
+    <string name="ui_148" formatted="false">"Bilinéaire"</string>
+    <string name="ui_149" formatted="false">"Plus proche voisin"</string>
+    <string name="ui_150" formatted="false">"Netteté RCAS"</string>
+    <string name="ui_151" formatted="false">"Renforce les détails après mise à l’échelle."</string>
+    <string name="ui_152" formatted="false">"Anticrénelage"</string>
+    <string name="ui_153" formatted="false">"Lisse les contours ; peut augmenter la charge GPU."</string>
+    <string name="ui_154" formatted="false">"Effet visuel"</string>
+    <string name="ui_155" formatted="false">"Post-traitement facultatif de l’image finale."</string>
+    <string name="ui_156" formatted="false">"Halo lumineux"</string>
+    <string name="ui_157" formatted="false">"Réduction du bruit"</string>
+    <string name="ui_158" formatted="false">"Cinématique"</string>
+    <string name="ui_159" formatted="false">"Netteté"</string>
+    <string name="ui_160" formatted="false">"Vignette"</string>
+    <string name="ui_161" formatted="false">"Réduction des bandes"</string>
+    <string name="ui_162" formatted="false">"Génération d’images"</string>
+    <string name="ui_163" formatted="false">"Multiplicateur d’affichage maximal ; n’augmente pas les FPS réels."</string>
+    <string name="ui_164" formatted="false">"Jusqu’à 2×"</string>
+    <string name="ui_165" formatted="false">"Jusqu’à 3×"</string>
+    <string name="ui_166" formatted="false">"Jusqu’à 4×"</string>
+    <string name="ui_167" formatted="false">"Shaders de maillage"</string>
+    <string name="ui_168" formatted="false">"Automatique choisit un chemin compatible avec le pilote."</string>
+    <string name="ui_169" formatted="false">"Automatique"</string>
+    <string name="ui_170" formatted="false">"Émulé"</string>
+    <string name="ui_171" formatted="false">"Natif"</string>
+    <string name="ui_172" formatted="false">"Fusion de maillages"</string>
+    <string name="ui_173" formatted="false">"Regroupe le travail émulé lorsque cela est sûr."</string>
+    <string name="ui_174" formatted="false">"Cache d’état Vulkan"</string>
+    <string name="ui_175" formatted="false">"Évite les commandes graphiques redondantes."</string>
+    <string name="ui_176" formatted="false">"Jeu PS5"</string>
+    <string name="ui_177" formatted="false">"EXTERNE"</string>
+    <string name="ui_178" formatted="false">"▶ Jouer"</string>
+    <string name="ui_179" formatted="false">"Réglages du jeu"</string>
+    <string name="ui_180" formatted="false">"Modifier"</string>
+    <string name="ui_181" formatted="false">"Télécharger"</string>
+    <string name="ui_182" formatted="false">"Importer ZIP Turnip"</string>
+    <string name="ui_183" formatted="false">"Supprimer"</string>
+    <string name="ui_184" formatted="false">"Pilote : global"</string>
+    <string name="ui_185">"Pilote : %1$s"</string>
+    <string name="ui_186">"Utiliser global (%1$s)"</string>
+    <string name="ui_187">"Pilote GPU pour %1$s"</string>
+    <string name="ui_188" formatted="false">"Importation du pilote…"</string>
+    <string name="ui_189" formatted="false">"Impossible d’ouvrir le fichier sélectionné."</string>
+    <string name="ui_190">"Impossible d’ouvrir le fichier : %1$s"</string>
+    <string name="ui_191" formatted="false">"Autorisation de lecture manquante."</string>
+    <string name="ui_192">"%1$s importé et sélectionné comme pilote global."</string>
+    <string name="ui_193">"%1$s installé et sélectionné comme pilote global."</string>
+    <string name="ui_194">"%1$s installé."</string>
+    <string name="ui_195" formatted="false">"Pilote GPU"</string>
+    <string name="ui_196" formatted="false">"Aucun pilote GPU importé."</string>
+    <string name="ui_197" formatted="false">"Supprimer le pilote GPU"</string>
+    <string name="ui_198">"%1$s supprimé."</string>
+    <string name="ui_199">"Impossible de supprimer %1$s."</string>
+    <string name="ui_200">"Pilote GPU : %1$s"</string>
+    <string name="ui_201">"Pilote système (manquant : %1$s)"</string>
+    <string name="ui_202">"Adreno %1$s détecté : %2$s utilisé par défaut."</string>
+    <string name="ui_203" formatted="false">"Actualiser"</string>
+    <string name="ui_204" formatted="false">"Télécharger des pilotes GPU"</string>
+    <string name="ui_205" formatted="false">"Fermer"</string>
+    <string name="ui_206">"Chargement de %1$s…"</string>
+    <string name="ui_207" formatted="false">"GPU non détecté"</string>
+    <string name="ui_208" formatted="false">"en cache"</string>
+    <string name="ui_209" formatted="false">"en ligne"</string>
+    <string name="ui_210">"%1$s · %2$s versions (%3$s)"</string>
+    <string name="ui_211" formatted="false">" · préversion"</string>
+    <string name="ui_212" formatted="false">"Télécharger"</string>
+    <string name="ui_213" formatted="false">"Attendez la fin du téléchargement ou de l’installation."</string>
+    <string name="ui_214">"Téléchargement de %1$s…"</string>
+    <string name="ui_215">"%1$s téléchargé."</string>
+    <string name="ui_216" formatted="false">"✓ SHA-256 conforme à GitHub"</string>
+    <string name="ui_217" formatted="false">"GitHub n’a publié aucune somme de contrôle"</string>
+    <string name="ui_218" formatted="false">"✗ Somme de contrôle différente"</string>
+    <string name="ui_219">"Installer %1$s ?"</string>
+    <string name="ui_220" formatted="false">"Installer et utiliser"</string>
+    <string name="ui_221" formatted="false">"Installer uniquement"</string>
+    <string name="ui_222" formatted="false">"Installation…"</string>
+    <string name="ui_223">"Impossible de lire %1$s : %2$s"</string>
+    <string name="ui_224" formatted="false">"★ Recommandé"</string>
+    <string name="ui_225" formatted="false">"⚠ Inadapté à ce GPU"</string>
+    <string name="ui_226" formatted="false">"KYTYPS5 PLUS / EN JEU"</string>
+    <string name="ui_227" formatted="false">"Menu du jeu"</string>
+    <string name="ui_228" formatted="false">"Modifiez la surcouche ou quittez le jeu."</string>
+    <string name="ui_229" formatted="false">"Reprendre le jeu"</string>
+    <string name="ui_230" formatted="false">"Masquer les commandes tactiles"</string>
+    <string name="ui_231" formatted="false">"Afficher les commandes tactiles"</string>
+    <string name="ui_232" formatted="false">"Modifier les commandes tactiles"</string>
+    <string name="ui_233" formatted="false">"Masquer le HUD"</string>
+    <string name="ui_234" formatted="false">"Afficher le HUD"</string>
+    <string name="ui_235" formatted="false">"Réinitialiser la position du HUD"</string>
+    <string name="ui_236">"Style du HUD : %1$s"</string>
+    <string name="ui_237" formatted="false">"Quitter le jeu"</string>
+    <string name="ui_238" formatted="false">"Quitter le jeu ?"</string>
+    <string name="ui_239" formatted="false">"Fermer le jeu et revenir à la bibliothèque ? La progression non sauvegardée peut être perdue."</string>
+    <string name="ui_240" formatted="false">"Masquer/afficher"</string>
+    <string name="ui_241" formatted="false">"Opacité −"</string>
+    <string name="ui_242" formatted="false">"Opacité +"</string>
+    <string name="ui_243" formatted="false">"Réinitialiser"</string>
+    <string name="ui_244" formatted="false">"Enregistrer pour ce jeu"</string>
+    <string name="ui_245" formatted="false">"Enregistrer par défaut"</string>
+    <string name="ui_246" formatted="false">"Touchez d’abord une commande."</string>
+    <string name="ui_247" formatted="false">"Disposition par défaut restaurée (non enregistrée)."</string>
+    <string name="ui_248" formatted="false">"Impossible d’enregistrer les commandes."</string>
+    <string name="ui_249" formatted="false">" (masqué)"</string>
+    <string name="ui_250" formatted="false">"Faites glisser une commande"</string>
+    <string name="ui_251">"%1$s · opacité %2$s%%"</string>
+    <string name="ui_252" formatted="false">"HUD de performances. Faites glisser pour déplacer."</string>
+    <string name="ui_253" formatted="false">"IMAGE MS"</string>
+    <string name="ui_254" formatted="false">"CPU APP"</string>
+    <string name="ui_255" formatted="false">"TEMP BAT"</string>
+    <string name="ui_256" formatted="false">"APP MB"</string>
+    <string name="ui_257" formatted="false">"SWAP GB"</string>
+    <string name="ui_258" formatted="false">"BATTERIE"</string>
+    <string name="ui_259" formatted="false">"Bibliothèque du moteur manquante. Réinstallez un APK complet."</string>
+    <string name="ui_260" formatted="false">"Désactiver l’illumination globale (GI)"</string>
+    <string name="ui_261" formatted="false">"Désactive l’éclairage indirect. Peut modifier les couleurs, notamment jaunir le sol. Laissez désactivé pour conserver l’apparence originale. Indépendant du rendu par tuiles."</string>
+    <string name="ui_262" formatted="false">"Désactiver l’éclairage par tuiles (tiled)"</string>
+    <string name="ui_263" formatted="false">"Utilise l’éclairage alternatif sans changer la GI. Peut affecter les performances. Désactivez en cas d’anomalies visuelles."</string>
+    <string name="ui_264" formatted="false">"Désactiver le public"</string>
+    <string name="ui_265" formatted="false">"Supprime le public et réduit sa préparation. Combattants et règles inchangés."</string>
+    <string name="ui_266" formatted="false">"Désactiver arbitre et personnages en bord de ring"</string>
+    <string name="ui_267" formatted="false">"Masque ces personnages et réduit leur animation. Le gain peut varier ; les règles restent inchangées."</string>
+    <string name="ui_268" formatted="false">"Réduire la qualité des ombres"</string>
+    <string name="ui_269" formatted="false">"Utilise des ombres locales moins détaillées sans désactiver l’éclairage."</string>
+    <string name="ui_270" formatted="false">"Réduire la distance de détail (LOD)"</string>
+    <string name="ui_271" formatted="false">"Utilise des modèles plus simples à moindre distance. Les objets lointains peuvent perdre des détails."</string>
+    <string name="ui_272" formatted="false">"Désactiver la profondeur de champ"</string>
+    <string name="ui_273" formatted="false">"Désactive le flou de profondeur de champ. Peut améliorer les performances. Version du jeu compatible requise."</string>
+    <string name="ui_274" formatted="false">"Résolution des ombres : 768×768 (25 %)"</string>
+    <string name="ui_275" formatted="false">"Résolution des ombres : 1536×1536 (50 %)"</string>
+    <string name="ui_276" formatted="false">"Réduit la résolution des ombres sans changer l’image. Les ombres peuvent perdre des détails. Expérimental ; une seule option."</string>
+    <string name="ui_277" formatted="false">"Désactiver l’occlusion ambiante"</string>
+    <string name="ui_278" formatted="false">"Supprime les ombres de contact. Peut réduire la charge GPU."</string>
+    <string name="ui_279" formatted="false">"Désactiver le halo lumineux"</string>
+    <string name="ui_280" formatted="false">"Supprime les halos des zones lumineuses. Peut réduire le post-traitement."</string>
+    <string name="ui_281" formatted="false">"Désactiver le brouillard volumétrique"</string>
+    <string name="ui_282" formatted="false">"Supprime le brouillard volumétrique. Atmosphère et visibilité peuvent changer."</string>
+    <string name="ui_283" formatted="false">"Désactiver le flou de mouvement"</string>
+    <string name="ui_284" formatted="false">"Supprime le flou lié aux mouvements de caméra et d’objets."</string>
+    <string name="ui_285" formatted="false">"Forcer le ray tracing désactivé"</string>
+    <string name="ui_286" formatted="false">"Maintient le ray tracing désactivé. C’est déjà le réglage par défaut ; aucun gain démontré."</string>
+    <string name="ui_287" formatted="false">"Désactiver les ombres dynamiques"</string>
+    <string name="ui_288" formatted="false">"Supprime les ombres dynamiques. L’éclairage précalculé peut rester."</string>
+    <string name="ui_289" formatted="false">"Désactiver les reflets écran"</string>
+    <string name="ui_290" formatted="false">"Supprime les reflets écran. Les surfaces réfléchissantes peuvent perdre des détails."</string>
+    <string name="ui_291" formatted="false">"Réduire le coût de l’éclairage ray tracing"</string>
+    <string name="ui_292" formatted="false">"Met à jour l’éclairage ray tracing à demi-fréquence. Peut adoucir les contours ; résolution indépendante."</string>
+    <string name="ui_293" formatted="false">"Réduire la mémoire de profondeur (expérimental)"</string>
+    <string name="ui_294" formatted="false">"Divise par deux les grandes dimensions des buffers de profondeur si possible. Peut réduire la mémoire et affecter les ombres."</string>
+    <string name="ui_295" formatted="false">"Réduire la mémoire des effets HDR (expérimental)"</string>
+    <string name="ui_296" formatted="false">"Divise par deux les buffers d’effets haute précision compatibles. L’éclairage et le post-traitement peuvent changer."</string>
+    <string name="ui_297" formatted="false">"Compatibilité graphique Turnip (expérimental)"</string>
+    <string name="ui_298" formatted="false">"Tente de restaurer la géométrie manquante avec Turnip compatible. Peut causer des défauts ou plantages."</string>
+    <string name="ui_299">"Aucune recommandation pour Adreno %1$s."</string>
+    <string name="ui_300">"Turnip Gen8 V%1$s prend en charge Adreno 8xx."</string>
+    <string name="ui_301">"Turnip Gen8 avant V%1$s a des problèmes connus sur Adreno 830."</string>
+    <string name="ui_302">"Mainline Turnip v%1$s (gen8) prend en charge Adreno 8xx."</string>
+    <string name="ui_303">"Plus ancien que Mainline Turnip v%1$s fourni."</string>
+    <string name="ui_304" formatted="false">"Conçu pour Adreno 7xx."</string>
+    <string name="ui_305">"Pilote Qualcomm pour Adreno 840, pas %1$s."</string>
+    <string name="ui_306" formatted="false">"Les anciennes versions v25 peuvent causer un écran noir sur Adreno 8xx."</string>
+    <string name="ui_307" formatted="false">"Conçu pour Adreno 8xx (gen8)."</string>
+    <string name="ui_308" formatted="false">"Turnip v26.2 ou ultérieur prend en charge Adreno 8xx."</string>
+    <string name="ui_309" formatted="false">"Non testé sur Adreno 8xx."</string>
+    <string name="ui_310" formatted="false">"Turnip v25 ou ultérieur prend en charge Adreno 7xx."</string>
+    <string name="ui_311" formatted="false">"Non testé sur Adreno 7xx."</string>
+    <string name="ui_312">"Dossier introuvable : %1$s"</string>
+    <string name="ui_313">"Ce n’est pas un dossier : %1$s"</string>
+    <string name="ui_314">"Impossible de lire %1$s. Vérifiez les permissions et le dossier des jeux."</string>
+    <string name="ui_315">"Impossible de créer %1$s"</string>
+    <string name="ui_316">"Impossible de lire le paquet du pilote : %1$s"</string>
+    <string name="ui_317">"Paquet de pilote invalide : %1$s absent."</string>
+    <string name="ui_318">"%1$s ne contient pas de libraryName valide."</string>
+    <string name="ui_319">"Le ZIP ne contient pas %1$s."</string>
+    <string name="ui_320">"Impossible de déplacer le pilote vers %1$s"</string>
+    <string name="ui_321" formatted="false">"Impossible de relire le pilote importé."</string>
+    <string name="ui_322">"Le paquet dépasse %1$s Mio"</string>
+    <string name="ui_323">"Adresse de téléchargement non fiable : %1$s"</string>
+    <string name="ui_324">"Téléchargement incomplet : %1$s sur %2$s octets"</string>
+    <string name="ui_325">"Somme de contrôle différente : %1$s, attendu %2$s"</string>
+    <string name="ui_326">"Impossible d’enregistrer %1$s"</string>
+    <string name="ui_327">"Échec du téléchargement : %1$s"</string>
+    <string name="ui_328" formatted="false">"GitHub a renvoyé une réponse inattendue. Vérifiez la connexion."</string>
+    <string name="ui_329" formatted="false">"GitHub a renvoyé 304 sans liste en cache."</string>
+    <string name="ui_330" formatted="false">"Limite GitHub atteinte (60 requêtes/heure)"</string>
+    <string name="ui_331">"GitHub a refusé la requête (HTTP %1$s)"</string>
+    <string name="ui_332">"GitHub a renvoyé HTTP %1$s"</string>
+    <string name="ui_333">"Impossible d’accéder à GitHub : %1$s"</string>
+    <string name="ui_334">"Liste mise en cache il y a %1$s."</string>
+    <string name="ui_335" formatted="false">"Impossible de préparer la configuration. Consultez les journaux."</string>
+    <string name="ui_336" formatted="false">"Variables de pilote invalides. Utilisez un KEY=VALUE par ligne."</string>
+</resources>

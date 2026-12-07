@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "id": "astro_resolution_cap",
-  "name": "Reduzir passes (nível nativo mínimo)",
-  "description": "Seleciona o menor nível nativo de cena e reduz passes internos, preservando as dimensões e transições originais. Não muda a resolução de saída nem a escala do emulador. Independente dos ajustes de iluminação e buffers de saída.",
+  "name": "Limite de passes automático",
+  "description": "Otimização interna aplicada automaticamente em Astro Bot PPSA21564 01.007.000. Mantém o limite estável testado; independente das opções de iluminação.",
   "launch": {
     "gamePatch": "astro_resolution_cap.json"
   }

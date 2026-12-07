@@ -1,6 +1,8 @@
 package com.kytyps5.android.drivers
 
 import android.app.Activity
+import com.kytyps5.android.tr
+import com.kytyps5.android.trDetail
 import android.app.AlertDialog
 import android.graphics.Typeface
 import android.view.View
@@ -61,7 +63,7 @@ class DriverBrowserDialog(
             orientation = LinearLayout.HORIZONTAL
             addView(spinner, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(Button(activity).apply {
-                text = "Refresh"
+                text = activity.tr("Refresh")
                 setOnClickListener { load(forceRefresh = true) }
             })
         }
@@ -81,9 +83,9 @@ class DriverBrowserDialog(
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
         AlertDialog.Builder(activity)
-            .setTitle("Download GPU drivers")
+            .setTitle(activity.tr("Download GPU drivers"))
             .setView(ScrollView(activity).apply { addView(content) })
-            .setNegativeButton("Close", null)
+            .setNegativeButton(activity.tr("Close"), null)
             .setOnDismissListener {
                 cancelled.set(true)
                 worker.shutdown()
@@ -94,7 +96,7 @@ class DriverBrowserDialog(
     private fun load(forceRefresh: Boolean) {
         val current = ++request
         val target = repo
-        status.text = "Loading ${target.slug}…"
+        status.text = activity.tr("Loading %1\$s…", target.slug)
         list.removeAllViews()
         background {
             if (model == null) model = adrenoModel()
@@ -105,19 +107,19 @@ class DriverBrowserDialog(
 
     private fun render(result: CatalogResult) {
         list.removeAllViews()
-        val gpu = model?.let { "Adreno $it" } ?: "GPU not detected"
+        val gpu = model?.let { "Adreno $it" } ?: activity.tr("GPU not detected")
         when (result) {
-            is CatalogResult.Failure -> status.text = "$gpu · ${result.message}"
+            is CatalogResult.Failure -> status.text = "$gpu · ${activity.trDetail(result.message)}"
             is CatalogResult.Releases -> {
-                val source = if (result.fromCache) "cached" else "live"
-                status.text = listOfNotNull("$gpu · ${result.releases.size} releases ($source)", result.note).joinToString("\n")
+                val source = if (result.fromCache) activity.tr("cached") else activity.tr("live")
+                status.text = listOfNotNull(activity.tr("%1\$s · %2\$s releases (%3\$s)", gpu, result.releases.size, source), result.note?.let { activity.trDetail(it) }).joinToString("\n")
                 result.releases.forEach(::addRelease)
             }
         }
     }
 
     private fun addRelease(release: DriverRelease) {
-        val pre = if (release.prerelease) " · pre-release" else ""
+        val pre = if (release.prerelease) activity.tr(" · pre-release") else ""
         list.addView(text("${release.title}  ${release.publishedDate}$pre", 15f, bold = true).apply { setPadding(0, 12.dp, 0, 2.dp) })
         release.assets
             .map { it to DriverAdvisor.advise(model, release.tag, it.name) }
@@ -130,23 +132,23 @@ class DriverBrowserDialog(
         val info = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             addView(text("${asset.name}  (${megabytes(asset.size)})", 14f))
-            val badge = advice.verdict.badge.let { if (it.isEmpty()) "" else "$it: " }
-            addView(text(badge + advice.reason, 12f, secondary = advice.verdict != DriverAdvisor.Verdict.RECOMMENDED))
+            val badge = activity.tr(advice.verdict.badge).let { if (it.isEmpty()) "" else "$it: " }
+            addView(text(badge + activity.trDetail(advice.reason), 12f, secondary = advice.verdict != DriverAdvisor.Verdict.RECOMMENDED))
         }
         addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         addView(Button(activity).apply {
-            text = "Get"
+            text = activity.tr("Get")
             setOnClickListener { download(asset) }
         })
     }
 
     private fun download(asset: DriverAsset) {
         if (busy) {
-            status.text = "Wait for the current download or install to finish."
+            status.text = activity.tr("Wait for the current download or install to finish.")
             return
         }
         busy = true
-        status.text = "Downloading ${asset.name}…"
+        status.text = activity.tr("Downloading %1\$s…", asset.name)
         background {
             var lastPercent = -1
             val result = downloader.download(
@@ -156,7 +158,7 @@ class DriverBrowserDialog(
                     if (percent != lastPercent) {
                         lastPercent = percent
                         val progress = if (total > 0) "$percent%" else "$percent MB"
-                        onUi { status.text = "Downloading ${asset.name}… $progress" }
+                        onUi { status.text = activity.tr("Downloading %1\$s…", asset.name) + " $progress" }
                     }
                 },
                 isCancelled = cancelled::get,
@@ -165,7 +167,7 @@ class DriverBrowserDialog(
                 when (result) {
                     is DownloadResult.Failure -> {
                         busy = false
-                        status.text = result.message
+                        status.text = activity.trDetail(result.message)
                     }
                     is DownloadResult.Done -> confirmInstall(asset, result)
                 }
@@ -174,18 +176,18 @@ class DriverBrowserDialog(
     }
 
     private fun confirmInstall(asset: DriverAsset, done: DownloadResult.Done) {
-        status.text = "Downloaded ${asset.name}."
+        status.text = activity.tr("Downloaded %1\$s.", asset.name)
         val check = when (done.verified) {
-            true -> "✓ matches the sha256 GitHub published"
-            null -> "GitHub published no checksum for this file"
-            false -> "✗ mismatch"
+            true -> activity.tr("✓ matches the sha256 GitHub published")
+            null -> activity.tr("GitHub published no checksum for this file")
+            false -> activity.tr("✗ mismatch")
         }
         AlertDialog.Builder(activity)
-            .setTitle("Install ${asset.name}?")
+            .setTitle(activity.tr("Install %1\$s?", asset.name))
             .setMessage("sha256: ${done.sha256}\n$check")
-            .setPositiveButton("Install and use") { _, _ -> install(done.file, useNow = true) }
-            .setNeutralButton("Install only") { _, _ -> install(done.file, useNow = false) }
-            .setNegativeButton("Cancel") { _, _ ->
+            .setPositiveButton(activity.tr("Install and use")) { _, _ -> install(done.file, useNow = true) }
+            .setNeutralButton(activity.tr("Install only")) { _, _ -> install(done.file, useNow = false) }
+            .setNegativeButton(activity.tr("Cancel")) { _, _ ->
                 done.file.delete()
                 busy = false
             }
@@ -197,12 +199,12 @@ class DriverBrowserDialog(
     }
 
     private fun install(file: File, useNow: Boolean) {
-        status.text = "Installing…"
+        status.text = activity.tr("Installing…")
         background {
             val result = try {
                 file.inputStream().use(store::import)
             } catch (e: IOException) {
-                DriverImportResult.Failure("Could not read ${file.name}: ${e.message}")
+                DriverImportResult.Failure(activity.tr("Could not read %1\$s: %2\$s", file.name, e.message.orEmpty()))
             } finally {
                 file.delete()
             }
@@ -212,10 +214,10 @@ class DriverBrowserDialog(
                 if (activity.isDestroyed) return@runOnUiThread
                 when (result) {
                     is DriverImportResult.Imported -> {
-                        status.text = "Installed ${result.driver.label}."
+                        status.text = activity.tr("Installed %1\$s.", result.driver.label)
                         onInstalled(result.driver, useNow)
                     }
-                    is DriverImportResult.Failure -> status.text = result.message
+                    is DriverImportResult.Failure -> status.text = activity.trDetail(result.message)
                 }
             }
         }

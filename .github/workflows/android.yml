@@ -356,7 +356,7 @@ jobs:
       - name: Version
         id: version
         run: |
-          name="0.1.0"
+          name="0.2.0"
           echo "name=$name" >> "$GITHUB_OUTPUT"
           echo "code=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
 

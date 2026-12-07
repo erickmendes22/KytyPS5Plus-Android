@@ -38,13 +38,13 @@ object PresentationChoiceRow {
             addView(LinearLayout(activity).apply {
                 orientation=LinearLayout.VERTICAL
                 addView(TextView(activity).apply {
-                    text=entry.title
+                    text=activity.tr(entry.title)
                     textSize=15f
                     setTextColor(Color.rgb(233,242,253))
                     setTypeface(typeface,Typeface.BOLD)
                 })
                 addView(TextView(activity).apply {
-                    text=entry.description
+                    text=activity.tr(entry.description)
                     textSize=12f
                     setTextColor(Color.rgb(156,177,199))
                     setPadding(0,dp(3),dp(8),0)
@@ -52,19 +52,19 @@ object PresentationChoiceRow {
             },LinearLayout.LayoutParams(0,-2,1f))
             addView(summary,LinearLayout.LayoutParams(-2,-2))
             fun update() {
-                summary.text=choices[selected].second
-                contentDescription=entry.title+": "+choices[selected].second
+                summary.text=activity.tr(choices[selected].second)
+                contentDescription=activity.tr(entry.title)+": "+activity.tr(choices[selected].second)
             }
             update()
             isFocusable=true
             setOnClickListener {
-                AlertDialog.Builder(activity).setTitle(entry.title)
-                    .setSingleChoiceItems(choices.map { it.second }.toTypedArray(),selected) { dialog,which ->
+                AlertDialog.Builder(activity).setTitle(activity.tr(entry.title))
+                    .setSingleChoiceItems(choices.map { activity.tr(it.second) }.toTypedArray(),selected) { dialog,which ->
                         selected=which
                         onChange(choices[which].first)
                         update()
                         dialog.dismiss()
-                    }.setNegativeButton("Cancelar",null).show()
+                    }.setNegativeButton(activity.tr("Cancelar"),null).show()
             }
         }
     }
