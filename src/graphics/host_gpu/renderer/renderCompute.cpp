@@ -7457,6 +7457,11 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 		const ScopedDebugLabel label(vk_buffer, "cs", program.shader_hash);
 		// A packed program runs group_pack guest groups along X per host group (x is even).
 		const uint32_t host_x = thread_group_x / std::max(program.info.group_pack, 1u);
+		if (buffer.CrashCaptureEnabled()) {
+			buffer.RecordCrashOp({submit_id, program.shader_hash, 0, 0,
+			    descriptor_dispatch.buffer ? AstroCrashEvidence::Kind::DispatchIndirect : AstroCrashEvidence::Kind::Dispatch,
+			    host_x, thread_group_y, thread_group_z, descriptor_dispatch.buffer ? 1u : 0u});
+		}
 		if (descriptor_dispatch.buffer) {
 			vk_buffer.dispatchIndirect(descriptor_dispatch.buffer, descriptor_dispatch.offset);
 		} else {
@@ -8037,6 +8042,12 @@ void RenderExecutor::DispatchIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	{
 		p8_v4_use=DemonsP8Reference::MarkUse(vk_buffer,std::move(p8_use));
 		const ScopedDebugLabel label(vk_buffer, "cs-indirect", program.shader_hash);
+		if (buffer.CrashCaptureEnabled()) {
+			buffer.RecordCrashOp({submit_id, program.shader_hash, 0, args_addr,
+			    split_on_cpu ? AstroCrashEvidence::Kind::Dispatch : AstroCrashEvidence::Kind::DispatchIndirect,
+			    split_on_cpu ? args.x : 0u, split_on_cpu ? args.y : 0u, split_on_cpu ? args.z : 0u,
+			    split_on_cpu ? 2u : 0u});
+		}
 		if (split_on_cpu) {
 			RecordGuestDispatch(vk_buffer, limits, {args.x, args.y, args.z}, program, pipeline);
 		} else {

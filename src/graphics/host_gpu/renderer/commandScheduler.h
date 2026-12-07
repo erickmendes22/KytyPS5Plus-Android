@@ -9,6 +9,7 @@
 #include "graphics/host_gpu/renderer/render.h"
 
 #include <array>
+#include <memory>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -140,6 +141,7 @@ private:
 		uint32_t          debug_arg0 {0}, debug_arg1 {0}, debug_arg2 {0}, debug_arg3 {0};
 		uint64_t          debug_arg4 {0};
 		uint32_t          work {0}; // draws + dispatches (KYTY_SUBMIT_STATS)
+		std::shared_ptr<const AstroCrashEvidence::Ops> crash_ops;
 	};
 
 	void BeginNext();
@@ -173,6 +175,8 @@ private:
 	// Counts queued and active priority callbacks until their publication completes.
 	std::atomic<uint64_t>        m_priority_outstanding {0};
 	std::jthread                 m_priority_thread;
+	// Accessed under the existing graphics queue mutex; only allocated on affected drivers.
+	std::unique_ptr<AstroCrashEvidence::History> m_crash_history;
 	std::queue<PendingSubmit>    m_submit_queue;
 	std::mutex                   m_submit_mutex;
 	std::condition_variable      m_submit_available;

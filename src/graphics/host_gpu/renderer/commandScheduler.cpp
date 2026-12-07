@@ -553,6 +553,8 @@ uint64_t CommandScheduler::SubmitInternal(SubmitInfo submit, bool wait_immediate
 	pending.debug_arg3      = m_command.m_debug_arg3;
 	pending.debug_arg4      = m_command.m_debug_arg4;
 	pending.work            = m_work_since_submit;
+	if (m_command.CrashCaptureEnabled())
+		pending.crash_ops = std::make_shared<AstroCrashEvidence::Ops>(m_command.m_crash_ops);
 
 	SubmitPending(pending, external_semaphores, wait_immediately);
 	m_gpu_timer.Submitted(pending.tick);
@@ -637,6 +639,41 @@ void CommandScheduler::QueueSubmitBatch(std::span<const PendingSubmit> batch) {
 		for (const auto& pending: batch) {
 			SubmitStats::NoteSubmit(pending.work, elapsed / batch.size());
 			Common::PerfStats::Count(Common::PerfStats::Counter::Submits);
+			if (pending.crash_ops) {
+				if (!m_crash_history)
+					m_crash_history = std::make_unique<AstroCrashEvidence::History>();
+				m_crash_history->Push({pending.tick, pending.debug_submit_id, pending.debug_arg4,
+				    pending.debug_op, pending.debug_arg0, pending.debug_arg1, pending.debug_arg2,
+				    pending.debug_arg3, pending.work, static_cast<int32_t>(result), *pending.crash_ops});
+			}
+		}
+		if (m_crash_history && result != vk::Result::eSuccess) {
+			const auto completed = m_master.KnownGpuTick();
+			const auto& history = *m_crash_history;
+			std::fprintf(stderr, "[ASTRO_GPU_FAULT_WINDOW] scheduler=%p known_completed=%llu accepted_before=%llu batch=%zu retained=%zu missing_after_completed=%d scope=recorded_draw_dispatch_not_all_gpu_ops\n",
+			    static_cast<void*>(this), static_cast<unsigned long long>(completed),
+			    static_cast<unsigned long long>(m_master.SubmittedTick()), batch.size(),
+			    history.Size(), int(AstroCrashEvidence::MissingAfter(history, completed)));
+			for (size_t i = 0; i < history.Size(); ++i) {
+				const auto& s = history.At(i);
+				// Retain a short completed control and the entire retained unresolved window.
+				if (s.tick < completed && completed - s.tick > 2) continue;
+				std::fprintf(stderr, "[ASTRO_GPU_FAULT_SUBMIT] tick=%llu known_complete=%d result=%d work=%u last_tag=%u submit=%llu args=%u,%u,%u,%u,%016llx operations=%llu retained=%zu truncated=%d\n",
+				    static_cast<unsigned long long>(s.tick), int(s.tick <= completed), s.result, s.work, s.op,
+				    static_cast<unsigned long long>(s.submit), s.arg0, s.arg1, s.arg2, s.arg3,
+				    static_cast<unsigned long long>(s.arg4),
+				    static_cast<unsigned long long>(s.ops.Total()), s.ops.Size(), int(s.ops.Truncated()));
+				for (size_t j = 0; j < s.ops.Size(); ++j) {
+					const auto& op = s.ops.At(j);
+					std::fprintf(stderr, "[ASTRO_GPU_FAULT_OP] tick=%llu ordinal=%llu submit=%llu kind=%u shader=%016llx ps=%016llx guest_args=%016llx xyz=%u,%u,%u path=%u\n",
+					    static_cast<unsigned long long>(s.tick),
+					    static_cast<unsigned long long>(s.ops.Total() - s.ops.Size() + j),
+					    static_cast<unsigned long long>(op.submit), static_cast<unsigned>(op.kind),
+					    static_cast<unsigned long long>(op.shader), static_cast<unsigned long long>(op.pixel),
+					    static_cast<unsigned long long>(op.args_address), op.x, op.y, op.z, op.path);
+				}
+			}
+			std::fflush(stderr);
 		}
 	}
 

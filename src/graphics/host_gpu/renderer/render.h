@@ -1,6 +1,7 @@
 #ifndef EMULATOR_INCLUDE_EMULATOR_GRAPHICS_GRAPHICSRENDER_H_
 #define EMULATOR_INCLUDE_EMULATOR_GRAPHICS_GRAPHICSRENDER_H_
 
+#include "graphics/host_gpu/renderer/astroCrashEvidence.h"
 #include "graphics/host_gpu/renderer/demonsQueueProbe.h"
 #include "common/abi.h"
 #include "common/assert.h"
@@ -151,6 +152,10 @@ public:
 
 	void SetDebugInfo(uint32_t op, uint64_t submit_id, uint32_t arg0 = 0, uint32_t arg1 = 0,
 	                  uint32_t arg2 = 0, uint32_t arg3 = 0, uint64_t arg4 = 0);
+	[[nodiscard]] bool CrashCaptureEnabled() const noexcept { return m_crash_enabled; }
+	void RecordCrashOp(const AstroCrashEvidence::OpStamp& stamp) noexcept {
+		m_crash_ops.Push(stamp);
+	}
 	// Render passes are deferred: BeginRendering opens a secondary command buffer that collects
 	// the pass's draws, and EndRendering records begin/execute/end into the primary. Commands
 	// recorded through Handle() while a pass is open therefore execute BEFORE the pass; only
@@ -242,6 +247,8 @@ private:
 	uint32_t            m_debug_arg2      = 0;
 	uint32_t            m_debug_arg3      = 0;
 	uint64_t            m_debug_arg4      = 0;
+	bool m_crash_enabled = false;
+	AstroCrashEvidence::Ops m_crash_ops{};
 	mutable RenderState m_render_state;
 	mutable bool        m_rendering   = false;
 	mutable uint64_t    m_pass_shader  = 0;

@@ -263,6 +263,14 @@ uint64_t HleSyscall(FEXCore::Core::CpuStateFrame* frame, uint64_t arg0, uint64_t
 	thunk(call_frame);
 	if (enabled) {
 		const uint64_t result = call_frame.IntReturn();
+		// Persist failures independently of the rolling ring, which the next launch replaces.
+		if (result != 0 && (name.ends_with("::PthreadRwlockRdlock") ||
+		                    name.ends_with("::pthread_rwlock_rdlock"))) {
+			std::fprintf(stderr, "[ASTRO_HLE_RWLOCK_ERROR] tid=%ld caller=%016llx lock=%016llx result=%016llx\n",
+			    syscall(SYS_gettid), static_cast<unsigned long long>(caller),
+			    static_cast<unsigned long long>(arg0), static_cast<unsigned long long>(result));
+			std::fflush(stderr);
+		}
 		if (sampled) RecordBootHle("RETURN", id, name, caller, result, 0, 0);
 		else if (is_mutex && result != 0)
 			RecordBootHle("MUTEX_ERROR", id, name, caller, result, arg0, 0);

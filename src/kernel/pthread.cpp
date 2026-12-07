@@ -2540,12 +2540,26 @@ int KYTY_SYSV_ABI PthreadRwlockRdlock(PthreadRwlock* rwlock) {
 	    pthread_static_objects->CreateObject(rwlock, PthreadStaticObject::Type::Rwlock));
 
 	if (rwlock == nullptr) {
+#if defined(__ANDROID__)
+		std::fprintf(stderr, "[RWLOCK_RDLOCK_ERROR] tid=%ld reason=null_lock result=%08x\n",
+		    syscall(SYS_gettid), static_cast<unsigned>(KERNEL_ERROR_EINVAL));
+		std::fflush(stderr);
+#endif
 		return KERNEL_ERROR_EINVAL;
 	}
 
 	EXIT_NOT_IMPLEMENTED(*rwlock == nullptr);
 
-	return RwlockLockCooperative(*rwlock, false, nullptr);
+	const auto result = RwlockLockCooperative(*rwlock, false, nullptr);
+#if defined(__ANDROID__)
+	if (result != 0) {
+		std::fprintf(stderr, "[RWLOCK_RDLOCK_ERROR] tid=%ld reason=%s lock=%p result=%08x\n",
+		    syscall(SYS_gettid), g_pthread_self == nullptr ? "missing_guest_thread" : "cooperative_error",
+		    static_cast<void*>(rwlock), static_cast<unsigned>(result));
+		std::fflush(stderr);
+	}
+#endif
+	return result;
 }
 
 int KYTY_SYSV_ABI PthreadRwlockTimedrdlock(PthreadRwlock* rwlock, KernelUseconds usec) {

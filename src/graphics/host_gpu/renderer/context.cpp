@@ -22,6 +22,7 @@
 #include <cstring>
 #include <cstdlib>
 #include "graphics/host_gpu/renderer/ufcPerf.h"
+#include "graphics/presentation/window/vulkanDriver.h"
 namespace Libs::Graphics {
 
 CommandBuffer::CommandBuffer(CommandScheduler& scheduler)
@@ -93,6 +94,14 @@ void CommandBuffer::BindGraphicsPipeline(vk::Pipeline pipeline) const {
 }
 
 void CommandBuffer::Begin() {
+	// Vulkan binary identity is established before a command buffer can begin.
+	static const bool capture = AstroCrashEvidence::EnabledFor(
+	    UfcPerf::AstroEnabled(), VulkanDriver::DriverCacheIdentity());
+	m_crash_enabled = capture;
+	if (capture) {
+		SetDebugInfo(static_cast<uint32_t>(CommandBufferDebugOp::Unknown), 0);
+		m_crash_ops.Clear();
+	}
 	m_record_shadow.Reset();
 	m_pass_pipeline = nullptr;
 	EXIT_IF(m_rendering || IsInvalid());

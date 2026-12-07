@@ -5074,6 +5074,12 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		                                  label_vs != nullptr ? label_vs->shader_hash : 0,
 		                                  label_ps != nullptr ? label_ps->shader_hash : 0);
 		const auto issue_draw = [&] {
+			if (buffer.CrashCaptureEnabled()) {
+				buffer.RecordCrashOp({submit_id, label_vs ? label_vs->shader_hash : 0,
+				    label_ps ? label_ps->shader_hash : 0, indirect ? indirect->args_addr : index_source.address,
+				    AstroCrashEvidence::Kind::Draw, draw.index_count, draw.instance_count,
+				    static_cast<uint32_t>(topology), mesh_emulated ? 2u : mesh_active ? 1u : 0u});
+			}
 			if (mesh_emulated && indirect != nullptr) {
 				vk_buffer.drawIndexedIndirect(emulated_mesh.draw_buffer, emulated_mesh.draw_offset, 1,
 				                              5 * sizeof(uint32_t));

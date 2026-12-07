@@ -702,9 +702,9 @@ bool RouteGeneratedGuestSegv(void* context, uintptr_t address) {
         }
         char line[512]{};
         const int len = std::snprintf(line, sizeof(line),
-            "[FEX_GUEST_EXCEPTION] rip=%016llx trap=%u signal=%u code=%d error=%u "
+            "[FEX_GUEST_EXCEPTION] tid=%ld rip=%016llx trap=%u signal=%u code=%d error=%u "
             "rax=%016llx rsp=%016llx rbp=%016llx rdi=%016llx rsi=%016llx readable=%zu bytes=%s\n",
-            static_cast<unsigned long long>(s.rip), static_cast<unsigned>(fault.TrapNo),
+            syscall(SYS_gettid), static_cast<unsigned long long>(s.rip), static_cast<unsigned>(fault.TrapNo),
             static_cast<unsigned>(fault.Signal), static_cast<int>(fault.si_code),
             static_cast<unsigned>(fault.err_code),
             static_cast<unsigned long long>(s.gregs[GuestRegisters::kRax]),
