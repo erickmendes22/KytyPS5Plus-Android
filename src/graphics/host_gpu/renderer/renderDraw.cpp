@@ -732,7 +732,7 @@ RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderCo
 		state.astro_reopen_evidence.Observe(coverage, {
 		    .address = image.info.data.address, .version = image.ContentVersion(),
 		    .tick = m_context.GetCommandScheduler().CurrentTick(),
-		    .frame = m_context.GetGpu().GetFrameNum(), .shader = shader,
+		    .frame = static_cast<uint64_t>(m_context.GetGpu().GetFrameNum()), .shader = shader,
 		    .base_level = view.base_level, .levels = view.level_count,
 		    .base_layer = view.base_layer, .layers = view.layer_count});
 	};
