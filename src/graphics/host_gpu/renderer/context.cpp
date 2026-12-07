@@ -274,6 +274,39 @@ void CommandBuffer::RecordBeginRendering(const RenderState& state, bool secondar
 			    static_cast<unsigned long long>(static_cast<VkPipelineStageFlags2>(stages)));
 	}
 	Handle().beginRendering(rendering);
+	// Compare the complete admitted scope, not just an image stamp. Another
+	// attachment can mask the old omission by contributing the same access.
+	const auto& evidence = state.astro_reopen_evidence;
+	if (evidence.ranges) {
+		static std::atomic_uint64_t scopes{0}, mixed_scopes{0}, added_scopes{0};
+		const auto n = scopes.fetch_add(1, std::memory_order_relaxed) + 1;
+		const auto access = static_cast<uint64_t>(static_cast<VkAccessFlags2>(state.astro_reopen_access));
+		const auto added = evidence.Added(access);
+		const auto mixed = evidence.mixed
+		    ? mixed_scopes.fetch_add(1, std::memory_order_relaxed) + 1 : 0;
+		const auto changed = added
+		    ? added_scopes.fetch_add(1, std::memory_order_relaxed) + 1 : 0;
+		const auto sample = [](uint64_t v) { return v && (v <= 16 || (v & (v - 1)) == 0); };
+		if (sample(n) || sample(mixed) || sample(changed)) {
+			const auto& w = evidence.sample;
+			std::printf("[ASTRO_PASS_COVERAGE] scopes=%llu mixed_total=%llu changed_total=%llu "
+			            "frame=%llu acquire_tick=%llu shader=0x%llx address=0x%llx version_at_acquire=%llu "
+			            "base_mip=%u levels=%u base_layer=%u layers=%u selected=%u barriered=%u "
+			            "ranges=%u multi=%u mixed=%u old_scope=0x%llx new_scope=0x%llx added=0x%llx "
+			            "recorded=1 secondary=%u\n",
+			    static_cast<unsigned long long>(n),
+			    static_cast<unsigned long long>(mixed_scopes.load(std::memory_order_relaxed)),
+			    static_cast<unsigned long long>(added_scopes.load(std::memory_order_relaxed)),
+			    static_cast<unsigned long long>(w.frame), static_cast<unsigned long long>(w.tick),
+			    static_cast<unsigned long long>(w.shader), static_cast<unsigned long long>(w.address),
+			    static_cast<unsigned long long>(w.version),
+			    w.base_level, w.levels, w.base_layer, w.layers, w.selected, w.barriered,
+			    evidence.ranges, evidence.multi, evidence.mixed,
+			    static_cast<unsigned long long>(evidence.old_access),
+			    static_cast<unsigned long long>(access), static_cast<unsigned long long>(added),
+			    static_cast<unsigned>(secondary));
+		}
+	}
 	Common::PerfStats::Count(Common::PerfStats::Counter::RenderPasses);
 }
 

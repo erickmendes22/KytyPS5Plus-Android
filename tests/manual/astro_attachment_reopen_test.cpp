@@ -10,7 +10,7 @@
 namespace Reopen = Libs::Graphics::AstroAttachmentReopen;
 namespace Patch = Loader::AstroPatchIdentity;
 struct Write { uint64_t source_address; std::vector<uint8_t> off,on; };
-struct State { unsigned attachment; unsigned astro_reopen_access; bool operator==(const State&) const = default; };
+struct State { unsigned attachment; unsigned astro_reopen_access; Reopen::PassEvidence astro_reopen_evidence {}; bool operator==(const State&) const = default; };
 int main() {
     const Write patch{0x73eb993,
         {0x45,0x84,0xf6,0x0f,0x84,0xed,0x08,0,0,0x45,0x31,0xf6,0x4c,0x8d,0x3d,0xea,0x78,0xa4,1,0x41,0xb4,0x30},
@@ -45,6 +45,12 @@ int main() {
                 const unsigned old=covered==0 && (access&writes) ? access : 0u;
                 assert(c.selected==n && c.barriered==covered && c.missing==expected);
                 assert(c.Mixed()==(covered>0 && covered<n && expected!=0));
+                Reopen::PassEvidence evidence {};
+                evidence.Observe(c, {.address=0x528c30000,.version=17,.tick=11137,.frame=22,.shader=9,
+                    .base_level=0,.levels=1,.base_layer=0,.layers=n});
+                assert(evidence.old_access==old && evidence.Added(expected)==(expected&~old));
+                assert(evidence.ranges==1 && evidence.multi==(n>1) && evidence.mixed==unsigned(c.Mixed()));
+                assert(evidence.sample.selected==n && evidence.sample.barriered==covered);
                 old_mismatches += old!=expected;
                 ++cases;
             }
@@ -57,9 +63,37 @@ int main() {
     assert(mixed.Mixed() && mixed.missing==depth);
     Reopen::Coverage<unsigned> inactive {};
     assert(!inactive.Mixed() && inactive.missing==0);
-    State a{1,0}, b{1,color}, c{2,color};
+    unsigned aggregate_cases=0;
+    for (unsigned a:{0u,color,depth,depth|shader,color|depth})
+    for (unsigned b:{0u,color,depth,depth|shader,color|depth})
+    for (unsigned ma=0;ma<8;++ma) for (unsigned mb=0;mb<8;++mb) {
+        Reopen::Coverage<unsigned> x {}, y {};
+        for (unsigned i=0;i<3;++i) {
+            x.Observe((ma & (1u<<i))!=0,a,writes);
+            y.Observe((mb & (1u<<i))!=0,b,writes);
+        }
+        Reopen::PassEvidence e {};
+        e.Observe(x,{.address=1}); e.Observe(y,{.address=2});
+        const unsigned actual=(ma==7?0:a)|(mb==7?0:b);
+        const unsigned old=(ma==0?a:0)|(mb==0?b:0);
+        assert((x.missing|y.missing)==actual && e.old_access==old && e.Added(actual)==(actual&~old));
+        assert(e.ranges==2 && e.multi==2 && e.mixed==unsigned(x.Mixed())+unsigned(y.Mixed()));
+        assert(e.sample.address==(!x.Mixed()&&y.Mixed()?2u:1u));
+        ++aggregate_cases;
+    }
+    Reopen::Coverage<unsigned> full {}, skipped {};
+    full.Observe(true,depth,writes); skipped.Observe(false,depth,writes);
+    Reopen::PassEvidence e {};
+    e.Observe(full,{.address=1}); e.Observe(mixed,{.address=2});
+    assert(e.sample.address==2 && e.Added(depth)==depth);
+    e.Observe(skipped,{.address=3});
+    assert(e.Added(depth)==0 && e.mixed==1 && e.sample.address==2);
+    Reopen::PassEvidence disabled {};
+    disabled.Observe(inactive,{.address=999});
+    assert(disabled.ranges==0 && disabled.sample.address==0);
+    State a{1,0}, b{1,color,e}, c{2,color,e};
     Reopen::IgnoreScope(a); Reopen::IgnoreScope(b); Reopen::IgnoreScope(c);
     assert(a==b && !(a==c));
-    assert(cases==1048560 && old_mismatches==524152);
-    std::printf("PASS: %u coverage cases, %u old predicate mismatches, exact three-layer counterexample, byte gate and same-pass identity\n",cases,old_mismatches);
+    assert(cases==1048560 && old_mismatches==524152 && aggregate_cases==1600);
+    std::printf("PASS: %u coverage cases, %u old predicate mismatches, %u aggregate scope controls, exact three-layer counterexample, byte gate and same-pass identity\n",cases,old_mismatches,aggregate_cases);
 }

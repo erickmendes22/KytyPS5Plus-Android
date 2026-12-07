@@ -724,6 +724,18 @@ RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderCo
 #endif
 	auto&       cache = m_context.GetTextureCache();
 	RenderState state {};
+	const auto record_reopen = [&](const auto& coverage, const Image& image,
+	                               const ImageViewInfo& view) {
+		if (!coverage.selected) return;
+		state.astro_reopen_access |= coverage.missing;
+		const auto shader = stages.empty() ? uint64_t{0} : stages.back()->runtime->program->shader_hash;
+		state.astro_reopen_evidence.Observe(coverage, {
+		    .address = image.info.data.address, .version = image.ContentVersion(),
+		    .tick = m_context.GetCommandScheduler().CurrentTick(),
+		    .frame = m_context.GetGpu().GetFrameNum(), .shader = shader,
+		    .base_level = view.base_level, .levels = view.level_count,
+		    .base_layer = view.base_layer, .layers = view.layer_count});
+	};
 	state.width                 = std::numeric_limits<uint32_t>::max();
 	state.height                = std::numeric_limits<uint32_t>::max();
 	state.guest_width           = std::numeric_limits<uint32_t>::max();
@@ -867,7 +879,7 @@ RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderCo
 			                                     view.layer_count},
 			              buffer.Handle(), PassEnd::Attach, astro_reopen_sync ? &coverage : nullptr);
 		}
-		state.astro_reopen_access |= coverage.missing;
+		record_reopen(coverage, image, view);
 		const auto extent       = target.Extent();
 		const auto view_extent  = AttachmentViewExtent(image, view);
 		state.width             = std::min(state.width, view_extent.width);
@@ -1012,7 +1024,7 @@ RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderCo
 		              ImageSubresourceRange {view.base_level, view.level_count, view.base_layer,
 		                                     view.layer_count},
 		              buffer.Handle(), PassEnd::Attach, astro_reopen_sync ? &coverage : nullptr);
-		state.astro_reopen_access |= coverage.missing;
+		record_reopen(coverage, image, view);
 		const auto view_extent    = AttachmentViewExtent(image, view);
 		state.width               = std::min(state.width, view_extent.width);
 		state.height              = std::min(state.height, view_extent.height);

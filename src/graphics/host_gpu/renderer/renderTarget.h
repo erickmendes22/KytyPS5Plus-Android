@@ -2,6 +2,7 @@
 #define EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_RENDERTARGET_H_
 
 #include "graphics/host_gpu/vulkanCommon.h"
+#include "graphics/host_gpu/renderer/astroAttachmentReopen.h"
 
 #include <array>
 #include <cstdint>
@@ -43,6 +44,7 @@ struct RenderState {
 
 	// Recording-only dependency metadata, ignored when comparing an open pass.
 	vk::AccessFlags2 astro_reopen_access {};
+	AstroAttachmentReopen::PassEvidence astro_reopen_evidence {};
 
 	bool operator==(const RenderState&) const = default;
 };
