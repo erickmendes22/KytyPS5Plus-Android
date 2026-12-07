@@ -35,23 +35,17 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
         // LaunchArgs, not user-selected game patches. Retain manifests only
         // as historical evidence; never expose or reconcile them as enabled.
         private val fixedDsPresets = setOf("exterior64", "srtordered")
-        // Never migrate the rejected combined setting into either new switch.
-        private val retiredAstroPresets = setOf("nonrt", "particle_screen_cull", "dof_optional")
-        private val astroCapVariants = setOf("astro_resolution_cap", "astro_resolution_cap_1009")
+        // Do not revive rejected presets. Migrate only the retired, visually
+        // stable #1009 comparison to its stable native-minimum successor.
+        private val retiredAstroPresets = setOf("nonrt", "particle_screen_cull", "dof_optional", "astro_resolution_cap_1009")
 
-        // The historical reference and corrected cap share 28 writes. Never
-        // merge them; prefer the newly selected one, defaulting to corrected.
         internal fun normalizedAstroChoice(
             titleId: String,
             selected: Set<String>,
-            previous: Set<String> = emptySet(),
         ): Set<String> {
             if (!titleId.equals("PPSA21564", ignoreCase = true)) return selected
             val active = selected - retiredAstroPresets
-            val variants = active.intersect(astroCapVariants)
-            if (variants.size <= 1) return active
-            val keep = (variants - previous).singleOrNull() ?: "astro_resolution_cap"
-            return active - (variants - keep)
+            return if ("astro_resolution_cap_1009" in selected) active + "astro_resolution_cap" else active
         }
 
         /** One CSM size at a time; prefer the newly selected choice. */
@@ -138,7 +132,7 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
         val previous = settings.enabledPresets(titleId)
         val stored = if (titleId.equals("PPSA23566", ignoreCase = true))
             selectedUfcGroups(enabledIds) else if (titleId.equals("PPSA21564", ignoreCase = true))
-            normalizedAstroChoice(titleId, enabledIds, previous) else if (titleId.equals("PPSA01341", ignoreCase = true))
+            normalizedAstroChoice(titleId, enabledIds) else if (titleId.equals("PPSA01341", ignoreCase = true))
             effectivePresetIds(titleId, enabledIds) else normalizedShadowChoice(titleId, enabledIds, previous)
         settings.setEnabledPresets(titleId, stored)
         reconcile(titleId)

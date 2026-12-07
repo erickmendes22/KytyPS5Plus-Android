@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "astro_resolution_cap",
   "name": "Reduzir passes (nível nativo mínimo)",
-  "description": "Mantém os 28 ajustes do limite parcial e seleciona o menor nível nativo de cena pelo seletor original, sem reescrever as tabelas adicionais que causavam piscadas. A resolução de saída e a escala interna do emulador continuam nas configurações escolhidas. Independente de GI e non-tiled. Alternativa exclusiva ao limite parcial #1009.",
+  "description": "Seleciona o menor nível nativo de cena e reduz passes internos, preservando as dimensões e transições originais. Não muda a resolução de saída nem a escala do emulador. Independente dos ajustes de iluminação e buffers de saída.",
   "launch": {
     "gamePatch": "astro_resolution_cap.json"
   }

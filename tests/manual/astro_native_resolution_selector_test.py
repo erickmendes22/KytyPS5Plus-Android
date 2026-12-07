@@ -8,6 +8,7 @@ On x86-64 Linux this exercises the actual original instructions. It does not
 validate rendering, resource allocation, visual correctness or performance.
 """
 import ctypes
+import hashlib
 import json
 import mmap
 import pathlib
@@ -17,9 +18,9 @@ import struct
 assert platform.machine() in ("x86_64", "AMD64")
 root = pathlib.Path(__file__).resolve().parents[2]
 assets = root / "android/app/src/main/assets/presets/PPSA21564"
-patch = json.loads((assets / "astro_resolution_cap/launch/astro_resolution_cap.json").read_text())
-legacy = json.loads((assets / "astro_resolution_cap_1009/launch/astro_resolution_cap_1009.json").read_text())
-assert patch["mods"][0] == legacy["mods"][0]
+stable = assets / "astro_resolution_cap/launch/astro_resolution_cap.json"
+assert hashlib.sha256(stable.read_bytes()).hexdigest() == "44ec48420265eeaa0ca818599114910dce9627ae1578334788d1b647149ca0a3"
+patch = json.loads(stable.read_text())
 assert len(patch["mods"][0]["memory"]) == 28
 assert len(patch["mods"]) == 2 and len(patch["mods"][1]["memory"]) == 1
 write = patch["mods"][1]["memory"][0]

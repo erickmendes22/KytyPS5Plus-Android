@@ -94,7 +94,6 @@ class GameSettingsDialog(
         // Exclusive alternatives; other game patches remain independent.
         val alternativeIds = when {
             titleId.equals("PPSA02721", ignoreCase = true) -> setOf("shadow50", "shadow25")
-            titleId.equals("PPSA21564", ignoreCase = true) -> setOf("astro_resolution_cap", "astro_resolution_cap_1009")
             else -> emptySet()
         }
         if (alternativeIds.isNotEmpty()) {

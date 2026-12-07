@@ -1,0 +1,19 @@
+{
+  "id": "PPSA21564",
+  "version": "01.007.000",
+  "process": "eboot.bin",
+  "name": "Astro Bot: native HD output buffers",
+  "mods": [
+    {
+      "name": "Initialize native output at 1920x1080",
+      "enabled": true,
+      "memory": [
+        {
+          "offset": "0x2b2acb",
+          "off": "48b8000f000070080000",
+          "on": "48b88007000038040000"
+        }
+      ]
+    }
+  ]
+}
