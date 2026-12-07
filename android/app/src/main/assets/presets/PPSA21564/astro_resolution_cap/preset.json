@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "id": "astro_resolution_cap",
-  "name": "Limitar resolucao interna e pos-processamento",
-  "description": "PPSA21564 01.007.000: limita os níveis internos a 1280x720, 1664x936 e 1920x1080 e o pós-processamento a 1920x1080, com ajuste das tabelas de resolução da cena. Independente de GI, non-tiled e mesh shaders. Reduz nitidez. Alternativa exclusiva ao limite parcial #1009.",
+  "name": "Reduzir passes (nível nativo mínimo)",
+  "description": "Mantém os 28 ajustes do limite parcial e seleciona o menor nível nativo de cena pelo seletor original, sem reescrever as tabelas adicionais que causavam piscadas. A resolução de saída e a escala interna do emulador continuam nas configurações escolhidas. Independente de GI e non-tiled. Alternativa exclusiva ao limite parcial #1009.",
   "launch": {
     "gamePatch": "astro_resolution_cap.json"
   }

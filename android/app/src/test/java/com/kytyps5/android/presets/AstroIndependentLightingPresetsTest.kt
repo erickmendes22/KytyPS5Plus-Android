@@ -1,8 +1,6 @@
 package com.kytyps5.android.presets
 
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.security.MessageDigest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -50,117 +48,86 @@ class AstroIndependentLightingPresetsTest {
         assertEquals(1,original.getJSONArray("mods").length())
     }
 
-    @Test fun resolutionCapIndependentAndDisjoint() {
+    @Test fun nativeMinimumPreservesHistoricalWritesAndOutputSettings() {
         val cap = "astro_resolution_cap"
+        val reference = "astro_resolution_cap_1009"
         val nonTiled = "astro_nontiled"
         val gi = "astro_disable_gi"
         val active = GamePresets.activePerformancePresets("PPSA21564", catalog.forTitle("PPSA21564"))
-        val preset = active.single { it.id == cap }
-        assertNull(preset.launch.renderScale)
-        assertTrue(preset.launch.env.isEmpty())
-        val patch = JSONObject(File(root, "$cap/launch/${preset.launch.gamePatch}").readText())
-        assertEquals("PPSA21564", patch.getString("id"))
-        assertEquals("01.007.000", patch.getString("version"))
-        val mods = patch.getJSONArray("mods")
-        assertEquals(1, mods.length())
-        val writes = mods.getJSONObject(0).getJSONArray("memory")
-        assertEquals(44, writes.length())
-        val occupied = mutableSetOf<Long>()
-        for (i in 0 until writes.length()) {
-            val entry = writes.getJSONObject(i)
-            val off = entry.getString("off")
-            val on = entry.getString("on")
-            assertEquals(off.length, on.length)
-            assertTrue(off.isNotEmpty() && off.length % 2 == 0 && off != on)
-            assertTrue(off.matches(Regex("[0-9a-f]+")) && on.matches(Regex("[0-9a-f]+")))
-            val start = entry.getString("offset").removePrefix("0x").toLong(16)
-            for (byte in 0 until off.length / 2) assertTrue(occupied.add(start + byte))
+        fun patchFile(id: String): File {
+            val preset = active.single { it.id == id }
+            assertNull(preset.launch.renderScale)
+            assertTrue(preset.launch.env.isEmpty())
+            return File(root, "$id/launch/${preset.launch.gamePatch}")
         }
-        val sceneWrites = (0 until writes.length()).map { writes.getJSONObject(it) }
-            .associateBy { it.getString("offset") }
-        val sceneExpected = mapOf(
-            "0x70d006c" to "c5f96e05549a7101",
-            "0x70cff59" to "c5f96e056b9b7101",
-            "0x70d00b2" to "c5f96e0562fb2701",
-            "0x70d00f5" to "c5f96e051ffb2701",
-            "0x70d0074" to "48b900050000d0020000",
-            "0x70cff61" to "48b980060000a8030000",
-            "0x70d00ba" to "48b98007000038040000",
-            "0x70d00fd" to "48b98007000038040000")
-        for ((offset,on) in sceneExpected) assertEquals(on,sceneWrites.getValue(offset).getString("on"))
-        assertTrue((0x73eb993L until 0x73eb993L + 22).none { it in occupied })
-        assertTrue((0x711d0b3L until 0x711d0b3L + 13).none { it in occupied })
-        for (mask in 0..7) {
-            val selected = listOf(cap, nonTiled, gi).filterIndexed { i, _ -> mask and (1 shl i) != 0 }.toSet()
-            assertEquals(selected, GamePresets.effectivePresetIds("PPSA21564", selected))
-        }
-    }
-
-    private fun decode(value: String): ByteBuffer =
-        ByteBuffer.wrap(value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()).order(ByteOrder.LITTLE_ENDIAN)
-
-    @Test fun correctedSceneConsumersAndExactHistoricalReference() {
-        val base = File(root, "astro_resolution_cap/launch/astro_resolution_cap.json")
-        val legacy = File(root, "astro_resolution_cap_1009/launch/astro_resolution_cap_1009.json")
+        val legacy = patchFile(reference)
         val digest = MessageDigest.getInstance("SHA-256").digest(legacy.readBytes())
             .joinToString("") { "%02x".format(it.toInt() and 255) }
         assertEquals("98437e7388a0c7f9b884d2cd6b160df2384f1f1d853524086a057e6f70af8d3d", digest)
-        fun writes(file: File) = JSONObject(file.readText()).getJSONArray("mods")
-            .getJSONObject(0).getJSONArray("memory")
-        val all = writes(base)
-        val historical = writes(legacy)
-        assertEquals(28, historical.length())
-        assertEquals(44, all.length())
-        repeat(28) { i -> assertEquals(historical.getJSONObject(i).toString(), all.getJSONObject(i).toString()) }
-        val byAddress = (0 until all.length()).associate {
-            val w = all.getJSONObject(it)
-            w.getString("offset").removePrefix("0x").toLong(16) to w
+        fun mods(file: File): org.json.JSONArray {
+            val json = JSONObject(file.readText())
+            assertEquals("PPSA21564", json.getString("id"))
+            assertEquals("01.007.000", json.getString("version"))
+            assertEquals("eboot.bin", json.getString("process"))
+            return json.getJSONArray("mods")
         }
-        val widths = listOf(1280, 1664, 1664, 1920, 1920)
-        val heights = listOf(720, 936, 936, 1080, 1080)
-        val originalWidths = listOf(1920, 2432, 2432, 3328, 3840)
-        val originalHeights = listOf(1080, 1368, 1368, 1872, 2160)
-        fun data(address: Long, side: String) = decode(byAddress.getValue(address).getString(side))
-        fun u16(address: Long, side: String) = data(address, side).let { b -> List(5) { b.short.toInt() and 65535 } }
-        fun u32(address: Long, side: String) = data(address, side).let { b -> List(5) { b.int } }
-        assertEquals(originalWidths, u16(0x8718f48, "off"))
-        assertEquals(originalHeights, u16(0x8718f52, "off"))
-        assertEquals(widths, u16(0x8718f48, "on"))
-        assertEquals(heights, u16(0x8718f52, "on"))
-        assertEquals(originalWidths.map { (it+15)/16 }, u32(0x87e9860, "off"))
-        assertEquals(originalHeights.map { (it+15)/16 }, u32(0x87e984c, "off"))
-        assertEquals(widths.map { (it+15)/16 }, u32(0x87e9860, "on"))
-        assertEquals(heights.map { (it+15)/16 }, u32(0x87e984c, "on"))
-        assertEquals(widths, u32(0x8488dd4, "on"))
-        assertEquals(heights, u32(0x8488dc0, "on"))
-        val table = data(0x87edb60, "on").let { b -> List(5) { b.float } }
-        assertEquals(widths.map { it.toFloat() }, table)
-        val denominatorSites = listOf(0x73d6232L, 0x73d61e9L, 0x73d61e9L, 0x73d623cL, 0x73d6246L)
-        val sceneSites = listOf(0x70d006cL, 0x70cff59L, 0x70cff59L, 0x70d00b2L, 0x70d00f5L)
-        val originalConstants = listOf(0x834fc1cL, 0x834f7c8L, 0x834f7c8L, 0x834f7c4L, 0x834f194L)
-        val sceneConstants = listOf(0x87e9ac8L, 0x87e9accL, 0x87e9accL, 0x834fc1cL, 0x834fc1cL)
-        val denominator = denominatorSites.mapIndexed { i, address ->
-            val w = byAddress.getValue(address)
-            assertTrue(w.getString("off").startsWith("c5fa101d"))
-            assertTrue(w.getString("on").startsWith("c5fa101d"))
-            assertEquals(originalConstants[i], address + 8 + data(address, "off").getInt(4))
-            val dest = address + 8 + data(address, "on").getInt(4)
-            assertEquals(0x87edb60L + 4 * (if (i==2) 1 else i), dest)
-            table[((dest - 0x87edb60L)/4).toInt()]
-        }
-        assertEquals(widths.map { it.toFloat() }, denominator)
-        sceneSites.forEachIndexed { i, address ->
-            assertEquals(sceneConstants[i], address + 8 + data(address,"on").getInt(4))
-            val dim = data(address+8,"on")
-            assertEquals(widths[i], dim.getInt(2))
-            assertEquals(heights[i], dim.getInt(6))
-        }
-        for (i in 0..4) for (j in 0..4) {
-            assertEquals(widths[j].toFloat()/widths[i], table[j]/denominator[i], 0f)
-            if (i==j) {
-                assertEquals(1f, table[j]/denominator[i], 0f)
-                assertTrue(table[j]/originalWidths[i] != 1f)
+        val historical = mods(legacy)
+        val current = mods(patchFile(cap))
+        assertEquals(1, historical.length())
+        assertEquals(2, current.length())
+        assertEquals(historical.getJSONObject(0).toString(), current.getJSONObject(0).toString())
+        assertEquals(28, historical.getJSONObject(0).getJSONArray("memory").length())
+        val selector = current.getJSONObject(1)
+        assertTrue(selector.getBoolean("enabled"))
+        val writes = selector.getJSONArray("memory")
+        assertEquals(1, writes.length())
+        val write = writes.getJSONObject(0)
+        assertEquals("0xc5361e", write.getString("offset"))
+        assertEquals("80b855a52f000074108b8030ae2f00", write.getString("off"))
+        assertEquals("31c090909090909090909090909090", write.getString("on"))
+        val occupied = mutableSetOf<Long>()
+        for (file in listOf(patchFile(cap), patchFile(nonTiled), patchFile(gi))) {
+            val mm = mods(file)
+            for (j in 0 until mm.length()) {
+                val ww = mm.getJSONObject(j).getJSONArray("memory")
+                for (i in 0 until ww.length()) {
+                    val w = ww.getJSONObject(i)
+                    val off = w.getString("off")
+                    val on = w.getString("on")
+                    assertEquals(off.length, on.length)
+                    assertTrue(off.isNotEmpty() && off.length % 2 == 0 && off != on)
+                    assertTrue(off.matches(Regex("[0-9a-f]+")) && on.matches(Regex("[0-9a-f]+")))
+                    val address = w.getString("offset").removePrefix("0x").toLong(16)
+                    for (byte in 0 until off.length / 2) assertTrue(occupied.add(address + byte))
+                }
             }
+        }
+        // The native frame gate, compare, mode transition and scene selector
+        // are outside the new replacement. Do not reintroduce #1010/#1029.
+        assertTrue((0xc53394L until 0xc533b2L).none { it in occupied })
+        assertTrue((0xc5362dL until 0xc53654L).none { it in occupied })
+        assertTrue((0x70cff0cL until 0x70d0138L).none { it in occupied })
+        assertTrue((0x73d61d9L until 0x73d6262L).none { it in occupied })
+        assertTrue((0x8718f48L until 0x8718f5cL).none { it in occupied })
+        assertTrue((0x87e984cL until 0x87e9874L).none { it in occupied })
+
+        val dir = java.nio.file.Files.createTempDirectory("astro-cap-merge").toFile()
+        try {
+            val combiner = PresetGamePatchCombiner(dir)
+            val merged = JSONObject(combiner.combine("PPSA21564",
+                listOf(cap, nonTiled, gi).map { it to patchFile(it) }).readText()).getJSONArray("mods")
+            assertEquals(4, merged.length())
+            assertEquals(31, (0 until merged.length()).sumOf {
+                merged.getJSONObject(it).getJSONArray("memory").length()
+            })
+            val historicalMerged = JSONObject(combiner.combine("PPSA21564",
+                listOf(reference, nonTiled, gi).map { it to patchFile(it) }).readText()).getJSONArray("mods")
+            assertEquals(3, historicalMerged.length())
+            assertEquals(30, (0 until historicalMerged.length()).sumOf {
+                historicalMerged.getJSONObject(it).getJSONArray("memory").length()
+            })
+        } finally {
+            dir.deleteRecursively()
         }
     }
 

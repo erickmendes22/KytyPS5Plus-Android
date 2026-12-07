@@ -2,7 +2,7 @@
   "id": "PPSA21564",
   "version": "01.007.000",
   "process": "eboot.bin",
-  "name": "Astro Bot: limite interno e pos-processamento",
+  "name": "Astro Bot: limite parcial e seletor de cena nativo",
   "mods": [
     {
       "name": "Limite interno 720p-1080p e pos-processamento 1080p",
@@ -147,86 +147,17 @@
           "offset": "0x87edb60",
           "off": "0000f04400001845000018450000504500007045",
           "on": "0000a0440000d0440000d0440000f0440000f044"
-        },
+        }
+      ]
+    },
+    {
+      "name": "Select lowest native scene mode; retain original change notification",
+      "enabled": true,
+      "memory": [
         {
-          "offset": "0x70d006c",
-          "off": "c5f96e05a8fb2701",
-          "on": "c5f96e05549a7101"
-        },
-        {
-          "offset": "0x70cff59",
-          "off": "c5f96e0567f82701",
-          "on": "c5f96e056b9b7101"
-        },
-        {
-          "offset": "0x70d00b2",
-          "off": "c5f96e050af72701",
-          "on": "c5f96e0562fb2701"
-        },
-        {
-          "offset": "0x70d00f5",
-          "off": "c5f96e0597f02701",
-          "on": "c5f96e051ffb2701"
-        },
-        {
-          "offset": "0x70d0074",
-          "off": "48b98007000038040000",
-          "on": "48b900050000d0020000"
-        },
-        {
-          "offset": "0x70cff61",
-          "off": "48b98009000058050000",
-          "on": "48b980060000a8030000"
-        },
-        {
-          "offset": "0x70d00ba",
-          "off": "48b9000d000050070000",
-          "on": "48b98007000038040000"
-        },
-        {
-          "offset": "0x70d00fd",
-          "off": "48b9000f000070080000",
-          "on": "48b98007000038040000"
-        },
-        {
-          "offset": "0x73d6232",
-          "off": "c5fa101de299f700",
-          "on": "c5fa101d26794101"
-        },
-        {
-          "offset": "0x73d61e9",
-          "off": "c5fa101dd795f700",
-          "on": "c5fa101d73794101"
-        },
-        {
-          "offset": "0x73d623c",
-          "off": "c5fa101d8095f700",
-          "on": "c5fa101d28794101"
-        },
-        {
-          "offset": "0x73d6246",
-          "off": "c5fa101d468ff700",
-          "on": "c5fa101d22794101"
-        },
-        {
-          "offset": "0x8718f48",
-          "off": "800780098009000d000f",
-          "on": "00058006800680078007"
-        },
-        {
-          "offset": "0x8718f52",
-          "off": "38045805580550077008",
-          "on": "d002a803a80338043804"
-        },
-        {
-          "offset": "0x87e984c",
-          "off": "4400000056000000560000007500000087000000",
-          "on": "2d0000003b0000003b0000004400000044000000"
-        },
-        {
-          "offset": "0x87e9860",
-          "off": "780000009800000098000000d0000000f0000000",
-          "on": "5000000068000000680000007800000078000000"
+          "offset": "0xc5361e",
+          "off": "80b855a52f000074108b8030ae2f00",
+          "on": "31c090909090909090909090909090"
         }
       ]
     }
