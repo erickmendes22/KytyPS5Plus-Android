@@ -140,7 +140,8 @@ void TestAstroFanValidation() {
     unsigned checks=0;
     for(unsigned mask=0;mask<64;++mask){
         auto words=job.user_data;auto groups=job.workgroup_counts;
-        if(mask&1)words[2]^=1;if(mask&2)groups[1]^=1;
+        if(mask&1)words[2]^=1;
+        if(mask&2)groups[1]^=1;
         Runtime r{words,job.shader_base+(mask&4?4:0),mask&8?map2:map1,job.indirect_args_address+(mask&16?4:0),mask&32?std::span<const uint32_t>{}:std::span<const uint32_t>{groups}};
         assert(SameInputs(job,r)==(mask==0));++checks;
     }
@@ -158,7 +159,7 @@ void TestAstroFanValidation() {
         if(mask&Flat)b.flattened_srt.push_back(1);
         if(mask&User)b.user_data.push_back(1);
         if(mask&Reads)b.specialization_reads.push_back(1);
-        if(mask&Fill)b.uniform_fill=1;
+        if(mask&Libs::Graphics::AstroFanValidation::Fill)b.uniform_fill=1;
         if(mask&Specialization)spec=1;
         if(mask&Bindless)b.bindless_heaps.push_back(1);
         if(mask&Native)b.native_srt=std::make_shared<int>(7);
