@@ -135,6 +135,8 @@ bool DescribeRayOriginBacking(uint64_t row, DemonsRayOriginWatch::Mapping& mappi
 // True when [vaddr, vaddr + size) lies in committed guest mappings.
 [[nodiscard]] bool     IsMappedRange(uint64_t vaddr, uint64_t size);
 bool                   TryReadBufferBacking(uint64_t vaddr, void* data, uint64_t size);
+// Buffer-only ordinary scalar publication for the Astro Android recorder.
+bool                   TryReadAstroScalarBacking(uint64_t vaddr, void* data, uint64_t size);
 // GPU-command-thread resource-table read for titles whose scalar descriptors can be
 // produced by prior GPU image or buffer passes. Reconciles an unambiguous native
 // image owner before reading dirty buffer bytes; never guesses an image alias.

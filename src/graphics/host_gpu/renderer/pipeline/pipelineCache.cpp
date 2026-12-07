@@ -182,7 +182,7 @@ void PipelineCacheLog(fmt::format_string<Args...> format, Args&&... args) {
 	Log::WriteToConsoleAndLog(message);
 }
 
-// Only called for an actual recorder-side fan request, after title loading.
+// Called on the recorder-side resource walk, after title loading.
 bool AstroFanValidationEnabled() {
 #if defined(__ANDROID__)
     static const bool enabled = PipelineCacheTitleId() == "PPSA21564";
@@ -281,8 +281,11 @@ bool ReadShaderScalarMemory(void*, uint64_t address, std::span<uint32_t> values)
 	    ? Libs::LibKernel::Memory::TryReadShaderResourceBacking(
 	          address, values.data(), values.size_bytes(), true,
 		          Libs::LibKernel::Memory::ShaderResourceRead::OrdinaryScalar)
-	    : Libs::LibKernel::Memory::TryReadBacking(
-	          address, values.data(), values.size_bytes());
+	    : GuestGpu::IsGpuThread() && AstroFanValidationEnabled()
+	        ? Libs::LibKernel::Memory::TryReadAstroScalarBacking(
+	              address, values.data(), values.size_bytes())
+	        : Libs::LibKernel::Memory::TryReadBacking(
+	              address, values.data(), values.size_bytes());
 	DemonsSrtHot::NoteDispatchOperand(address, values, ok);
 	if (!ok) {
 		std::ranges::fill(values, 0u);
