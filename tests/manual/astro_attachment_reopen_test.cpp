@@ -1,6 +1,7 @@
 #include "graphics/host_gpu/renderer/astroAttachmentReopen.h"
 #include "loader/astroPatchIdentity.h"
 #include <cassert>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <string_view>
@@ -31,19 +32,34 @@ int main() {
     Patch::non_tiled_applied.store(true); assert(Patch::NonTiledApplied());
     Patch::ResetNonTiled(); assert(!Patch::NonTiledApplied());
     constexpr unsigned writes=2|8, color=1|2, depth=4|8, shader=16;
-    unsigned cases=0;
-    for (bool active:{false,true}) for (unsigned before=0;before<4;++before)
-    for (unsigned after=before;after<5;++after) for (unsigned access=0;access<32;++access) {
-        const auto expected=active && before==after && (access&writes) ? access:0u;
-        assert(Reopen::MissingScope(active,before,after,access,writes)==expected);
-        ++cases;
+    unsigned cases=0, old_mismatches=0;
+    for (unsigned n=1;n<=16;++n) {
+        for (unsigned mask=0;mask<(1u<<n);++mask) {
+            const unsigned covered=std::popcount(mask);
+            for (unsigned access:{0u,1u,4u,shader,color,depth,depth|shader,color|depth}) {
+                Reopen::Coverage<unsigned> c {};
+                for (unsigned layer=0;layer<n;++layer) {
+                    c.Observe((mask & (1u<<layer))!=0, access, writes);
+                }
+                const unsigned expected=covered<n && (access&writes) ? access : 0u;
+                const unsigned old=covered==0 && (access&writes) ? access : 0u;
+                assert(c.selected==n && c.barriered==covered && c.missing==expected);
+                assert(c.Mixed()==(covered>0 && covered<n && expected!=0));
+                old_mismatches += old!=expected;
+                ++cases;
+            }
+        }
     }
-    assert(Reopen::MissingScope(true,7,7,color,writes)==color);
-    assert(Reopen::MissingScope(true,7,7,depth|shader,writes)==(depth|shader));
-    assert(Reopen::MissingScope(true,7,8,color,writes)==0);
-    assert(Reopen::MissingScope(true,7,7,shader,writes)==0);
+    Reopen::Coverage<unsigned> mixed {};
+    mixed.Observe(false,depth,writes);
+    mixed.Observe(false,depth,writes);
+    mixed.Observe(true,depth,writes);
+    assert(mixed.Mixed() && mixed.missing==depth);
+    Reopen::Coverage<unsigned> inactive {};
+    assert(!inactive.Mixed() && inactive.missing==0);
     State a{1,0}, b{1,color}, c{2,color};
     Reopen::IgnoreScope(a); Reopen::IgnoreScope(b); Reopen::IgnoreScope(c);
     assert(a==b && !(a==c));
-    std::printf("PASS: %u attachment-scope cases, exact byte-gate rejection, same-pass identity\n",cases);
+    assert(cases==1048560 && old_mismatches==524152);
+    std::printf("PASS: %u coverage cases, %u old predicate mismatches, exact three-layer counterexample, byte gate and same-pass identity\n",cases,old_mismatches);
 }

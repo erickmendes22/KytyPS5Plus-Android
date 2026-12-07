@@ -2,6 +2,7 @@
 #define EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_IMAGE_H_
 
 #include "common/alignment.h"
+#include "graphics/host_gpu/renderer/astroAttachmentReopen.h"
 #include "graphics/host_gpu/renderer/image/rpFold.h"
 #include "graphics/host_gpu/renderer/cache/refreshCause.h"
 #include "common/assert.h"
@@ -87,13 +88,15 @@ public:
 	[[nodiscard]] Barriers GetBarriers(vk::ImageLayout                      destination_layout,
 	                                   vk::AccessFlags2                     destination_access,
 	                                   vk::PipelineStageFlags2              destination_stage,
-	                                   std::optional<ImageSubresourceRange> range);
+	                                   std::optional<ImageSubresourceRange> range,
+	                                   AstroAttachmentReopen::Coverage<vk::AccessFlags2>* reopen_coverage = nullptr);
 	// Records the barrier to the new state on `command_buffer` (always the primary buffer).
 	// Ends the open render pass unless the barrier can run ahead of it
 	// (CommandScheduler::CanHoistBarrier); `reason` is what --perf-stats counts the end as.
 	void Transit(vk::ImageLayout destination_layout, vk::AccessFlags2 destination_access,
 	             std::optional<ImageSubresourceRange> range, vk::CommandBuffer command_buffer,
-	             PassEnd reason = PassEnd::Transit);
+	             PassEnd reason = PassEnd::Transit,
+	             AstroAttachmentReopen::Coverage<vk::AccessFlags2>* reopen_coverage = nullptr);
 	void Upload(std::span<const vk::BufferImageCopy> copies, vk::Buffer buffer, uint64_t offset,
 	            uint64_t size);
 	void Download(std::span<const vk::BufferImageCopy> copies, vk::Buffer buffer, uint64_t offset,

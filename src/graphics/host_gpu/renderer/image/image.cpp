@@ -236,7 +236,8 @@ void Image::FlushFoldedClear() {
 Image::Barriers Image::GetBarriers(vk::ImageLayout                      destination_layout,
                                    vk::AccessFlags2                     destination_access,
                                    vk::PipelineStageFlags2              destination_stage,
-                                   std::optional<ImageSubresourceRange> range) {
+                                   std::optional<ImageSubresourceRange> range,
+                                   AstroAttachmentReopen::Coverage<vk::AccessFlags2>* reopen_coverage) {
 	if (rp_fold.NeedsFlush(t_fold_scope != 0)) {
 		FlushFoldedClear();
 	}
@@ -252,6 +253,8 @@ Image::Barriers Image::GetBarriers(vk::ImageLayout                      destinat
 	              range->base_layer != 0 || range->layer_count != info.resources.layers);
 	const bool has_subresource_states = !subresource_states.empty();
 	const bool astro_scope = AstroImageSyncEnabled();
+	constexpr auto attachment_writes = vk::AccessFlagBits2::eColorAttachmentWrite |
+	                                   vk::AccessFlagBits2::eDepthStencilAttachmentWrite;
 	auto final_stage = destination_stage;
 
 	Barriers barriers;
@@ -275,8 +278,12 @@ Image::Barriers Image::GetBarriers(vk::ImageLayout                      destinat
 				                              vk::AccessFlagBits2::eMemoryWrite;
 				const bool     repeated_write =
 				    static_cast<bool>(subresource_state.access_mask & write_access);
-				if (subresource_state.layout != destination_layout ||
-				    subresource_state.access_mask != destination_access || repeated_write) {
+				const bool emits_barrier = subresource_state.layout != destination_layout ||
+				    subresource_state.access_mask != destination_access || repeated_write;
+				if (reopen_coverage) {
+					reopen_coverage->Observe(emits_barrier, destination_access, attachment_writes);
+				}
+				if (emits_barrier) {
 					vk::ImageMemoryBarrier2 barrier {};
 					barrier.srcStageMask                    = subresource_state.pl_stage;
 					barrier.srcAccessMask                   = subresource_state.access_mask;
@@ -312,8 +319,12 @@ Image::Barriers Image::GetBarriers(vk::ImageLayout                      destinat
 		                                vk::AccessFlagBits2::eShaderWrite |
 		                                vk::AccessFlagBits2::eMemoryWrite;
 		const bool     repeated_write = static_cast<bool>(state.access_mask & write_access);
-		if (state.layout == destination_layout && state.access_mask == destination_access &&
-		    !repeated_write) {
+		const bool emits_barrier = state.layout != destination_layout ||
+		    state.access_mask != destination_access || repeated_write;
+		if (reopen_coverage) {
+			reopen_coverage->Observe(emits_barrier, destination_access, attachment_writes);
+		}
+		if (!emits_barrier) {
 			if (astro_scope) state.pl_stage = AstroImageSync::UnbarrieredStages(
 			    state.pl_stage, destination_stage);
 			return {};
@@ -392,7 +403,8 @@ void ClearNewImage(vk::Image image, vk::ImageAspectFlags aspects,
 
 void Image::Transit(vk::ImageLayout destination_layout, vk::AccessFlags2 destination_access,
                     std::optional<ImageSubresourceRange> range, vk::CommandBuffer command_buffer,
-                    PassEnd reason) {
+                    PassEnd reason,
+                    AstroAttachmentReopen::Coverage<vk::AccessFlags2>* reopen_coverage) {
 	const auto block_extent = vk::blockExtent(info.pixel_format);
 	if (ImageInitPolicy::ShouldZeroOnFirstUse(
 	        backing.state.layout == vk::ImageLayout::eUndefined,
@@ -420,7 +432,20 @@ void Image::Transit(vk::ImageLayout destination_layout, vk::AccessFlags2 destina
 		    vk::PipelineStageFlagBits2::eAllGraphics | vk::PipelineStageFlagBits2::eComputeShader;
 	}
 	const auto barriers =
-	    GetBarriers(destination_layout, destination_access, destination_stage, range);
+	    GetBarriers(destination_layout, destination_access, destination_stage, range, reopen_coverage);
+	if (reopen_coverage && reopen_coverage->Mixed()) {
+		static std::atomic_uint64_t mixed_count {0};
+		const auto n = mixed_count.fetch_add(1, std::memory_order_relaxed) + 1;
+		if (n <= 16 || (n & (n - 1)) == 0) {
+			Log::WriteToConsoleAndLog(fmt::format(
+			    "[ASTRO_PASS_MIXED_COVERAGE] count={} address=0x{:x} tick={} selected={} barriered={} "
+			    "access=0x{:x} requested_base_mip={} levels={} base_layer={} layers={}\n",
+			    n, info.data.address, m_scheduler.CurrentTick(), reopen_coverage->selected,
+			    reopen_coverage->barriered, static_cast<uint64_t>(reopen_coverage->missing),
+			    range ? range->base_level : 0, range ? range->level_count : info.resources.levels,
+			    range ? range->base_layer : 0, range ? range->layer_count : info.resources.layers));
+		}
+	}
 	if (barriers.empty()) {
 		return;
 	}
