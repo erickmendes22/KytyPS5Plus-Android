@@ -5,7 +5,6 @@
 #include "graphics/shader/recompiler/ir/ResourceSnapshot.h"
 #include "graphics/host_gpu/renderer/srtCleanPageProof.h"
 #include "graphics/host_gpu/renderer/gpuPipeline.h"
-#include "graphics/host_gpu/renderer/pipeline/astroSrtAuthorityPolicy.h"
 #include "kernel/memory.h"
 
 #include "common/assert.h"
@@ -1140,91 +1139,6 @@ bool TryReadBufferBacking(uint64_t vaddr, void* data, uint64_t size) {
 		}
 	}
 	return read;
-}
-
-// Astro ordinary scalar reads previously bypassed the buffer publication path.
-// Reuse its existing synchronous download only for an intersecting dirty
-// range. Queued buffer publications have their own exact range and tick.
-bool TryReadAstroScalarBacking(uint64_t guest, void* data, uint64_t size) {
-    namespace Policy = Graphics::AstroSrtAuthority;
-    uint64_t address = 0;
-    if (!data || !size || !g_gpu_resources || !Graphics::GuestGpu::IsGpuThread() ||
-        !Kernel::AddressFold::FoldSpan(guest, size, &address) ||
-        !IsGpuAddressRange(address, size))
-        return TryReadBacking(guest, data, size);
-    const auto* back = Graphics::GpuPipeline::BackIfCreated();
-    if (!Graphics::GpuPipeline::OnBack() && back && !back->Idle())
-        return TryReadBacking(guest, data, size);
-    auto& renderer = GetGpuResources();
-    auto& buffers = renderer.GetBufferCache();
-    auto& scheduler = renderer.GetCommandScheduler();
-    auto& images = renderer.GetTextureCache();
-    const auto inspect = [&] {
-        const bool dirty = buffers.HasGpuDirtyBytes(address, size);
-        const bool pending = buffers.HasPendingBackingPublication(address, size);
-        // This contract is buffer-only. Never reconcile ambiguous aliases
-        // through the buffer cache or turn a refused mapped scalar into zero.
-        const bool alias = (dirty || pending) && images.IsRegionGpuModified(address, size);
-        return Policy::State{dirty, pending, alias};
-    };
-    const auto initial = inspect();
-    // No new submission, image search, or wait on the ordinary clean route.
-    if (!initial.dirty && !initial.pending) return TryReadBacking(address, data, size);
-    if (!scheduler.Active()) return TryReadBacking(address, data, size);
-
-    const auto shader = Common::PerfStats::CurrentTraceShader();
-    const auto opcode = Common::PerfStats::CurrentPm4Opcode();
-    const auto reader_tick = scheduler.CurrentTick();
-    uint64_t map_before = 0, virt_before = 0, map_after = 0, virt_after = 0;
-    const bool stamped = GetShaderResourceMappingStamp(map_before, virt_before);
-    const auto writer = initial.dirty && !initial.pending && !initial.image_owner &&
-        !buffers.IsRegionCpuModified(address, size) &&
-        !scheduler.HasOutstandingPriorityBackingWrite(address, size)
-        ? buffers.AstroSrtExactWriterTick(address, size) : 0;
-    std::array<uint8_t, 64> previous{};
-    const bool old_ok = size <= previous.size() && TryReadBacking(address, previous.data(), size);
-    const auto result = Policy::Resolve(inspect, [&] {
-        const auto tick = buffers.PendingBackingPublicationTick(address, size);
-        if (!tick) return !buffers.HasPendingBackingPublication(address, size);
-        if (tick > scheduler.CurrentTick() ||
-            (tick == scheduler.CurrentTick() && scheduler.Current().IsInvalid())) return false;
-        scheduler.Wait(tick);
-        scheduler.WaitPriorityOperations(tick);
-        return !buffers.HasPendingBackingPublication(address, size);
-    }, [&] {
-        // Unknown/overlapping callback writes are not an authority proof.
-        if (scheduler.Current().IsInvalid() ||
-            scheduler.HasOutstandingPriorityBackingWrite(address, size)) return false;
-        buffers.ReadMemory(address, size);
-        return true;
-    }, [&] { return TryReadBacking(address, data, size); });
-    const bool mapping_stable = stamped &&
-        GetShaderResourceMappingStamp(map_after, virt_after) &&
-        map_before == map_after && virt_before == virt_after;
-    const bool resolved = result != Policy::Result::Incomplete;
-    const bool certified = resolved && writer && shader && old_ok && mapping_stable &&
-        !images.IsRegionGpuModified(address, size) &&
-        !scheduler.HasOutstandingPriorityBackingWrite(address, size);
-    const bool mismatch = certified && std::memcmp(previous.data(), data, size) != 0;
-    static thread_local uint64_t reconciled = 0, incomplete = 0, diverged = 0;
-    const auto n = resolved ? ++reconciled : ++incomplete;
-    const auto d = mismatch ? ++diverged : diverged;
-    if (n <= 16 || (n & (n - 1)) == 0 || (mismatch && d <= 64)) {
-        std::string old_hex, new_hex;
-        if (old_ok) for (uint64_t i = 0; i < size; ++i)
-            old_hex += fmt::format("{:02x}", previous[i]);
-        if (resolved && size <= previous.size()) for (uint64_t i = 0; i < size; ++i)
-            new_hex += fmt::format("{:02x}", static_cast<const uint8_t*>(data)[i]);
-        Log::WriteToConsoleAndLog(fmt::format(
-            "[ASTRO_SRT_AUTHORITY] shader={:016x} opcode=0x{:x} address=0x{:x} bytes={} reader_tick={} writer_tick={} dirty={} pending={} image_alias={} mapping_stable={} resolved={} verdict={} old={} published={} reconciled={} incomplete={} divergences={}\n",
-            shader, opcode, address, size, reader_tick, writer, initial.dirty, initial.pending,
-            initial.image_owner, mapping_stable, resolved,
-            certified ? (mismatch ? "DIVERGENCE" : "MATCH") : "INCOMPLETE",
-            old_hex, new_hex, reconciled, incomplete, diverged));
-    }
-    // An unsupported ownership situation retains the existing behavior and
-    // is explicitly not certified. Re-read after any completed publication.
-    return resolved && mapping_stable ? true : TryReadBacking(address, data, size);
 }
 
 // KYTY_SRT_PRECISE_READS (default 1; live knob srt_reads): the SRT evaluator's ordinary reads on the GPU

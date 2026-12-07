@@ -1,4 +1,5 @@
 #include "kernel/fileSystem.h"
+#include "kernel/fileDescriptorLease.h"
 
 #include "common/archive.h"
 #include "common/assert.h"
@@ -94,20 +95,18 @@ struct File {
 
 class FileDescriptors {
 public:
-	FileDescriptors() { EXIT_NOT_IMPLEMENTED(!Common::Thread::IsMainThread()); }
-	virtual ~FileDescriptors() = default;
-
-	KYTY_CLASS_NO_COPY(FileDescriptors);
-
-	int   CreateDescriptor();
-	void  DeleteDescriptor(int d);
-	File* GetFile(int d);
-	File* GetFile(const std::filesystem::path& real_name);
-	void  CloseAll();
-
+    using Lease = std::shared_ptr<File>;
+    FileDescriptors() { EXIT_NOT_IMPLEMENTED(!Common::Thread::IsMainThread()); }
+    KYTY_CLASS_NO_COPY(FileDescriptors);
+    int Install(Lease file) { return m_files.Install(std::move(file)); }
+    Lease GetFile(int d) { return m_files.Get(d); }
+    Lease TakeFile(int d) { return m_files.Remove(d); }
+    Lease GetFile(const std::filesystem::path& real_name) {
+        return m_files.Find([&](const File& f) { return f.real_name==real_name; });
+    }
+    void CloseAll() { m_files.CloseAll(); }
 private:
-	std::vector<File*> m_files;
-	Common::Mutex      m_mutex;
+    FileDescriptorLeaseTable<File,DESCRIPTOR_MIN> m_files;
 };
 
 static MountPoints*     g_mount_points = nullptr;
@@ -218,86 +217,6 @@ static uint64_t ReadDirectory(File* file, void* buf, uint64_t count) {
 
 static int PosixToKernel(int posix_errno) {
 	return KERNEL_ERROR_UNKNOWN + posix_errno;
-}
-
-int FileDescriptors::CreateDescriptor() {
-	Common::LockGuard lock(m_mutex);
-
-	auto* file        = new File {};
-	file->opened      = false;
-	file->directory   = false;
-	file->readable    = false;
-	file->writable    = false;
-	file->append      = false;
-	file->sync_writes = false;
-	file->special     = SpecialFile::None;
-
-	int files_num = static_cast<int>(m_files.size());
-	for (int index = 0; index < files_num; index++) {
-		if (m_files[index] == nullptr) {
-			m_files[index] = file;
-			return index + DESCRIPTOR_MIN;
-		}
-	}
-
-	m_files.push_back(file);
-	return static_cast<int>(m_files.size()) + DESCRIPTOR_MIN - 1;
-}
-
-void FileDescriptors::DeleteDescriptor(int d) {
-	Common::LockGuard lock(m_mutex);
-
-	auto index = static_cast<size_t>(d - DESCRIPTOR_MIN);
-
-	EXIT_IF(index >= m_files.size());
-	EXIT_IF(m_files[index] == nullptr);
-	EXIT_IF(m_files[index]->opened);
-
-#if KYTY_PLATFORM != KYTY_PLATFORM_WINDOWS
-	// Close host files opened before a failed descriptor setup.
-	m_files[index]->f.Close();
-#endif
-
-	delete m_files[index];
-	m_files[index] = nullptr;
-}
-
-File* FileDescriptors::GetFile(int d) {
-	Common::LockGuard lock(m_mutex);
-
-	auto index = static_cast<size_t>(d - DESCRIPTOR_MIN);
-
-	if (index >= m_files.size()) {
-		return nullptr;
-	}
-
-	return m_files[index];
-}
-
-File* FileDescriptors::GetFile(const std::filesystem::path& real_name) {
-	Common::LockGuard lock(m_mutex);
-
-	for (auto* f: m_files) {
-		if (f != nullptr && f->real_name == real_name) {
-			return f;
-		}
-	}
-
-	return nullptr;
-}
-
-void FileDescriptors::CloseAll() {
-	Common::LockGuard lock(m_mutex);
-
-	for (auto& f: m_files) {
-		if (f != nullptr) {
-			if (f->opened) {
-				f->f.Close();
-			}
-			delete f;
-			f = nullptr;
-		}
-	}
 }
 
 void MountPoints::Mount(const std::filesystem::path& folder, const std::string& point) {
@@ -421,7 +340,7 @@ std::filesystem::path GetRealFilename(const std::string& mounted_file_name) {
 }
 
 bool IsOpenDescriptor(int d) {
-	const auto* file = g_files->GetFile(d);
+	const auto file = g_files->GetFile(d);
 	return file != nullptr && file->opened;
 }
 
@@ -468,10 +387,8 @@ static int KYTY_SYSV_ABI KernelOpenImpl(const char* path, int flags, uint16_t mo
 	EXIT_NOT_IMPLEMENTED(directory && rw_mode != Common::File::Mode::Read);
 	EXIT_NOT_IMPLEMENTED(directory && (trunc || creat));
 
-	int   descriptor = g_files->CreateDescriptor();
-	auto* file       = g_files->GetFile(descriptor);
-
-	EXIT_IF(file == nullptr || file->opened || file->directory);
+	auto file = std::make_shared<File>();
+	file->special = SpecialFile::None;
 
 	file->name          = path;
 	file->readable      = rw_mode != Common::File::Mode::Write;
@@ -488,22 +405,19 @@ static int KYTY_SYSV_ABI KernelOpenImpl(const char* path, int flags, uint16_t mo
 		LOGF_COLOR(Log::Color::Green, "\tOpen device: %s, [ok]\n",
 		           Common::PathToString(file->real_name).c_str());
 
-		return descriptor;
+		return g_files->Install(std::move(file));
 	}
 
 	file->real_name = g_mount_points->ResolvePath(file->name);
 	if (file->real_name.empty()) {
-		g_files->DeleteDescriptor(descriptor);
 		return KERNEL_ERROR_ENOENT;
 	}
 	if (Common::IsArchivePath(file->real_name) &&
 	    (rw_mode != Common::File::Mode::Read || trunc || creat)) {
-		g_files->DeleteDescriptor(descriptor);
 		return KERNEL_ERROR_EROFS;
 	}
 
 	if (trunc && rw_mode == Common::File::Mode::Read) {
-		g_files->DeleteDescriptor(descriptor);
 		return KERNEL_ERROR_EACCES;
 	}
 
@@ -513,13 +427,11 @@ static int KYTY_SYSV_ABI KernelOpenImpl(const char* path, int flags, uint16_t mo
 
 	// A missing path opened without O_CREAT is ENOENT
 	if (!creat && !dir_exist && !file_exist) {
-		g_files->DeleteDescriptor(descriptor);
 		return KERNEL_ERROR_ENOENT;
 	}
 
 	if (directory || dir_exist) {
 		if (!dir_exist) {
-			g_files->DeleteDescriptor(descriptor);
 			return KERNEL_ERROR_ENOTDIR;
 		}
 
@@ -542,7 +454,6 @@ static int KYTY_SYSV_ABI KernelOpenImpl(const char* path, int flags, uint16_t mo
 		bool result = false;
 
 		if (excl && creat && file_exist) {
-			g_files->DeleteDescriptor(descriptor);
 			return KERNEL_ERROR_EEXIST;
 		}
 
@@ -568,13 +479,12 @@ static int KYTY_SYSV_ABI KernelOpenImpl(const char* path, int flags, uint16_t mo
 		}
 
 		if (!result || file->f.IsInvalid()) {
-			g_files->DeleteDescriptor(descriptor);
 			return KERNEL_ERROR_EACCES;
 		}
 	}
 
 	file->opened = true;
-	return descriptor;
+	return g_files->Install(std::move(file));
 }
 
 int KYTY_SYSV_ABI KernelOpen(const char* path, int flags, uint16_t mode) {
@@ -605,23 +515,15 @@ int KYTY_SYSV_ABI KernelClose(int d) {
 		return (result == OK ? OK : PosixToKernel(::Libs::Network::NetToPosix(result)));
 	}
 
-	auto* file = g_files->GetFile(d);
+	auto file = g_files->TakeFile(d);
 
 	if (file == nullptr) {
 		return KERNEL_ERROR_EBADF;
 	}
 
-	EXIT_IF(!file->opened);
-
-	if (!file->directory && file->special == SpecialFile::None) {
-		file->f.Close();
-	}
-
-	file->opened = false;
-
+	// Detach the descriptor atomically. The host file closes when its final
+	// in-flight operation releases the lease; it cannot close a reused fd.
 	LOGF("\tClose: %s\n", Common::PathToString(file->real_name).c_str());
-
-	g_files->DeleteDescriptor(d);
 
 	return OK;
 }
@@ -633,7 +535,7 @@ int KYTY_SYSV_ABI KernelFcntl(int d, int command, int arg) {
 		return KERNEL_ERROR_EBADF;
 	}
 
-	auto* file = g_files->GetFile(d);
+	auto file = g_files->GetFile(d);
 	if (file == nullptr || !file->opened) {
 		return KERNEL_ERROR_EBADF;
 	}
@@ -663,7 +565,7 @@ int64_t KYTY_SYSV_ABI KernelRead(int d, void* buf, size_t nbytes) {
 		return (result >= 0 ? result : PosixToKernel(*Posix::GetErrorAddr()));
 	}
 
-	auto* file = g_files->GetFile(d);
+	auto file = g_files->GetFile(d);
 
 	if (file == nullptr) {
 		return KERNEL_ERROR_EBADF;
@@ -676,7 +578,7 @@ int64_t KYTY_SYSV_ABI KernelRead(int d, void* buf, size_t nbytes) {
 	}
 	if (file->directory) {
 		Common::LockGuard lock(file->mutex);
-		const auto        bytes = ReadDirectory(file, buf, nbytes);
+		const auto        bytes = ReadDirectory(file.get(), buf, nbytes);
 		LOGF("\tRead %" PRIu64 " directory bytes from: %s\n", bytes,
 		     Common::PathToString(file->real_name).c_str());
 		return static_cast<int64_t>(bytes);
@@ -744,7 +646,7 @@ int64_t KYTY_SYSV_ABI KernelWrite(int d, const void* buf, size_t nbytes) {
 		return (result >= 0 ? result : PosixToKernel(*Posix::GetErrorAddr()));
 	}
 
-	auto* file = g_files->GetFile(d);
+	auto file = g_files->GetFile(d);
 
 	if (file == nullptr || !file->opened || !file->writable) {
 		return KERNEL_ERROR_EBADF;
@@ -796,7 +698,7 @@ int64_t KYTY_SYSV_ABI KernelPread(int d, void* buf, size_t nbytes, int64_t offse
 		return KERNEL_ERROR_EINVAL;
 	}
 
-	auto* file = g_files->GetFile(d);
+	auto file = g_files->GetFile(d);
 
 	if (file == nullptr) {
 		return KERNEL_ERROR_EBADF;
@@ -888,7 +790,7 @@ int64_t KYTY_SYSV_ABI KernelPreadv(int d, const KernelIovec* iov, int iovcnt, in
 	if (::Libs::Network::Net::IsSocket(d)) {
 		return KERNEL_ERROR_ESPIPE;
 	}
-	auto* file = g_files->GetFile(d);
+	auto file = g_files->GetFile(d);
 	if (file == nullptr || !file->opened || !file->readable) {
 		return KERNEL_ERROR_EBADF;
 	}
@@ -962,7 +864,7 @@ int64_t KYTY_SYSV_ABI KernelPwrite(int d, const void* buf, size_t nbytes, int64_
 		return KERNEL_ERROR_EINVAL;
 	}
 
-	auto* file = g_files->GetFile(d);
+	auto file = g_files->GetFile(d);
 
 	if (file == nullptr || !file->opened || !file->writable) {
 		return KERNEL_ERROR_EBADF;
@@ -1014,7 +916,7 @@ static int64_t Writev(int d, const KernelIovec* iov, int iovcnt, std::optional<i
 	if (::Libs::Network::Net::IsSocket(d)) {
 		return KERNEL_ERROR_ESPIPE;
 	}
-	auto* file = g_files->GetFile(d);
+	auto file = g_files->GetFile(d);
 	if (file == nullptr || !file->opened || !file->writable) {
 		return KERNEL_ERROR_EBADF;
 	}
@@ -1086,7 +988,7 @@ int64_t KYTY_SYSV_ABI KernelLseek(int d, int64_t offset, int whence) {
 		return KERNEL_ERROR_EBADF;
 	}
 
-	auto* file = g_files->GetFile(d);
+	auto file = g_files->GetFile(d);
 
 	if (file == nullptr) {
 		return KERNEL_ERROR_EBADF;
@@ -1192,19 +1094,24 @@ int KYTY_SYSV_ABI KernelStat(const char* path, FileStat* sb) {
 
 int KYTY_SYSV_ABI KernelFstat(int d, FileStat* sb) {
 	PRINT_NAME();
+	const auto fail = [&](int code, const char* reason) {
+		std::fprintf(stderr, "[FSTAT_ERROR] fd=%d output=%p code=%#x reason=%s\n",
+		             d, static_cast<void*>(sb), static_cast<unsigned>(code), reason);
+		return code;
+	};
 
 	if (d < DESCRIPTOR_MIN) {
-		return KERNEL_ERROR_EPERM;
+		return fail(KERNEL_ERROR_EPERM, "descriptor range");
 	}
 
 	if (sb == nullptr) {
-		return KERNEL_ERROR_EFAULT;
+		return fail(KERNEL_ERROR_EFAULT, "null stat output");
 	}
 
-	auto* file = g_files->GetFile(d);
+	auto file = g_files->GetFile(d);
 
 	if (file == nullptr) {
-		return KERNEL_ERROR_EBADF;
+		return fail(KERNEL_ERROR_EBADF, "descriptor not present");
 	}
 
 	EXIT_IF(!file->opened);
@@ -1223,18 +1130,12 @@ int KYTY_SYSV_ABI KernelFstat(int d, FileStat* sb) {
 		stat.st_blksize = 512;
 		stat.st_blocks  = 0;
 	} else if (!file->directory) {
-		file->mutex.Lock();
-
-		bool is_invalid = file->f.IsInvalid();
-		auto size       = file->f.Size();
-		file->f.GetLastAccessAndWriteTimeUTC(&at, &wt);
-
-		file->mutex.Unlock();
-
-		if (is_invalid) {
-			LOGF("\tfile is invalid\n");
-			return KERNEL_ERROR_EIO;
+		Common::LockGuard lock(file->mutex);
+		if (file->f.IsInvalid()) {
+			return fail(KERNEL_ERROR_EIO, "invalid host file");
 		}
+		const auto size = file->f.Size();
+		file->f.GetLastAccessAndWriteTimeUTC(&at, &wt);
 
 		stat.st_size    = static_cast<int64_t>(size);
 		stat.st_blksize = 512;
@@ -1337,7 +1238,7 @@ int KYTY_SYSV_ABI KernelFtruncate(int d, int64_t length) {
 		return KERNEL_ERROR_EINVAL;
 	}
 
-	auto* file = g_files->GetFile(d);
+	auto file = g_files->GetFile(d);
 
 	if (file == nullptr || !file->opened) {
 		return KERNEL_ERROR_EBADF;
@@ -1374,7 +1275,7 @@ int KYTY_SYSV_ABI KernelFsync(int d) {
 		return KERNEL_ERROR_EINVAL;
 	}
 
-	auto* file = g_files->GetFile(d);
+	auto file = g_files->GetFile(d);
 
 	if (file == nullptr || !file->opened) {
 		return KERNEL_ERROR_EBADF;
@@ -1418,10 +1319,14 @@ int KYTY_SYSV_ABI KernelUnlink(const char* path) {
 		return KERNEL_ERROR_ENOENT;
 	}
 
-	auto* open_file = g_files->GetFile(real_file_name);
-	bool  ok        = (open_file != nullptr && open_file->opened && !open_file->directory
-	                       ? open_file->f.Unlink()
-	                       : Common::File::DeleteFile(real_file_name));
+	auto open_file = g_files->GetFile(real_file_name);
+	bool ok = false;
+	if (open_file != nullptr && open_file->opened && !open_file->directory) {
+		Common::LockGuard lock(open_file->mutex);
+		ok = open_file->f.Unlink();
+	} else {
+		ok = Common::File::DeleteFile(real_file_name);
+	}
 
 	if (!ok) {
 		return KERNEL_ERROR_EIO;
@@ -1477,7 +1382,7 @@ int KYTY_SYSV_ABI KernelGetdirentries(int fd, char* buf, int nbytes, int64_t* ba
 		return KERNEL_ERROR_EFAULT;
 	}
 
-	auto* file = g_files->GetFile(fd);
+	auto file = g_files->GetFile(fd);
 
 	if (file == nullptr) {
 		return KERNEL_ERROR_EBADF;
@@ -1502,7 +1407,7 @@ int KYTY_SYSV_ABI KernelGetdirentries(int fd, char* buf, int nbytes, int64_t* ba
 		*basep = static_cast<int64_t>(file->dents_offset);
 	}
 	return static_cast<int>(
-	    ReadDirectory(file, buf, AlignDown(static_cast<uint64_t>(nbytes), DIR_BLOCK_SIZE)));
+	    ReadDirectory(file.get(), buf, AlignDown(static_cast<uint64_t>(nbytes), DIR_BLOCK_SIZE)));
 }
 
 int KYTY_SYSV_ABI KernelGetdents(int fd, char* buf, int nbytes) {

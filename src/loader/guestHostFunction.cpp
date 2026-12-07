@@ -1,4 +1,5 @@
 #include "loader/guestHostFunction.h"
+#include "loader/guestTrapLabels.h"
 
 #include "common/abi.h"
 
@@ -33,12 +34,12 @@ namespace {
 struct TrapTable {
 	std::mutex                                mutex;
 	std::unordered_map<std::string, uint64_t> addresses; // key -> guest address
-	std::unordered_map<uint32_t, std::string> labels;    // stub id -> label (nodes never move)
+	TrapLabels<Cpu::GuestCpu::kMaxHleIds> labels;
 };
 
 TrapTable& Traps() {
-	static TrapTable table;
-	return table;
+	static auto* const table = new TrapTable;
+	return *table;
 }
 
 // Thunk of a native function that has none: names it and stops, so the gap is visible at once.
@@ -51,7 +52,7 @@ void MissingThunk(GuestAbi::CallFrame& /*frame*/) {
 // Creates a trap. The caller holds the table mutex; no thunk runs during this call.
 uint64_t MakeTrapLocked(TrapTable& table, std::string_view label, GuestAbi::HleThunk thunk) {
 	const uint32_t id = Cpu::GuestCpu::AllocateHleId();
-	table.labels.emplace(id, std::string(label));
+	if (!table.labels.Publish(id, label)) std::abort();
 	Cpu::GuestCpu::RegisterHle(id, thunk != nullptr ? thunk : &MissingThunk);
 	return Cpu::GuestCpu::MakeHleStub(id);
 }
@@ -136,10 +137,7 @@ std::string_view CurrentTrapName() {
 	if (id == Cpu::GuestCpu::kNoHleId) {
 		return {};
 	}
-	auto&           table = Traps();
-	std::lock_guard lock(table.mutex);
-	const auto      it = table.labels.find(id);
-	return it != table.labels.end() ? std::string_view(it->second) : std::string_view {};
+	return Traps().labels.Find(id);
 }
 
 uint64_t NewTrap(std::string_view label, GuestAbi::HleThunk thunk) {

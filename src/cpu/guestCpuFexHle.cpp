@@ -19,11 +19,11 @@
 #include <string_view>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <sys/syscall.h>
 
 namespace Cpu::GuestCpu {
 namespace {
 
-constexpr size_t kMaxHleIds  = 16384;
 constexpr size_t kStubSize   = 20;
 constexpr size_t kStackSlotOffset = 16; // [RSP] = id, [RSP+8] = return address, [RSP+16] = first stack arg
 
@@ -85,14 +85,15 @@ void RecordBootHle(const char* phase, uint32_t id, std::string_view symbol, uint
                    uint64_t a0, uint64_t a1, uint64_t a2) {
     if (!g_boot_ring_enabled.load(std::memory_order_acquire)) return;
     const uint64_t seq = g_boot_ring_sequence.fetch_add(1, std::memory_order_relaxed);
+    static thread_local const long tid = syscall(SYS_gettid);
     char buffer[kBootRingRecordBytes];
     std::memset(buffer, ' ', sizeof(buffer));
     const int written = std::snprintf(buffer, sizeof(buffer) - 2,
-         "seq=%08llu %s id=%u symbol=%.*s caller=%016llx a0=%016llx a1=%016llx a2=%016llx",
+         "seq=%08llu %s id=%u symbol=%.*s caller=%016llx a0=%016llx a1=%016llx a2=%016llx tid=%ld",
          static_cast<unsigned long long>(seq), phase, id, static_cast<int>(symbol.size()),
          symbol.data(), static_cast<unsigned long long>(caller),
          static_cast<unsigned long long>(a0), static_cast<unsigned long long>(a1),
-         static_cast<unsigned long long>(a2));
+         static_cast<unsigned long long>(a2), tid);
     if (written < 0) return;
     // Fixed records are self-describing and sortable by sequence after ring wrap.
     buffer[sizeof(buffer) - 1] = '\n';

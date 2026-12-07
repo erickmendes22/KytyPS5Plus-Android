@@ -565,9 +565,8 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			const char* value = std::getenv("KYTY_DS_GPU_ZERO_INDIRECT");
 			return value != nullptr && value[0] == '1' && value[1] == '\0';
 		}();
-        if (track_publications || DemonsIndirectWitness::Enabled() || UfcPerf::AstroEnabled()) {
+        if (track_publications || DemonsIndirectWitness::Enabled()) {
 			BackingPublication publication;
-			publication.tick = m_scheduler.CurrentTick();
 			publication.ranges.reserve(copies.size());
 			for (const auto& copy: copies) {
 				publication.ranges.push_back({buffer_address + copy.srcOffset, copy.size});
@@ -3564,31 +3563,6 @@ bool BufferCache::HasPendingBackingPublication(uint64_t vaddr, uint64_t size) co
 			return range.address < end && vaddr < range.address + range.size;
 		});
 	});
-}
-
-uint64_t BufferCache::PendingBackingPublicationTick(uint64_t address, uint64_t size) const {
-    address = Kernel::AddressFold::Fold(address);
-    if (!size || address > UINT64_MAX - size ||
-        !m_has_pending_publications.load(std::memory_order_acquire)) return 0;
-    const std::scoped_lock lock(m_pending_publication_mutex);
-    uint64_t tick = 0;
-    for (const auto& publication : m_pending_publications) {
-        for (const auto& range : publication.ranges) {
-            if (range.address < address + size && address < range.address + range.size)
-                tick = std::max(tick, publication.tick);
-        }
-    }
-    return tick;
-}
-
-uint64_t BufferCache::AstroSrtExactWriterTick(uint64_t address, uint64_t size) const {
-    address = Kernel::AddressFold::Fold(address);
-    if (!size || address > UINT64_MAX - size) return 0;
-    const std::shared_lock lock(m_gpu_modified_mutex);
-    const auto tick = WriterTick(address, address + size);
-    return tick && m_gpu_modified_ranges.Contains(address, size) &&
-        HasExactWriterCoverage(m_write_ticks, m_pending_writes, m_scheduler.CurrentTick(),
-            address, address + size, tick) ? tick : 0;
 }
 
 nlohmann::json BufferCache::IndirectWitnessState(uint64_t address,uint64_t bytes){
