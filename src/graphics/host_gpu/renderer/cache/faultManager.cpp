@@ -137,6 +137,22 @@ void FaultManager::ProcessFaultBuffer() {
 	dependency.pBufferMemoryBarriers = &post_barrier;
 	command.pipelineBarrier2(dependency);
 
+	// Timeline completion and invalidation do not replace the shader-to-host
+	// memory dependency for this compacted list.
+	vk::BufferMemoryBarrier2 host_barrier {};
+	host_barrier.srcStageMask = vk::PipelineStageFlagBits2::eComputeShader;
+	host_barrier.srcAccessMask = vk::AccessFlagBits2::eShaderWrite;
+	host_barrier.dstStageMask = vk::PipelineStageFlagBits2::eHost;
+	host_barrier.dstAccessMask = vk::AccessFlagBits2::eHostRead;
+	host_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	host_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	host_barrier.buffer = m_download_buffer.Handle();
+	host_barrier.offset = offset;
+	host_barrier.size = PageFaultAreaSize;
+	dependency.dependencyFlags = {};
+	dependency.pBufferMemoryBarriers = &host_barrier;
+	command.pipelineBarrier2(dependency);
+
 	const auto area = m_current_area;
 	m_scheduler.DeferOperation([this, mapped, offset, area] {
 		m_download_buffer.Invalidate(offset, PageFaultAreaSize);

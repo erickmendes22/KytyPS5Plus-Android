@@ -387,6 +387,10 @@ bool ApplyPending(Program* program) {
 		::printf("Successfully applied cheat: %s\n", name.c_str());
 	}
 	if (g_pending_plan->title_id == "PPSA21564") {
+		const bool non_tiled = Loader::AstroPatchIdentity::ContainsNonTiled(
+		    g_pending_plan->title_id, g_pending_plan->version, g_pending_plan->writes);
+		Loader::AstroPatchIdentity::non_tiled_applied.store(non_tiled, std::memory_order_release);
+		::printf("[ASTRO_PASS_POLICY] non_tiled=%u same_layout_reopen_sync=%u\n", unsigned(non_tiled), unsigned(non_tiled));
 		::printf("[ASTRO_PATCH_ID] mods=%zu writes=%zu enabled_writes_fnv64=%016llx\n",
 		         g_pending_plan->mod_names.size(), g_pending_plan->writes.size(),
 		         static_cast<unsigned long long>(Loader::AstroPatchIdentity::Fingerprint(g_pending_plan->writes)));
@@ -397,6 +401,7 @@ bool ApplyPending(Program* program) {
 }
 
 void Clear() {
+	Loader::AstroPatchIdentity::ResetNonTiled();
 	{ std::lock_guard lock(g_camera_trace_mutex); g_camera_trace_address = 0; }
 	if (g_pending_plan != nullptr) {
 		ReleaseCaves(&g_pending_plan->cave_pages);

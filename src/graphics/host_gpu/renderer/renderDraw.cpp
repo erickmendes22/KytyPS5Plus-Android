@@ -50,6 +50,8 @@
 #include "graphics/host_gpu/renderer/pipeline/pipelineStats.h"
 #include "graphics/host_gpu/renderer/pipeline/shaderResourceBarrier.h"
 #include "graphics/host_gpu/renderer/render.h"
+#include "graphics/host_gpu/renderer/astroAttachmentReopen.h"
+#include "loader/astroPatchIdentity.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/renderer/renderIndirect.h"
 #include "graphics/host_gpu/vulkanCommon.h"
@@ -715,6 +717,13 @@ RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderCo
                                                  std::span<PreparedBindings* const> stages) {
 	EXIT_IF(colors == nullptr || color_count > RENDER_COLOR_ATTACHMENTS_MAX);
 	feedback_aspects = {};
+#if defined(__ANDROID__)
+	const bool astro_reopen_sync = Loader::AstroPatchIdentity::NonTiledApplied();
+#else
+	constexpr bool astro_reopen_sync = false;
+#endif
+	constexpr vk::AccessFlags2 attachment_writes = vk::AccessFlagBits2::eColorAttachmentWrite |
+	                                              vk::AccessFlagBits2::eDepthStencilAttachmentWrite;
 	auto&       cache = m_context.GetTextureCache();
 	RenderState state {};
 	state.width                 = std::numeric_limits<uint32_t>::max();
@@ -851,6 +860,7 @@ RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderCo
 		image.binding.attachment_layout = layout;
 		image.binding.attachment_access =
 		    vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite;
+		const auto barrier_before = image.barrier_stamp;
 		{
 			// KYTY_RP_OPS: becoming this pass's attachment keeps a folded clear pending.
 			const Image::FoldScope fold_scope;
@@ -859,6 +869,9 @@ RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderCo
 			                                     view.layer_count},
 			              buffer.Handle(), PassEnd::Attach);
 		}
+		state.astro_reopen_access |= AstroAttachmentReopen::MissingScope(
+		    astro_reopen_sync, barrier_before, image.barrier_stamp,
+		    image.binding.attachment_access, attachment_writes);
 		const auto extent       = target.Extent();
 		const auto view_extent  = AttachmentViewExtent(image, view);
 		state.width             = std::min(state.width, view_extent.width);
@@ -998,10 +1011,13 @@ RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderCo
 		image.binding.attachment_layout = layout;
 		image.binding.attachment_access = access;
 		const auto& view                = depth.desc.view_info;
+		const auto barrier_before = image.barrier_stamp;
 		image.Transit(layout, access,
 		              ImageSubresourceRange {view.base_level, view.level_count, view.base_layer,
 		                                     view.layer_count},
 		              buffer.Handle(), PassEnd::Attach);
+		state.astro_reopen_access |= AstroAttachmentReopen::MissingScope(
+		    astro_reopen_sync, barrier_before, image.barrier_stamp, access, attachment_writes);
 		const auto view_extent    = AttachmentViewExtent(image, view);
 		state.width               = std::min(state.width, view_extent.width);
 		state.height              = std::min(state.height, view_extent.height);

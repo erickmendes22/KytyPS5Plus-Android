@@ -41,6 +41,9 @@ struct RenderState {
 	vk::Format                                                 stencil_format = vk::Format::eUndefined;
 	uint32_t                                                   samples        = 1;
 
+	// Recording-only dependency metadata, ignored when comparing an open pass.
+	vk::AccessFlags2 astro_reopen_access {};
+
 	bool operator==(const RenderState&) const = default;
 };
 

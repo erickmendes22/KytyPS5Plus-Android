@@ -13,10 +13,13 @@
 #include "graphics/host_gpu/renderer/gpuTimer.h"
 #include "graphics/host_gpu/renderer/image/imageView.h"
 #include "graphics/host_gpu/renderer/render.h"
+#include "graphics/host_gpu/renderer/astroAttachmentReopen.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstdio>
 #include <array>
 #include <bit>
 #include <cstring>
@@ -142,6 +145,7 @@ static bool SamePass(const RenderState& open, const RenderState& next) {
 	auto a = open;
 	auto b = next;
 	for (auto* s: {&a, &b}) {
+		AstroAttachmentReopen::IgnoreScope(*s);
 		for (auto& c: s->color_attachments) {
 			c.is_clear    = false;
 			c.clear_value = {};
@@ -238,6 +242,36 @@ void CommandBuffer::RecordBeginRendering(const RenderState& state, bool secondar
 	rendering.pStencilAttachment   = depth_stencil.has_stencil ? &stencil : nullptr;
 	if (secondary) {
 		rendering.flags = vk::RenderingFlagBits::eContentsSecondaryCommandBuffers;
+	}
+	// Same-layout transitions avoid splitting an open pass, but a different
+	// dynamic-rendering scope needs an explicit attachment memory dependency.
+	if (const auto access = state.astro_reopen_access; access) {
+		constexpr auto writes = vk::AccessFlagBits2::eColorAttachmentWrite |
+		                        vk::AccessFlagBits2::eDepthStencilAttachmentWrite;
+		vk::PipelineStageFlags2 stages {};
+		if (access & vk::AccessFlagBits2::eColorAttachmentWrite)
+			stages |= vk::PipelineStageFlagBits2::eColorAttachmentOutput;
+		if (access & vk::AccessFlagBits2::eDepthStencilAttachmentWrite)
+			stages |= vk::PipelineStageFlagBits2::eEarlyFragmentTests |
+			          vk::PipelineStageFlagBits2::eLateFragmentTests;
+		if (access & vk::AccessFlagBits2::eShaderRead)
+			stages |= vk::PipelineStageFlagBits2::eAllGraphics | vk::PipelineStageFlagBits2::eComputeShader;
+		vk::MemoryBarrier2 barrier {};
+		barrier.srcStageMask = stages;
+		barrier.srcAccessMask = access & writes;
+		barrier.dstStageMask = stages;
+		barrier.dstAccessMask = access;
+		vk::DependencyInfo dependency {};
+		dependency.memoryBarrierCount = 1;
+		dependency.pMemoryBarriers = &barrier;
+		Handle().pipelineBarrier2(dependency);
+		static std::atomic_uint64_t count{0};
+		const auto n = count.fetch_add(1,std::memory_order_relaxed)+1;
+		if (n <= 16 || (n & (n-1)) == 0)
+			std::printf("[ASTRO_PASS_REOPEN] count=%llu extent=%ux%u access=0x%llx stages=0x%llx\n",
+			    static_cast<unsigned long long>(n), state.width, state.height,
+			    static_cast<unsigned long long>(static_cast<VkAccessFlags2>(access)),
+			    static_cast<unsigned long long>(static_cast<VkPipelineStageFlags2>(stages)));
 	}
 	Handle().beginRendering(rendering);
 	Common::PerfStats::Count(Common::PerfStats::Counter::RenderPasses);

@@ -1,6 +1,7 @@
 #include "graphics/shader/demonsPcRenderParity.h"
 #include "graphics/host_gpu/renderer/demonsPrelightTrace.h"
 #include "graphics/host_gpu/renderer/cache/textureCache.h"
+#include "graphics/host_gpu/renderer/cache/astroDepthArrayGrowth.h"
 #include "graphics/host_gpu/renderer/cache/GpuColorMetadataPolicy.h"
 #include "graphics/host_gpu/renderer/demonsCounterImagePolicy.h"
 #include "graphics/host_gpu/renderer/sampleHtileClearPolicy.h"
@@ -1227,8 +1228,29 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested, BindingTyp
 		if (copy_supported) {
 			// First import the entire destination from guest RAM, then overlay
 			// only the GPU-authored common extent. Preserve padded rows.
-			if (grown_depth_target) RefreshImage(replacement_id);
-			CopyImage(replacement_id, cached_id);
+			bool import_new_layers = false;
+#if defined(__ANDROID__)
+			static const bool astro_depth_growth = [] {
+				std::string title;
+				return Loader::SystemContentParamSfoGetString("TITLE_ID", &title) &&
+				       AstroDepthArrayGrowth::EnabledTitle(title);
+			}();
+			import_new_layers = astro_depth_growth &&
+			    replacement.info.metadata.compression == VideoOutCompression::Uncompressed &&
+			    AstroDepthArrayGrowth::NeedsGuestImport(cached.info, replacement.info);
+			if (import_new_layers) {
+				static std::atomic_uint32_t count{0};
+				const auto n = count.fetch_add(1,std::memory_order_relaxed)+1;
+				if (n <= 16 || (n & (n-1)) == 0)
+					Log::WriteToConsoleAndLog(fmt::format("[ASTRO_DEPTH_ARRAY_IMPORT] count={} address=0x{:x} src_layers={} dst_layers={} slice={} tick={}\n",
+					    n, cached.info.data.address, cached.info.resources.layers, replacement.info.resources.layers,
+					    cached.info.linear_slice_stride, m_scheduler.CurrentTick()));
+			}
+#endif
+			AstroDepthArrayGrowth::ImportThenOverlay(
+			    grown_depth_target || import_new_layers,
+			    [&] { RefreshImage(replacement_id); },
+			    [&] { CopyImage(replacement_id, cached_id); });
 			if (binding == BindingType::DepthTarget && cached.info.IsDepth() &&
 			    cached.info.HasStencil() && requested.HasStencil() &&
 			    requested.stencil == cached.info.stencil &&
