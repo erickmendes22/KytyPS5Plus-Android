@@ -91,9 +91,14 @@ class GameSettingsDialog(
         }
         val errors = label("", secondary = true)
         val presetSwitches = titleId?.let { presets.available(it) }.orEmpty().map { it to presetSwitch(it) }
-        // Preserve the original independent CSM selection for GT.
-        if (titleId.equals("PPSA02721", ignoreCase = true)) {
-            val alternatives = presetSwitches.filter { it.first.id in setOf("shadow50", "shadow25") }
+        // Exclusive alternatives; other game patches remain independent.
+        val alternativeIds = when {
+            titleId.equals("PPSA02721", ignoreCase = true) -> setOf("shadow50", "shadow25")
+            titleId.equals("PPSA21564", ignoreCase = true) -> setOf("astro_resolution_cap", "astro_resolution_cap_1009")
+            else -> emptySet()
+        }
+        if (alternativeIds.isNotEmpty()) {
+            val alternatives = presetSwitches.filter { it.first.id in alternativeIds }
             alternatives.forEach { (_, toggle) ->
                 toggle.setOnCheckedChangeListener { _, enabled ->
                     if (enabled) alternatives.forEach { (_, other) ->

@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "astro_resolution_cap_1009",
+  "name": "Limite parcial de passes (#1009)",
+  "description": "Modo de comparação: restaura exatamente os 28 pontos da primeira versão do limite de resolução. Deixa alguns passes na resolução original; pode ter desempenho menor. Use no lugar do limite completo. GI e non-tiled permanecem independentes.",
+  "launch": {
+    "gamePatch": "astro_resolution_cap_1009.json"
+  }
+}

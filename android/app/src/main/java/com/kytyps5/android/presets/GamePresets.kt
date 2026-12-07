@@ -37,6 +37,22 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
         private val fixedDsPresets = setOf("exterior64", "srtordered")
         // Never migrate the rejected combined setting into either new switch.
         private val retiredAstroPresets = setOf("nonrt", "particle_screen_cull", "dof_optional")
+        private val astroCapVariants = setOf("astro_resolution_cap", "astro_resolution_cap_1009")
+
+        // The historical reference and corrected cap share 28 writes. Never
+        // merge them; prefer the newly selected one, defaulting to corrected.
+        internal fun normalizedAstroChoice(
+            titleId: String,
+            selected: Set<String>,
+            previous: Set<String> = emptySet(),
+        ): Set<String> {
+            if (!titleId.equals("PPSA21564", ignoreCase = true)) return selected
+            val active = selected - retiredAstroPresets
+            val variants = active.intersect(astroCapVariants)
+            if (variants.size <= 1) return active
+            val keep = (variants - previous).singleOrNull() ?: "astro_resolution_cap"
+            return active - (variants - keep)
+        }
 
         /** One CSM size at a time; prefer the newly selected choice. */
         internal fun normalizedShadowChoice(
@@ -66,7 +82,7 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
          * the two rig files remain separately byte-checked under one switch. */
         internal fun effectivePresetIds(titleId: String, ids: Set<String>): Set<String> {
             if (titleId.equals("PPSA01341", ignoreCase = true)) return ids - fixedDsPresets
-            if (titleId.equals("PPSA21564", ignoreCase = true)) return ids - retiredAstroPresets
+            if (titleId.equals("PPSA21564", ignoreCase = true)) return normalizedAstroChoice(titleId, ids)
             if (!titleId.equals("PPSA23566", ignoreCase = true)) return normalizedShadowChoice(titleId, ids)
             val groups = selectedUfcGroups(ids)
             return if ("noreferee" in groups) groups + "noslc" else groups
@@ -121,8 +137,8 @@ class GamePresets(context: Context, private val settings: LauncherSettings) {
     fun setEnabled(titleId: String, enabledIds: Set<String>) {
         val previous = settings.enabledPresets(titleId)
         val stored = if (titleId.equals("PPSA23566", ignoreCase = true))
-            selectedUfcGroups(enabledIds) else if (titleId.equals("PPSA01341", ignoreCase = true) ||
-            titleId.equals("PPSA21564", ignoreCase = true))
+            selectedUfcGroups(enabledIds) else if (titleId.equals("PPSA21564", ignoreCase = true))
+            normalizedAstroChoice(titleId, enabledIds, previous) else if (titleId.equals("PPSA01341", ignoreCase = true))
             effectivePresetIds(titleId, enabledIds) else normalizedShadowChoice(titleId, enabledIds, previous)
         settings.setEnabledPresets(titleId, stored)
         reconcile(titleId)

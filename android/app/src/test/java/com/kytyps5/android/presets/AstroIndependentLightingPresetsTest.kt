@@ -1,6 +1,9 @@
 package com.kytyps5.android.presets
 
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -16,7 +19,7 @@ class AstroIndependentLightingPresetsTest {
         val active = GamePresets.activePerformancePresets(title, catalog.forTitle(title))
         val nonTiled = "astro_nontiled"
         val gi = "astro_disable_gi"
-        assertEquals(setOf(nonTiled, gi, "astro_resolution_cap"), active.map { it.id }.toSet())
+        assertEquals(setOf(nonTiled, gi, "astro_resolution_cap", "astro_resolution_cap_1009"), active.map { it.id }.toSet())
         val old = setOf("nonrt", "particle_screen_cull", "dof_optional")
         val original = JSONObject(File(root, "nonrt/launch/astro_nonrt.json").readText())
         for (ids in listOf(emptySet(), setOf(nonTiled), setOf(gi), setOf(nonTiled,gi))) {
@@ -61,7 +64,7 @@ class AstroIndependentLightingPresetsTest {
         val mods = patch.getJSONArray("mods")
         assertEquals(1, mods.length())
         val writes = mods.getJSONObject(0).getJSONArray("memory")
-        assertEquals(36, writes.length())
+        assertEquals(44, writes.length())
         val occupied = mutableSetOf<Long>()
         for (i in 0 until writes.length()) {
             val entry = writes.getJSONObject(i)
@@ -91,5 +94,93 @@ class AstroIndependentLightingPresetsTest {
             val selected = listOf(cap, nonTiled, gi).filterIndexed { i, _ -> mask and (1 shl i) != 0 }.toSet()
             assertEquals(selected, GamePresets.effectivePresetIds("PPSA21564", selected))
         }
+    }
+
+    private fun decode(value: String): ByteBuffer =
+        ByteBuffer.wrap(value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()).order(ByteOrder.LITTLE_ENDIAN)
+
+    @Test fun correctedSceneConsumersAndExactHistoricalReference() {
+        val base = File(root, "astro_resolution_cap/launch/astro_resolution_cap.json")
+        val legacy = File(root, "astro_resolution_cap_1009/launch/astro_resolution_cap_1009.json")
+        val digest = MessageDigest.getInstance("SHA-256").digest(legacy.readBytes())
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        assertEquals("98437e7388a0c7f9b884d2cd6b160df2384f1f1d853524086a057e6f70af8d3d", digest)
+        fun writes(file: File) = JSONObject(file.readText()).getJSONArray("mods")
+            .getJSONObject(0).getJSONArray("memory")
+        val all = writes(base)
+        val historical = writes(legacy)
+        assertEquals(28, historical.length())
+        assertEquals(44, all.length())
+        repeat(28) { i -> assertEquals(historical.getJSONObject(i).toString(), all.getJSONObject(i).toString()) }
+        val byAddress = (0 until all.length()).associate {
+            val w = all.getJSONObject(it)
+            w.getString("offset").removePrefix("0x").toLong(16) to w
+        }
+        val widths = listOf(1280, 1664, 1664, 1920, 1920)
+        val heights = listOf(720, 936, 936, 1080, 1080)
+        val originalWidths = listOf(1920, 2432, 2432, 3328, 3840)
+        val originalHeights = listOf(1080, 1368, 1368, 1872, 2160)
+        fun data(address: Long, side: String) = decode(byAddress.getValue(address).getString(side))
+        fun u16(address: Long, side: String) = data(address, side).let { b -> List(5) { b.short.toInt() and 65535 } }
+        fun u32(address: Long, side: String) = data(address, side).let { b -> List(5) { b.int } }
+        assertEquals(originalWidths, u16(0x8718f48, "off"))
+        assertEquals(originalHeights, u16(0x8718f52, "off"))
+        assertEquals(widths, u16(0x8718f48, "on"))
+        assertEquals(heights, u16(0x8718f52, "on"))
+        assertEquals(originalWidths.map { (it+15)/16 }, u32(0x87e9860, "off"))
+        assertEquals(originalHeights.map { (it+15)/16 }, u32(0x87e984c, "off"))
+        assertEquals(widths.map { (it+15)/16 }, u32(0x87e9860, "on"))
+        assertEquals(heights.map { (it+15)/16 }, u32(0x87e984c, "on"))
+        assertEquals(widths, u32(0x8488dd4, "on"))
+        assertEquals(heights, u32(0x8488dc0, "on"))
+        val table = data(0x87edb60, "on").let { b -> List(5) { b.float } }
+        assertEquals(widths.map { it.toFloat() }, table)
+        val denominatorSites = listOf(0x73d6232L, 0x73d61e9L, 0x73d61e9L, 0x73d623cL, 0x73d6246L)
+        val sceneSites = listOf(0x70d006cL, 0x70cff59L, 0x70cff59L, 0x70d00b2L, 0x70d00f5L)
+        val originalConstants = listOf(0x834fc1cL, 0x834f7c8L, 0x834f7c8L, 0x834f7c4L, 0x834f194L)
+        val sceneConstants = listOf(0x87e9ac8L, 0x87e9accL, 0x87e9accL, 0x834fc1cL, 0x834fc1cL)
+        val denominator = denominatorSites.mapIndexed { i, address ->
+            val w = byAddress.getValue(address)
+            assertTrue(w.getString("off").startsWith("c5fa101d"))
+            assertTrue(w.getString("on").startsWith("c5fa101d"))
+            assertEquals(originalConstants[i], address + 8 + data(address, "off").getInt(4))
+            val dest = address + 8 + data(address, "on").getInt(4)
+            assertEquals(0x87edb60L + 4 * (if (i==2) 1 else i), dest)
+            table[((dest - 0x87edb60L)/4).toInt()]
+        }
+        assertEquals(widths.map { it.toFloat() }, denominator)
+        sceneSites.forEachIndexed { i, address ->
+            assertEquals(sceneConstants[i], address + 8 + data(address,"on").getInt(4))
+            val dim = data(address+8,"on")
+            assertEquals(widths[i], dim.getInt(2))
+            assertEquals(heights[i], dim.getInt(6))
+        }
+        for (i in 0..4) for (j in 0..4) {
+            assertEquals(widths[j].toFloat()/widths[i], table[j]/denominator[i], 0f)
+            if (i==j) {
+                assertEquals(1f, table[j]/denominator[i], 0f)
+                assertTrue(table[j]/originalWidths[i] != 1f)
+            }
+        }
+    }
+
+    @Test fun exclusiveCapVariantsNeverAlterIndependentLightingOptions() {
+        val cap = "astro_resolution_cap"
+        val reference = "astro_resolution_cap_1009"
+        val variants = setOf(cap, reference)
+        val all = listOf(cap, reference, "astro_nontiled", "astro_disable_gi")
+        val sets = (0..15).map { mask -> all.filterIndexed { i,_ -> mask and (1 shl i) != 0 }.toSet() }
+        val retired = setOf("nonrt", "particle_screen_cull", "dof_optional")
+        for (previous in sets) for (selected in sets) {
+            val actual = GamePresets.normalizedAstroChoice("PPSA21564", selected + retired, previous)
+            assertTrue(actual.intersect(variants).size <= 1)
+            assertEquals(selected - variants, actual - variants)
+            if (selected.containsAll(variants)) {
+                val expected = if (cap in previous && reference !in previous) reference else cap
+                assertEquals(setOf(expected), actual.intersect(variants))
+            } else assertEquals(selected, actual)
+            assertEquals(selected, GamePresets.normalizedAstroChoice("PPSA01341", selected, previous))
+        }
+        assertEquals(setOf(cap), GamePresets.effectivePresetIds("PPSA21564", variants))
     }
 }
